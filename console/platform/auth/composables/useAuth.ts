@@ -26,6 +26,8 @@ export type SetupInitResponse = ApiSchemas['SetupInitResponse']
 export type TlsBootstrapMode = ApiSchemas['TlsBootstrapMode']
 export type JobStatusResponse = ApiSchemas['JobStatusResponse']
 export type JobStep = ApiSchemas['JobStep']
+export type DnsVerifyRequest = ApiSchemas['DnsVerifyRequest']
+export type DnsVerifyResponse = ApiSchemas['DnsVerifyResponse']
 
 const authenticated = ref(false)
 const initialized = ref(false)
@@ -229,6 +231,10 @@ export function useAuth() {
     })
   }
 
+  async function verifyCloudflareToken(req: DnsVerifyRequest): Promise<DnsVerifyResponse> {
+    return client.post<DnsVerifyResponse>('/dns/verify', req, { localOnly: true })
+  }
+
   async function initializeNodeSetup(req: SetupInitRequest): Promise<SetupInitResponse> {
     const res = await client.post<SetupInitResponse>('/setup/initialize', req, { localOnly: true })
     if (res.executed) {
@@ -280,6 +286,7 @@ export function useAuth() {
     hydrateSession,
     fetchSetupStatus,
     fetchSetupJob,
+    verifyCloudflareToken,
     initializeNodeSetup,
     login,
     logout,

@@ -22,48 +22,46 @@ const query = useQuery({
   queryFn: fetchNetwork,
 })
 
-const payload = computed(() => (query.data.value?.data ?? {}) as {
-  ipv4?: string
-  ipv6?: string
-  ports?: { http?: number; https?: number; reality?: number }
-  warp_enabled?: boolean
-  cn_warp_enabled?: boolean
-})
+const payload = computed(() => query.data.value?.data)
 </script>
 
 <template>
   <DkWorkPage :title="t('traffic.egress.title')" :description="t('traffic.egress.description')">
     <template #actions>
       <DkButton variant="filled" icon="sliders" @click="router.push('/config/node')">
-        前往节点配置调整
+        {{ t('traffic.egress.configureAction') }}
       </DkButton>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
-        刷新
+        {{ t('traffic.common.refresh') }}
       </DkButton>
     </template>
 
     <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
-      <DkSettingGroup icon="network" title="宿主机地址与监听端口">
+      <DkSettingGroup icon="network" :title="t('traffic.egress.hostTitle')">
         <DkKeyValue
           :items="[
-            { key: 'ipv4', label: '公网 IPv4', value: payload.ipv4 || '—' },
-            { key: 'ipv6', label: '公网 IPv6', value: payload.ipv6 || '未启用' },
-            { key: 'http', label: 'HTTP 端口', value: String(payload.ports?.http ?? 80) },
-            { key: 'https', label: 'HTTPS 端口', value: String(payload.ports?.https ?? 443) },
-            { key: 'reality', label: 'REALITY 端口', value: String(payload.ports?.reality ?? 8443) },
+            { key: 'ipv4', label: t('traffic.egress.publicIpv4'), value: payload?.ipv4 || '—' },
+            { key: 'ipv6', label: t('traffic.egress.publicIpv6'), value: payload?.ipv6 || t('traffic.common.disabled') },
+            { key: 'http', label: t('traffic.egress.httpPort'), value: String(payload?.ports?.http ?? 80) },
+            { key: 'https', label: t('traffic.egress.httpsPort'), value: String(payload?.ports?.https ?? 443) },
+            { key: 'reality', label: t('traffic.egress.realityPort'), value: String(payload?.ports?.reality ?? 8443) },
           ]"
         />
       </DkSettingGroup>
 
-      <DkSettingGroup icon="shield" title="出站隧道与策略分流" description="所有 WARP 隧道严格隔离，绝不接管宿主机默认路由">
-        <DkTonalRow label="Cloudflare WARP 独立出口" description="用于解锁 AI / 流媒体等特定出站流量">
-          <DkBadge :tone="payload.warp_enabled ? 'success' : 'neutral'" size="sm">
-            {{ payload.warp_enabled ? '已启用' : '未启用' }}
+      <DkSettingGroup
+        icon="shield"
+        :title="t('traffic.egress.tunnelTitle')"
+        :description="t('traffic.egress.tunnelDesc')"
+      >
+        <DkTonalRow :label="t('traffic.egress.warpLabel')" :description="t('traffic.egress.warpDesc')">
+          <DkBadge :tone="payload?.warp_enabled ? 'success' : 'neutral'" size="sm">
+            {{ payload?.warp_enabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
           </DkBadge>
         </DkTonalRow>
-        <DkTonalRow label="CN WARP 回流策略" description="独立 usque 隧道，按国内分流规则按需出口">
-          <DkBadge :tone="payload.cn_warp_enabled ? 'success' : 'neutral'" size="sm">
-            {{ payload.cn_warp_enabled ? '已启用' : '未启用' }}
+        <DkTonalRow :label="t('traffic.egress.cnWarpLabel')" :description="t('traffic.egress.cnWarpDesc')">
+          <DkBadge :tone="payload?.cn_warp_enabled ? 'success' : 'neutral'" size="sm">
+            {{ payload?.cn_warp_enabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
           </DkBadge>
         </DkTonalRow>
       </DkSettingGroup>

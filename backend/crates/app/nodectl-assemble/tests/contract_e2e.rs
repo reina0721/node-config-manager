@@ -397,8 +397,14 @@ async fn day0_claim_redeem_stepwise_setup_and_replay_rejection() {
     .await;
     assert_eq!(st_init, 200);
     let job_id = init_resp["job_id"].as_str().unwrap();
-    assert_eq!(init_resp["config"]["node"]["domain"], "speedtest.example.com");
-    assert_eq!(init_resp["config"]["node"]["reality_domain"], "files.example.com");
+    assert_eq!(
+        init_resp["config"]["node"]["domain"],
+        "speedtest.example.com"
+    );
+    assert_eq!(
+        init_resp["config"]["node"]["reality_domain"],
+        "files.example.com"
+    );
     assert!(init_resp["release_id"].as_str().is_some());
 
     // 5. Inspect job steps via GET /nc/api/jobs/{job_id}
@@ -513,10 +519,19 @@ async fn static_console_serves_spa_csp_with_inline_script_hashes() {
     assert!(body.contains("window.__NUXT__"));
     let csp = head
         .lines()
-        .find(|l| l.to_ascii_lowercase().starts_with("content-security-policy:"))
+        .find(|l| {
+            l.to_ascii_lowercase()
+                .starts_with("content-security-policy:")
+        })
         .expect("CSP header present");
-    assert!(csp.contains("script-src 'self' 'sha256-"), "unexpected CSP: {csp}");
-    assert!(csp.contains("style-src 'self' 'unsafe-inline'"), "unexpected CSP: {csp}");
+    assert!(
+        csp.contains("script-src 'self' 'sha256-"),
+        "unexpected CSP: {csp}"
+    );
+    assert!(
+        csp.contains("style-src 'self' 'unsafe-inline'"),
+        "unexpected CSP: {csp}"
+    );
 }
 
 #[tokio::test]
@@ -609,7 +624,14 @@ async fn zero_token_first_run_setup_creates_admin_account_and_password_login() {
         .to_owned();
 
     // 3. Immediately authenticated — GET /nc/api/overview works without logging in again
-    let (st_ov, _, _) = http_req(addr, "GET", "/nc/api/overview", &[("Cookie", &cookie)], None).await;
+    let (st_ov, _, _) = http_req(
+        addr,
+        "GET",
+        "/nc/api/overview",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
     assert_eq!(st_ov, 200);
 
     // 4. Re-running /nc/api/setup/initialize MUST fail with 409 Conflict

@@ -116,33 +116,33 @@ impl Assembly {
             }
         };
 
-    let dns_tls: Option<Arc<dyn nodectl_contracts::ports::DnsTlsProvisionPort>> = {
-        #[cfg(feature = "int-infra")]
-        {
-            Some(Arc::new(nodectl_int_infra::InfraDnsTlsProvisioner::new(
-                Arc::clone(&runner),
-            )))
-        }
-        #[cfg(not(feature = "int-infra"))]
-        {
-            None
-        }
-    };
+        let dns_tls: Option<Arc<dyn nodectl_contracts::ports::DnsTlsProvisionPort>> = {
+            #[cfg(feature = "int-infra")]
+            {
+                Some(Arc::new(nodectl_int_infra::InfraDnsTlsProvisioner::new(
+                    Arc::clone(&runner),
+                )))
+            }
+            #[cfg(not(feature = "int-infra"))]
+            {
+                None
+            }
+        };
 
-    #[cfg(feature = "dom-deploy")]
-    let deploy = Arc::new(
-        nodectl_dom_deploy::DeployDomain::new(
-            store.clone(),
-            presets.clone(),
-            downgrade_floors.clone(),
-            render_contributors.clone(),
-            key_generator.clone(),
-            Some(Arc::clone(&network)),
-            Some(Arc::clone(&provisioner)),
-            Some(Arc::clone(&systemd)),
-        )
-        .with_dns_tls(dns_tls.clone()),
-    );
+        #[cfg(feature = "dom-deploy")]
+        let deploy = Arc::new(
+            nodectl_dom_deploy::DeployDomain::new(
+                store.clone(),
+                presets.clone(),
+                downgrade_floors.clone(),
+                render_contributors.clone(),
+                key_generator.clone(),
+                Some(Arc::clone(&network)),
+                Some(Arc::clone(&provisioner)),
+                Some(Arc::clone(&systemd)),
+            )
+            .with_dns_tls(dns_tls.clone()),
+        );
 
         #[cfg(feature = "dom-proxy-access")]
         let proxy_access = {
@@ -265,11 +265,7 @@ impl Assembly {
     }
 
     #[cfg(feature = "dom-admin")]
-    pub fn admin_set_account(
-        &self,
-        username: &str,
-        password: &str,
-    ) -> Result<String, DomainError> {
+    pub fn admin_set_account(&self, username: &str, password: &str) -> Result<String, DomainError> {
         nodectl_dom_admin::auth::set_admin_account(&self.store, username, password)
     }
 
@@ -314,7 +310,12 @@ impl Assembly {
             }
         };
         let (router, shutdown) = self.admin_router(allowed_origin, development, static_dir);
-        nodectl_dom_admin::server::serve(router, shutdown, nodectl_dom_admin::ServerConfig { listen, tls }).await
+        nodectl_dom_admin::server::serve(
+            router,
+            shutdown,
+            nodectl_dom_admin::ServerConfig { listen, tls },
+        )
+        .await
     }
 
     #[cfg(feature = "dom-share")]

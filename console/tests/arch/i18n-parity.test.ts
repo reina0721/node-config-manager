@@ -24,8 +24,80 @@ function extractPlaceholders(str: string): string[] {
   return [...found].toSorted()
 }
 
-describe('Arch Guard 05: Bilingual (zh-Hans / en) i18n parity & namespace isolation', () => {
-  it('verifies every platform/* and domains/* locales/ has identical keys, placeholders, and module prefix', () => {
+function findDuplicateJsonKeys(raw: string): string[] {
+  const duplicates: string[] = []
+  const stack: Array<{ seen: Set<string>; path: string }> = []
+  let i = 0
+  let pendingKey: string | null = null
+
+  function readString(): string {
+    i += 1 // skip opening quote
+    let out = ''
+    while (i < raw.length) {
+      const ch = raw[i]!
+      if (ch === '\\') {
+        out += raw.slice(i, i + 2)
+        i += 2
+        continue
+      }
+      if (ch === '"') {
+        i += 1
+        return out
+      }
+      out += ch
+      i += 1
+    }
+    return out
+  }
+
+  while (i < raw.length) {
+    const ch = raw[i]!
+    if (ch === '"') {
+      const str = readString()
+      let j = i
+      while (j < raw.length && /\s/.test(raw[j]!)) j += 1
+      if (raw[j] === ':') {
+        const frame = stack[stack.length - 1]
+        if (frame) {
+          const full = frame.path ? `${frame.path}.${str}` : str
+          if (frame.seen.has(str)) {
+            duplicates.push(full)
+          } else {
+            frame.seen.add(str)
+          }
+          pendingKey = full
+        }
+        i = j + 1
+        continue
+      }
+      pendingKey = null
+      continue
+    }
+    if (ch === '{') {
+      stack.push({ seen: new Set<string>(), path: pendingKey ?? '' })
+      pendingKey = null
+    } else if (ch === '}') {
+      stack.pop()
+      pendingKey = null
+    } else if (ch === ',' || ch === '[' || ch === ']') {
+      pendingKey = null
+    }
+    i += 1
+  }
+  return duplicates
+}
+
+function walkVueFiles(dir: string, out: string[] = []): string[] {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) walkVueFiles(full, out)
+    else if (entry.isFile() && entry.name.endsWith('.vue')) out.push(full)
+  }
+  return out
+}
+
+describe('Arch Guard 05: Bilingual (zh-Hans / en) i18n parity, duplicate-key & zero-hardcoded-CJK isolation', () => {
+  it('verifies every platform/* and domains/* locales/ has no duplicate keys, identical keys, placeholders, and module prefix', () => {
     const violations: string[] = []
     for (const group of ['platform', 'domains']) {
       const groupDir = path.join(consoleDir, group)
@@ -43,7 +115,11 @@ describe('Arch Guard 05: Bilingual (zh-Hans / en) i18n parity & namespace isolat
             violations.push(`${group}/${entry.name}/locales/${loc}.json: missing`)
             continue
           }
-          loaded[loc] = flattenKeys(JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, unknown>)
+          const raw = fs.readFileSync(p, 'utf8')
+          for (const dup of findDuplicateJsonKeys(raw)) {
+            violations.push(`${group}/${entry.name}/locales/${loc}.json: duplicate JSON key "${dup}"`)
+          }
+          loaded[loc] = flattenKeys(JSON.parse(raw) as Record<string, unknown>)
         }
         const base = loaded.en
         if (!base) continue
@@ -68,6 +144,26 @@ describe('Arch Guard 05: Bilingual (zh-Hans / en) i18n parity & namespace isolat
           }
         }
       }
+    }
+    expect(violations).toEqual([])
+  })
+
+  it('rejects hardcoded CJK strings inside domains/**/*.vue (enforcing useConsoleI18n)', () => {
+    const violations: string[] = []
+    for (const file of walkVueFiles(path.join(consoleDir, 'domains'))) {
+      const rel = path.relative(consoleDir, file).replace(/\\/g, '/')
+      const content = fs
+        .readFileSync(file, 'utf8')
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+      const lines = content.split(/\r?\n/)
+      lines.forEach((line, idx) => {
+        const trimmed = line.trim()
+        if (trimmed.startsWith('//')) return
+        if (/[\u4E00-\u9FFF]/.test(line)) {
+          violations.push(`${rel}:${idx + 1}: hardcoded CJK copy must be moved to locales/*.json`)
+        }
+      })
     }
     expect(violations).toEqual([])
   })

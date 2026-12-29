@@ -14,6 +14,11 @@ import {
 import { computed } from 'vue'
 import { fetchProxyAccess } from '../../api/accessApi.ts'
 
+interface ProxyAccessStateView {
+  users?: Array<{ name?: string; id?: string }>
+  sessions?: Array<{ id?: string }>
+}
+
 const { t } = useConsoleI18n()
 
 const query = useQuery({
@@ -21,41 +26,42 @@ const query = useQuery({
   queryFn: fetchProxyAccess,
 })
 
-const payload = computed(() => (query.data.value?.data ?? {}) as {
-  enabled?: boolean
-  ttl_seconds?: number
-  state?: { users?: Array<{ name?: string; id?: string }>; sessions?: Array<{ id?: string }> }
-})
-const users = computed(() => payload.value.state?.users ?? [])
-const sessions = computed(() => payload.value.state?.sessions ?? [])
+const payload = computed(() => query.data.value?.data)
+const accessState = computed(() => (payload.value?.state ?? {}) as ProxyAccessStateView)
+const users = computed(() => (Array.isArray(accessState.value.users) ? accessState.value.users : []))
+const sessions = computed(() => (Array.isArray(accessState.value.sessions) ? accessState.value.sessions : []))
 </script>
 
 <template>
   <DkWorkPage :title="t('access.clients.title')" :description="t('access.clients.description')">
     <template #actions>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
-        刷新
+        {{ t('access.common.refresh') }}
       </DkButton>
     </template>
 
     <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
-      <DkSettingGroup icon="users" title="浏览器自助领取与接入状态" description="管理通过浏览器验证后领取设备凭证的代理访问通道">
+      <DkSettingGroup
+        icon="users"
+        :title="t('access.clients.gatewayTitle')"
+        :description="t('access.clients.gatewayDesc')"
+      >
         <template #badge>
-          <DkBadge :tone="payload.enabled ? 'success' : 'neutral'" size="sm">
-            {{ payload.enabled ? '已启用' : '未启用' }}
+          <DkBadge :tone="payload?.enabled ? 'success' : 'neutral'" size="sm">
+            {{ payload?.enabled ? t('access.common.enabled') : t('access.common.disabled') }}
           </DkBadge>
         </template>
         <DkKeyValue
           :items="[
-            { key: 'enabled', label: '接入网关状态', value: payload.enabled ? '运行中' : '未开启' },
-            { key: 'ttl', label: '单次授权有效期', value: `${payload.ttl_seconds ?? 86400}s` },
-            { key: 'users', label: '已登记用户数', value: String(users.length) },
-            { key: 'sessions', label: '活跃设备会话', value: String(sessions.length) },
+            { key: 'enabled', label: t('access.clients.gatewayStatus'), value: payload?.enabled ? t('access.clients.gatewayRunning') : t('access.clients.gatewayStopped') },
+            { key: 'ttl', label: t('access.clients.ttlLabel'), value: `${payload?.ttl_seconds ?? 86400}s` },
+            { key: 'users', label: t('access.clients.usersCountLabel'), value: String(users.length) },
+            { key: 'sessions', label: t('access.clients.sessionsCountLabel'), value: String(sessions.length) },
           ]"
         />
       </DkSettingGroup>
 
-      <DkSettingGroup icon="user-check" title="已登记用户清单">
+      <DkSettingGroup icon="user-check" :title="t('access.clients.usersListTitle')">
         <div v-if="users.length" class="nc-list">
           <DkTonalRow
             v-for="(u, idx) in users"
@@ -69,8 +75,8 @@ const sessions = computed(() => payload.value.state?.sessions ?? [])
         <DkEmptyState
           v-else
           icon="users"
-          title="尚未登记浏览器接入用户"
-          description="当前节点未启用浏览器认证领取，可直接在「客户端导出」页面获取标准 Clash / Xray 订阅配置。"
+          :title="t('access.clients.emptyTitle')"
+          :description="t('access.clients.emptyDesc')"
         />
       </DkSettingGroup>
     </DkAsyncBoundary>

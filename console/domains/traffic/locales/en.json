@@ -1,14 +1,30 @@
 {
   "traffic": {
+    "common": {
+      "refresh": "Refresh",
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "notConfigured": "Not configured"
+    },
     "nav": {
-      "nodes": "Upstream Outbounds",
+      "nodes": "Topology & Weights",
       "routing": "Routing & Simulator",
       "egress": "WARP & Egress Network",
-      "dns": "DNS Resolvers"
+      "dns": "Domain DNS & TLS"
     },
     "nodes": {
-      "title": "Upstream Outbounds & Nodes",
-      "description": "External proxy outbounds, upstream chains, and reachability probes."
+      "title": "Node Topology & Inbound Weights",
+      "description": "Inspect primary and REALITY hostnames, public addresses, and client load-balancing weights.",
+      "exportAction": "Export Profiles",
+      "topologyTitle": "Node Network Topology",
+      "topologyDesc": "Primary HTTPS and REALITY endpoints exposed by this node",
+      "primaryDomain": "Primary Domain",
+      "realityDomain": "REALITY Domain",
+      "publicIpv4": "Public IPv4",
+      "publicIpv6": "Public IPv6",
+      "weightsTitle": "Inbound Traffic Weights",
+      "weightsDesc": "Clash / Mihomo weighted load-balance group distributes traffic by these ratios",
+      "portLabel": "{protocol} · Port {port}"
     },
     "routing": {
       "title": "Routing Rules & Live Simulator",
@@ -24,11 +40,61 @@
     },
     "egress": {
       "title": "WARP & Isolated Egress",
-      "description": "Non-hijacking primary WARP, CN WARP policy routing table, and network egress state."
+      "description": "Non-hijacking primary WARP, CN WARP policy routing table, and network egress state.",
+      "configureAction": "Adjust in Node Config",
+      "hostTitle": "Host Addresses & Listening Ports",
+      "publicIpv4": "Public IPv4",
+      "publicIpv6": "Public IPv6",
+      "httpPort": "HTTP Port",
+      "httpsPort": "HTTPS Port",
+      "realityPort": "REALITY Port",
+      "tunnelTitle": "Egress Tunnels & Policy Routing",
+      "tunnelDesc": "All WARP tunnels stay isolated and never hijack the host default route",
+      "warpLabel": "Cloudflare WARP Isolated Egress",
+      "warpDesc": "Dedicated egress for AI / streaming traffic rules",
+      "cnWarpLabel": "CN WARP Policy Tunnel",
+      "cnWarpDesc": "Isolated usque tunnel routed on demand by domestic rules"
     },
     "dns": {
-      "title": "DNS Configuration",
-      "description": "Managed DNS servers, split-horizon domain overrides, and query strategy."
+      "title": "Domain DNS & TLS Certificates",
+      "description": "Verify Cloudflare API Token permissions, sync A/AAAA records, and issue production ACME TLS certificates.",
+      "statusTitle": "Domain & Certificate Status",
+      "statusDesc": "Live inspection of saved DNS credentials and host production TLS certificates",
+      "primaryDomain": "Primary Domain",
+      "realityDomain": "REALITY Domain",
+      "cfTokenLabel": "Cloudflare API Token",
+      "cfTokenStoredDesc": "Stored strictly in host 0600 private credentials; never echoed back",
+      "acmeEmailLabel": "ACME Contact Email",
+      "acmeEmailStoredDesc": "Used for Let's Encrypt registration and renewal notices",
+      "tlsCertLabel": "Production TLS Certificate (fullchain.pem)",
+      "tlsCertDesc": "Enables trusted HTTPS on port 443 for your primary domain once issued",
+      "configured": "Configured",
+      "notConfigured": "Not configured",
+      "certReady": "Ready",
+      "certPending": "Pending",
+      "provisionTitle": "Configure Credentials & Provision Certificate",
+      "provisionDesc": "Leave fields blank to reuse saved host credentials; verify token permissions before provisioning",
+      "cfTokenInputDesc": "Requires Zone:DNS:Edit permission (automatically syncs A/AAAA records for primary and REALITY domains)",
+      "cfTokenPlaceholder": "Paste new token or leave blank to reuse saved token",
+      "acmeEmailInputLabel": "ACME Email (Optional)",
+      "acmeEmailInputDesc": "Let's Encrypt registration email",
+      "acmeEmailPlaceholder": "operator@example.com",
+      "verifyAction": "Verify Token",
+      "saveOnlyAction": "Save Credentials Only",
+      "provisionAction": "Sync DNS & Issue TLS Certificate",
+      "verifySuccess": "Cloudflare API Token is valid and target zones are accessible",
+      "verifyInvalid": "Cloudflare API Token verification failed",
+      "verifyPassTitle": "Token Verification Passed",
+      "verifyFailTitle": "Token Verification Failed",
+      "verifyTokenStatus": "Token status: {status}",
+      "verifyStatusLabel": "Token Status",
+      "verifyExpiresLabel": "Expires On",
+      "zoneAccessible": "Zone Accessible",
+      "zoneUnavailable": "Unavailable",
+      "syncSuccessTitle": "Sync & Issuance Succeeded",
+      "provisionSuccess": "DNS records synced and TLS certificate issued",
+      "credentialsSaved": "Credentials securely saved to host 0600 directory",
+      "requestFailed": "Request failed"
     }
   }
 }

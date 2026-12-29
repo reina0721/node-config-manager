@@ -1,14 +1,30 @@
 {
   "traffic": {
+    "common": {
+      "refresh": "刷新",
+      "enabled": "已启用",
+      "disabled": "未启用",
+      "notConfigured": "未配置"
+    },
     "nav": {
-      "nodes": "上游出站节点",
+      "nodes": "节点拓扑与权重",
       "routing": "路由规则与模拟器",
       "egress": "WARP 与出站网络",
-      "dns": "DNS 解析"
+      "dns": "域名解析与 TLS 证书"
     },
     "nodes": {
-      "title": "上游出站与中转节点",
-      "description": "管理外部出站代理、链式出站配置与连通性探测。"
+      "title": "节点拓扑与入口权重",
+      "description": "查看当前节点对外暴露的主域名、REALITY 域名以及客户端加权分流比例。",
+      "exportAction": "导出订阅",
+      "topologyTitle": "节点网络拓扑",
+      "topologyDesc": "当前节点对外暴露的主入口与 REALITY 域名信息",
+      "primaryDomain": "主域名",
+      "realityDomain": "REALITY 域名",
+      "publicIpv4": "公网 IPv4",
+      "publicIpv6": "公网 IPv6",
+      "weightsTitle": "入口分流权重",
+      "weightsDesc": "Clash / Mihomo 加权负载均衡组按此比例分发流量",
+      "portLabel": "{protocol} · 端口 {port}"
     },
     "routing": {
       "title": "路由规则与实时匹配模拟",
@@ -24,11 +40,61 @@
     },
     "egress": {
       "title": "WARP 与隔离出站网络",
-      "description": "非默认路由劫持的主 WARP、CN WARP 独立策略路由表与出站状态。"
+      "description": "非默认路由劫持的主 WARP、CN WARP 独立策略路由表与出站状态。",
+      "configureAction": "前往节点配置调整",
+      "hostTitle": "宿主机地址与监听端口",
+      "publicIpv4": "公网 IPv4",
+      "publicIpv6": "公网 IPv6",
+      "httpPort": "HTTP 端口",
+      "httpsPort": "HTTPS 端口",
+      "realityPort": "REALITY 端口",
+      "tunnelTitle": "出站隧道与策略分流",
+      "tunnelDesc": "所有 WARP 隧道严格隔离，绝不接管宿主机默认路由",
+      "warpLabel": "Cloudflare WARP 独立出口",
+      "warpDesc": "用于解锁 AI / 流媒体等特定出站流量",
+      "cnWarpLabel": "CN WARP 回流策略",
+      "cnWarpDesc": "独立 usque 隧道，按国内分流规则按需出口"
     },
     "dns": {
-      "title": "DNS 解析配置",
-      "description": "受管上游 DNS 服务器、分流域名规则与查询策略。"
+      "title": "域名解析与 TLS 证书",
+      "description": "管理 Cloudflare API Token 校验、A/AAAA 记录自动同步与 ACME 正式 TLS 证书签发。",
+      "statusTitle": "域名与证书状态",
+      "statusDesc": "实时检查当前域名解析凭据与宿主机正式 TLS 证书状态",
+      "primaryDomain": "主域名",
+      "realityDomain": "REALITY 域名",
+      "cfTokenLabel": "Cloudflare API Token",
+      "cfTokenStoredDesc": "仅保存至宿主机 0600 私有凭据文件，绝不回显",
+      "acmeEmailLabel": "ACME 证书联系邮箱",
+      "acmeEmailStoredDesc": "用于 Let's Encrypt 证书注册与续期通知",
+      "tlsCertLabel": "正式 TLS 证书（fullchain.pem）",
+      "tlsCertDesc": "签发完成后可直接在 443 端口启用正式域名 HTTPS",
+      "configured": "已配置",
+      "notConfigured": "未配置",
+      "certReady": "已就绪",
+      "certPending": "待签发",
+      "provisionTitle": "配置凭据并一键签发证书",
+      "provisionDesc": "留空则沿用宿主机已保存的凭据；建议签发前先点击「验证 Token」确认权限",
+      "cfTokenInputDesc": "需要 Zone:DNS:Edit 权限（填写后将自动同步主域名与 REALITY 域名的 A/AAAA 记录）",
+      "cfTokenPlaceholder": "粘贴新 Token 或留空沿用已保存凭据",
+      "acmeEmailInputLabel": "ACME 邮箱（可选）",
+      "acmeEmailInputDesc": "Let's Encrypt 注册邮箱",
+      "acmeEmailPlaceholder": "operator@example.com",
+      "verifyAction": "验证 Token",
+      "saveOnlyAction": "仅保存凭据",
+      "provisionAction": "一键同步 DNS 并签发 TLS 证书",
+      "verifySuccess": "Cloudflare API Token 验证通过，目标域名 Zone 可访问",
+      "verifyInvalid": "Cloudflare API Token 校验未通过",
+      "verifyPassTitle": "Token 校验通过",
+      "verifyFailTitle": "Token 校验未通过",
+      "verifyTokenStatus": "Token 状态：{status}",
+      "verifyStatusLabel": "Token 状态",
+      "verifyExpiresLabel": "过期时间",
+      "zoneAccessible": "Zone 可访问",
+      "zoneUnavailable": "不可访问",
+      "syncSuccessTitle": "同步与签发成功",
+      "provisionSuccess": "DNS 同步与 TLS 证书签发完成",
+      "credentialsSaved": "凭据已安全保存至宿主机 0600 目录",
+      "requestFailed": "请求执行失败"
     }
   }
 }

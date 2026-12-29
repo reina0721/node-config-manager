@@ -11,6 +11,7 @@ pub struct CommandSpec {
     pub cwd: Option<PathBuf>,
     pub timeout: Duration,
     pub inherit_proxy_env: bool,
+    pub allow_non_zero: bool,
     pub env: Vec<(String, String)>,
 }
 
@@ -26,6 +27,7 @@ impl CommandSpec {
             cwd: None,
             timeout: Duration::from_secs(45),
             inherit_proxy_env: false,
+            allow_non_zero: false,
             env: Vec::new(),
         }
     }
@@ -37,6 +39,11 @@ impl CommandSpec {
 
     pub fn with_stdin(mut self, bytes: Vec<u8>) -> Self {
         self.stdin = Some(bytes);
+        self
+    }
+
+    pub fn with_allow_non_zero(mut self, allow: bool) -> Self {
+        self.allow_non_zero = allow;
         self
     }
 }
@@ -173,6 +180,12 @@ pub trait HostProvisionerPort: Send + Sync {
 
 /// Narrow integration port for DNS record synchronization (Cloudflare) and ACME TLS issuance.
 pub trait DnsTlsProvisionPort: Send + Sync {
+    fn verify_cloudflare_token(
+        &self,
+        cloudflare_token: &str,
+        domains: &[String],
+    ) -> Result<crate::api_dto::DnsVerifyResponse, DomainError>;
+
     #[allow(clippy::too_many_arguments)]
     fn provision_cloudflare(
         &self,

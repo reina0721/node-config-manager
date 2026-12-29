@@ -13,11 +13,15 @@ use nodectl_contracts::{
     JobStepStatus, NodePhase, OriginPolicy, PresetDescriptor,
     api_dto::{
         ChangePasswordRequest, ConfigApplyRequest, ConfigCheckRequest, ConfigPreviewRequest,
-        ConfigPreviewResponse, ConfigResponse, DnsUpdateRequest, GenericPayloadResponse,
-        LoginRequest, LoginResponse, OperationsRequest, OverviewResponse, PanelStatusResponse,
-        PresetsResponse, ProxyAccessActionRequest, RoutingMatchRequest, RoutingMatchResponse,
-        ServiceInfo, SessionResponse, SetupClaimRequest, SetupInitRequest, TaskResponse,
-        UnlockRequest, UnlockResponse, XraySnapshotResponse,
+        ConfigPreviewResponse, ConfigResponse, DnsStatusData, DnsStatusResponse, DnsUpdateData,
+        DnsUpdateRequest, DnsUpdateResponse, DnsVerifyRequest, FleetData, FleetLocalNode,
+        FleetResponse, GenericPayloadResponse, LoginRequest, LoginResponse, NetworkData,
+        NetworkPortsData, NetworkResponse, NodeInboundSummary, NodesData, NodesResponse,
+        OperationsListData, OperationsListResponse, OperationsRequest, OverviewResponse,
+        PanelStatusResponse, PresetsResponse, ProxyAccessActionRequest, ProxyAccessData,
+        ProxyAccessResponse, RoutingMatchRequest, RoutingMatchResponse, ServiceInfo,
+        SessionResponse, SetupClaimRequest, SetupInitRequest, TaskResponse, UnlockRequest,
+        UnlockResponse, VersionsData, VersionsResponse, XraySnapshotResponse,
     },
     catalogue::inbound_capabilities,
     evaluate_mutation,
@@ -547,14 +551,16 @@ async fn handle_setup_initialize(
 
     // Check whether caller already holds a valid admin session; if not, allow zero-token
     // first-run setup when no admin account has been created yet.
-    let session_authenticated = extract_session_id(&headers, state.development).is_some_and(|sid| {
-        let csrf = headers
-            .get("x-csrf-token")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
-        let mut auth = state.auth.lock().expect("auth mutex");
-        auth.validate_session(&state.store, &sid, Some(csrf)).is_ok()
-    });
+    let session_authenticated =
+        extract_session_id(&headers, state.development).is_some_and(|sid| {
+            let csrf = headers
+                .get("x-csrf-token")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            let mut auth = state.auth.lock().expect("auth mutex");
+            auth.validate_session(&state.store, &sid, Some(csrf))
+                .is_ok()
+        });
     if !session_authenticated && crate::auth::has_admin_account(&state.store) {
         return error_response(DomainError::new(
             ErrorCode::Unauthorized,
@@ -577,11 +583,16 @@ async fn handle_setup_initialize(
 
     // Validate requested admin account credentials upfront before writing node files.
     let account_creds = match (
-        req.admin_username.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        req.admin_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
         req.admin_password.as_deref().filter(|s| !s.is_empty()),
     ) {
         (Some(u), Some(p)) => {
-            if let Err(err) = crate::auth::validate_username(u).and_then(|_| crate::auth::validate_password(p)) {
+            if let Err(err) =
+                crate::auth::validate_username(u).and_then(|_| crate::auth::validate_password(p))
+            {
                 return error_response(err);
             }
             Some((u.to_owned(), p.to_owned()))
@@ -594,7 +605,13 @@ async fn handle_setup_initialize(
         }
     };
 
-    let step_ids = ["config", "dependencies", "dns_tls", "render_verify", "cutover"];
+    let step_ids = [
+        "config",
+        "dependencies",
+        "dns_tls",
+        "render_verify",
+        "cutover",
+    ];
     let job = {
         let mut jobs = state.jobs.lock().expect("jobs mutex");
         match jobs.start_with_steps("setup_initialize", &step_ids) {
@@ -702,8 +719,8 @@ async fn handle_config_check(
             Err(err) => return error_response(err),
         }
     };
-    let outcome = nodectl_contracts::ValidatedConfig::try_new(plan.config, plan.secrets)
-        .and_then(|validated| {
+    let outcome = nodectl_contracts::ValidatedConfig::try_new(plan.config, plan.secrets).and_then(
+        |validated| {
             let files = nodectl_render::render_files(
                 &validated,
                 &state.render_contributors,
@@ -715,12 +732,14 @@ async fn handle_config_check(
                 env!("CARGO_PKG_VERSION"),
                 files,
             )
-        });
+        },
+    );
     if let Ok(mut jobs) = state.jobs.lock() {
         match outcome {
             Ok(rel_id) => {
                 let _ = jobs.update_step(&job.id, "validate", JobStepStatus::Done, None);
-                let _ = jobs.update_step(&job.id, "render", JobStepStatus::Done, Some(rel_id.clone()));
+                let _ =
+                    jobs.update_step(&job.id, "render", JobStepStatus::Done, Some(rel_id.clone()));
                 if let Ok(mut plans) = state.plans.lock()
                     && let Ok(p) = plans.get_mut(&req.plan)
                 {
@@ -729,7 +748,12 @@ async fn handle_config_check(
                 let _ = jobs.finish(&job.id, Ok(json!({ "release": rel_id })));
             }
             Err(err) => {
-                let _ = jobs.update_step(&job.id, "validate", JobStepStatus::Failed, Some(err.detail.clone()));
+                let _ = jobs.update_step(
+                    &job.id,
+                    "validate",
+                    JobStepStatus::Failed,
+                    Some(err.detail.clone()),
+                );
                 let _ = jobs.finish(&job.id, Err(err));
             }
         }
@@ -780,8 +804,8 @@ async fn handle_config_apply(
             Err(err) => return error_response(err),
         }
     };
-    let outcome = nodectl_contracts::ValidatedConfig::try_new(plan.config, plan.secrets)
-        .and_then(|validated| {
+    let outcome = nodectl_contracts::ValidatedConfig::try_new(plan.config, plan.secrets).and_then(
+        |validated| {
             let _lock = state.store.lock()?;
             state.store.save_inputs(&validated)?;
             let id = nodectl_render::render_to_store(&state.store, &state.render_contributors)?;
@@ -806,13 +830,15 @@ async fn handle_config_apply(
                 let _ = systemd.restart("nginx");
             }
             Ok(id)
-        });
+        },
+    );
     if let Ok(mut jobs) = state.jobs.lock() {
         match outcome {
             Ok(rel_id) => {
                 let _ = jobs.update_step(&job.id, "save", JobStepStatus::Done, None);
                 let _ = jobs.update_step(&job.id, "render", JobStepStatus::Done, None);
-                let _ = jobs.update_step(&job.id, "commit", JobStepStatus::Done, Some(rel_id.clone()));
+                let _ =
+                    jobs.update_step(&job.id, "commit", JobStepStatus::Done, Some(rel_id.clone()));
                 let _ = jobs.finish(&job.id, Ok(json!({ "release": rel_id })));
                 let _ = state.audit.append("admin", "config_apply", true, None);
             }
@@ -953,12 +979,12 @@ async fn handle_proxy_access_get(
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .unwrap_or_else(|| json!({ "users": [], "sessions": [] }));
-    json_ok(GenericPayloadResponse {
-        data: json!({
-            "enabled": enabled,
-            "ttl_seconds": 86_400,
-            "state": users,
-        }),
+    json_ok(ProxyAccessResponse {
+        data: ProxyAccessData {
+            enabled,
+            ttl_seconds: 86_400,
+            state: users,
+        },
     })
 }
 
@@ -997,13 +1023,13 @@ async fn handle_operations_get(
             .map(nodectl_contracts::api_dto::JobStatusResponse::from)
             .collect()
     };
-    json_ok(GenericPayloadResponse {
-        data: json!({
-            "current_release": current,
-            "previous_release": previous,
-            "supported_operations": ["restart", "render", "status"],
-            "jobs": recent_jobs,
-        }),
+    json_ok(OperationsListResponse {
+        data: OperationsListData {
+            current_release: current,
+            previous_release: previous,
+            supported_operations: vec!["restart".into(), "render".into(), "status".into()],
+            jobs: recent_jobs,
+        },
     })
 }
 
@@ -1074,15 +1100,19 @@ async fn handle_fleet_get(State(state): State<Arc<AdminAppState>>, headers: Head
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .unwrap_or_else(|| json!([]));
-    json_ok(GenericPayloadResponse {
-        data: json!({
-            "local": {
-                "id": "local",
-                "version": env!("CARGO_PKG_VERSION"),
-                "domain": state.store.load_raw_inputs().ok().map(|(c, _)| c.node.domain),
+    json_ok(FleetResponse {
+        data: FleetData {
+            local: FleetLocalNode {
+                id: "local".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                domain: state
+                    .store
+                    .load_raw_inputs()
+                    .ok()
+                    .map(|(c, _)| c.node.domain),
             },
-            "peers": peers,
-        }),
+            peers,
+        },
     })
 }
 
@@ -1096,15 +1126,20 @@ async fn handle_versions_get(
     let locked = nodectl_kernel::versions_lock();
     let components = ["xray", "mihomo", "sing-box", "usque", "acme.sh", "geodata"]
         .into_iter()
-        .map(|name| (name, locked.version(name).unwrap_or("unknown")))
+        .map(|name| {
+            (
+                name.to_owned(),
+                locked.version(name).unwrap_or("unknown").to_owned(),
+            )
+        })
         .collect::<std::collections::BTreeMap<_, _>>();
-    json_ok(GenericPayloadResponse {
-        data: json!({
-            "nodectl": env!("CARGO_PKG_VERSION"),
-            "current_release": state.store.pointer_raw("current").ok().flatten(),
-            "previous_release": state.store.pointer_raw("previous").ok().flatten(),
-            "components": components,
-        }),
+    json_ok(VersionsResponse {
+        data: VersionsData {
+            nodectl: env!("CARGO_PKG_VERSION").into(),
+            current_release: state.store.pointer_raw("current").ok().flatten(),
+            previous_release: state.store.pointer_raw("previous").ok().flatten(),
+            components,
+        },
     })
 }
 
@@ -1117,19 +1152,34 @@ async fn handle_nodes_get(State(state): State<Arc<AdminAppState>>, headers: Head
         Err(err) => return error_response(err),
     };
     let c = validated.config();
-    json_ok(GenericPayloadResponse {
-        data: json!({
-            "domain": c.node.domain,
-            "reality_domain": c.node.reality_domain,
-            "ipv4": c.node.ipv4,
-            "ipv6": c.node.ipv6,
-            "inbounds": [
-                { "tag": "xhttp", "protocol": "vless", "port": c.ports.https, "weight": c.clients.xhttp_weight },
-                { "tag": "ws", "protocol": "vless", "port": c.ports.https, "weight": c.clients.ws_weight },
-                { "tag": "reality", "protocol": "vless", "port": c.ports.reality, "weight": c.clients.reality_weight },
+    json_ok(NodesResponse {
+        data: NodesData {
+            domain: c.node.domain.clone(),
+            reality_domain: c.node.reality_domain.clone(),
+            ipv4: c.node.ipv4.clone(),
+            ipv6: c.node.ipv6.clone(),
+            inbounds: vec![
+                NodeInboundSummary {
+                    tag: "xhttp".into(),
+                    protocol: "vless".into(),
+                    port: c.ports.https,
+                    weight: c.clients.xhttp_weight,
+                },
+                NodeInboundSummary {
+                    tag: "ws".into(),
+                    protocol: "vless".into(),
+                    port: c.ports.https,
+                    weight: c.clients.ws_weight,
+                },
+                NodeInboundSummary {
+                    tag: "reality".into(),
+                    protocol: "vless".into(),
+                    port: c.ports.reality,
+                    weight: c.clients.reality_weight,
+                },
             ],
-            "export_formats": ["mihomo-weighted", "mihomo", "xray"],
-        }),
+            export_formats: vec!["mihomo-weighted".into(), "mihomo".into(), "xray".into()],
+        },
     })
 }
 
@@ -1141,18 +1191,26 @@ async fn handle_network_get(
         return error_response(err);
     }
     let cfg = state.store.load_raw_inputs().ok().map(|(c, _)| c);
-    json_ok(GenericPayloadResponse {
-        data: json!({
-            "ipv4": cfg.as_ref().map(|c| c.node.ipv4.clone()).unwrap_or_default(),
-            "ipv6": cfg.as_ref().map(|c| c.node.ipv6.clone()).unwrap_or_default(),
-            "ports": cfg.as_ref().map(|c| json!({
-                "http": c.ports.http,
-                "https": c.ports.https,
-                "reality": c.ports.reality,
-            })),
-            "warp_enabled": cfg.as_ref().is_some_and(|c| c.warp.enabled),
-            "cn_warp_enabled": cfg.as_ref().is_some_and(|c| c.cn_warp.as_ref().is_some_and(|w| w.enabled)),
-        }),
+    json_ok(NetworkResponse {
+        data: NetworkData {
+            ipv4: cfg
+                .as_ref()
+                .map(|c| c.node.ipv4.clone())
+                .unwrap_or_default(),
+            ipv6: cfg
+                .as_ref()
+                .map(|c| c.node.ipv6.clone())
+                .unwrap_or_default(),
+            ports: cfg.as_ref().map(|c| NetworkPortsData {
+                http: c.ports.http,
+                https: c.ports.https,
+                reality: c.ports.reality,
+            }),
+            warp_enabled: cfg.as_ref().is_some_and(|c| c.warp.enabled),
+            cn_warp_enabled: cfg
+                .as_ref()
+                .is_some_and(|c| c.cn_warp.as_ref().is_some_and(|w| w.enabled)),
+        },
     })
 }
 
@@ -1167,15 +1225,83 @@ async fn handle_dns_get(State(state): State<Arc<AdminAppState>>, headers: Header
             .join("fullchain.pem")
             .is_file()
     });
-    json_ok(GenericPayloadResponse {
-        data: json!({
-            "domain": cfg.as_ref().map(|c| c.node.domain.clone()).unwrap_or_default(),
-            "reality_domain": cfg.as_ref().map(|c| c.node.reality_domain.clone()).unwrap_or_default(),
-            "cloudflare_token_configured": cred_dir.join("cloudflare-token").is_file(),
-            "acme_email_configured": cred_dir.join("acme-email").is_file(),
-            "tls_cert_present": cert_exists,
-        }),
+    json_ok(DnsStatusResponse {
+        data: DnsStatusData {
+            domain: cfg
+                .as_ref()
+                .map(|c| c.node.domain.clone())
+                .unwrap_or_default(),
+            reality_domain: cfg
+                .as_ref()
+                .map(|c| c.node.reality_domain.clone())
+                .unwrap_or_default(),
+            cloudflare_token_configured: cred_dir.join("cloudflare-token").is_file(),
+            acme_email_configured: cred_dir.join("acme-email").is_file(),
+            tls_cert_present: cert_exists,
+        },
     })
+}
+
+async fn handle_dns_verify(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<DnsVerifyRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let Some(dns_tls) = &state.dns_tls else {
+        return error_response(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "DNS/TLS provisioner is not enabled in this build",
+        ));
+    };
+    let cred_dir = state.store.config_dir.join("credentials");
+    let token = req
+        .cloudflare_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            std::fs::read_to_string(cred_dir.join("cloudflare-token"))
+                .ok()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        });
+    let Some(token) = token else {
+        return error_response(DomainError::validation(
+            "no Cloudflare API token provided or saved on host",
+        ));
+    };
+
+    let cfg = state.store.load_raw_inputs().ok().map(|(c, _)| c);
+    let mut domains = Vec::new();
+    let primary = req
+        .domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| cfg.as_ref().map(|c| c.node.domain.clone()));
+    let reality = req
+        .reality_domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| cfg.as_ref().map(|c| c.node.reality_domain.clone()));
+    if let Some(d) = primary.filter(|s| !s.is_empty()) {
+        domains.push(d);
+    }
+    if let Some(r) = reality.filter(|s| !s.is_empty()) {
+        domains.push(r);
+    }
+
+    match dns_tls.verify_cloudflare_token(&token, &domains) {
+        Ok(result) => json_ok(result),
+        Err(err) => error_response(err),
+    }
 }
 
 async fn handle_dns_post(
@@ -1258,11 +1384,11 @@ async fn handle_dns_post(
         }
     }
     let _ = state.audit.append("admin", "dns_update", true, None);
-    json_ok(GenericPayloadResponse {
-        data: json!({
-            "saved": true,
-            "provisioned": provisioned,
-        }),
+    json_ok(DnsUpdateResponse {
+        data: DnsUpdateData {
+            saved: true,
+            provisioned,
+        },
     })
 }
 
@@ -1466,14 +1592,21 @@ fn api_routes() -> Router<Arc<AdminAppState>> {
         .route("/config/check", post(handle_config_check))
         .route("/config/apply", post(handle_config_apply))
         .route("/clients/{format}", get(handle_clients_export))
-        .route("/proxy-access", get(handle_proxy_access_get).post(handle_proxy_access_post))
+        .route(
+            "/proxy-access",
+            get(handle_proxy_access_get).post(handle_proxy_access_post),
+        )
         .route("/services", get(handle_services))
-        .route("/operations", get(handle_operations_get).post(handle_operations_post))
+        .route(
+            "/operations",
+            get(handle_operations_get).post(handle_operations_post),
+        )
         .route("/fleet", get(handle_fleet_get))
         .route("/versions", get(handle_versions_get))
         .route("/nodes", get(handle_nodes_get))
         .route("/network", get(handle_network_get))
         .route("/dns", get(handle_dns_get).post(handle_dns_post))
+        .route("/dns/verify", post(handle_dns_verify))
         .route("/routing/match", post(handle_routing_match))
         .route("/xray", get(handle_xray))
         .route("/jobs/{job}", get(handle_job_status))

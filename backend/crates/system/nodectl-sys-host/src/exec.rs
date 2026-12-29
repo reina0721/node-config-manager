@@ -254,7 +254,7 @@ impl ProcessRunner for HostProcessRunner {
             .read_to_end(&mut stderr)
             .map_err(|e| DomainError::io("read stderr", e))?;
 
-        if !status.success() {
+        if !status.success() && !spec.allow_non_zero {
             return Err(DomainError::new(
                 ErrorCode::RuntimeFailed,
                 format!(

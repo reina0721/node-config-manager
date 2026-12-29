@@ -194,13 +194,7 @@ pub fn mihomo_nodes(c: &Config, s: &Secrets) -> Result<Vec<Value>, DomainError> 
         .as_array()
         .map(|arr| {
             arr.iter()
-                .map(|p| {
-                    mihomo_node(
-                        p["name"].as_str().unwrap_or("node"),
-                        &p["outbound"],
-                        None,
-                    )
-                })
+                .map(|p| mihomo_node(p["name"].as_str().unwrap_or("node"), &p["outbound"], None))
                 .collect()
         })
         .unwrap_or_default();
@@ -481,7 +475,10 @@ mod tests {
         let doc: Value = serde_json::from_slice(&yaml_bytes).unwrap();
         let proxies = doc["proxies"].as_array().unwrap();
 
-        let xhttp = proxies.iter().find(|p| p["name"] == "xhttp-chrome").unwrap();
+        let xhttp = proxies
+            .iter()
+            .find(|p| p["name"] == "xhttp-chrome")
+            .unwrap();
         assert_eq!(xhttp["xhttp-opts"]["path"], cfg.transport.xhttp.path);
         assert_eq!(xhttp["xhttp-opts"]["mode"], "stream-one");
         assert_eq!(xhttp["xhttp-opts"]["host"], "speedtest.example.com");

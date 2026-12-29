@@ -170,8 +170,7 @@ impl HostProvisionerPort for HostProvisioner {
         curl.inherit_proxy_env = true;
         self.runner.run(&curl)?;
 
-        let archive_bytes =
-            fs::read(&zip_path).map_err(|e| DomainError::io("read xray zip", e))?;
+        let archive_bytes = fs::read(&zip_path).map_err(|e| DomainError::io("read xray zip", e))?;
         if digest_bytes(&archive_bytes) != expected_sha {
             return Err(DomainError::new(
                 ErrorCode::PolicyViolation,
@@ -180,15 +179,18 @@ impl HostProvisionerPort for HostProvisioner {
         }
 
         if self.runner.run(&CommandSpec::new("unzip", ["-v"])).is_err() {
-            let mut upd = CommandSpec::new("apt-get", ["update"]).with_timeout(Duration::from_secs(120));
-            upd.env.push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+            let mut upd =
+                CommandSpec::new("apt-get", ["update"]).with_timeout(Duration::from_secs(120));
+            upd.env
+                .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
             let _ = self.runner.run(&upd);
             let mut inst = CommandSpec::new(
                 "apt-get",
                 ["install", "-y", "--no-install-recommends", "unzip"],
             )
             .with_timeout(Duration::from_secs(180));
-            inst.env.push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+            inst.env
+                .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
             self.runner.run(&inst)?;
         }
 
@@ -211,15 +213,18 @@ impl HostProvisionerPort for HostProvisioner {
             return Ok(());
         }
         if cfg!(target_os = "linux") {
-            let mut upd = CommandSpec::new("apt-get", ["update"]).with_timeout(Duration::from_secs(120));
-            upd.env.push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+            let mut upd =
+                CommandSpec::new("apt-get", ["update"]).with_timeout(Duration::from_secs(120));
+            upd.env
+                .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
             let _ = self.runner.run(&upd);
             let mut inst = CommandSpec::new(
                 "apt-get",
                 ["install", "-y", "--no-install-recommends", "nginx"],
             )
             .with_timeout(Duration::from_secs(240));
-            inst.env.push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+            inst.env
+                .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
             self.runner.run(&inst)?;
             if self.nginx_supports_h3(nginx_binary) {
                 return Ok(());
@@ -238,7 +243,8 @@ impl HostProvisionerPort for HostProvisioner {
         let conf = conf_path
             .to_str()
             .ok_or_else(|| DomainError::validation("non-UTF-8 nginx conf path"))?;
-        self.runner.run(&CommandSpec::new(bin, ["-t", "-c", conf]))?;
+        self.runner
+            .run(&CommandSpec::new(bin, ["-t", "-c", conf]))?;
         Ok(())
     }
 

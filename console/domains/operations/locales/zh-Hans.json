@@ -1,7 +1,11 @@
 {
   "operations": {
     "common": {
-      "refresh": "刷新"
+      "refresh": "刷新",
+      "yes": "是",
+      "no": "否",
+      "none": "暂无",
+      "notConfigured": "未配置"
     },
     "nav": {
       "services": "Systemd 服务",
@@ -13,24 +17,62 @@
     "services": {
       "title": "Systemd 受管服务",
       "description": "查看 nginx、xray、usque、nodectl-share 以及伴生服务的实时单元状态。",
+      "groupTitle": "受管 Systemd 服务",
+      "unitMeta": "状态：{active} ({sub}) · 开机自启：{enabled}",
+      "restartAction": "重启",
+      "restartSubmitted": "已提交重启任务：{name}",
       "emptyTitle": "当前无已报告的 systemd 单元",
       "emptyDescription": "在 Linux 宿主机完成首次部署后将展示受管服务状态。"
     },
     "jobs": {
       "title": "异步任务与事务进度",
-      "description": "追踪配置应用、预检、版本切换和后台任务执行日志。"
+      "description": "追踪配置应用、预检、版本切换和后台任务执行日志。",
+      "listTitle": "近期后台任务记录",
+      "listDesc": "点击任意任务查看分步执行轨迹",
+      "statusSuccess": "成功",
+      "statusFailed": "失败",
+      "statusRunning": "执行中",
+      "detailAction": "详情",
+      "emptyTitle": "暂无后台任务记录",
+      "emptyDesc": "执行配置应用、快照渲染或服务重启后，任务步骤会自动记录于此。",
+      "drawerTitle": "任务详情 · {kind}",
+      "jobIdLabel": "任务 ID",
+      "startedAtLabel": "开始时间",
+      "errorMessageLabel": "错误信息"
     },
     "fleet": {
       "title": "多节点集群管理",
-      "description": "管理 HTTPS 对等节点配对、最小权限授权以及跨节点资源复制预览。"
+      "description": "管理 HTTPS 对等节点配对、最小权限授权以及跨节点资源复制预览。",
+      "localTitle": "本机控制节点",
+      "nodeIdLabel": "节点标识",
+      "versionLabel": "引擎版本",
+      "domainLabel": "绑定域名",
+      "peersTitle": "已配对远程节点",
+      "emptyTitle": "当前为单节点模式",
+      "emptyDesc": "尚未配对其他远程 nodectl 节点；配对后可在顶栏一键切换管理多台服务器。"
     },
     "versions": {
       "title": "发布快照与版本升级",
-      "description": "管理原子发布指针、安全降级底线校验与签名二进制热切换。"
+      "description": "管理原子发布指针、安全降级底线校验与签名二进制热切换。",
+      "pointerTitle": "控制面与发布指针",
+      "nodectlLabel": "nodectl 版本",
+      "currentReleaseLabel": "当前激活快照",
+      "previousReleaseLabel": "上一可回滚快照",
+      "componentsTitle": "锁定运行组件版本（versions.lock.toml）",
+      "componentsDesc": "所有上游代理内核与工具均经 SHA-256 哈希锁定",
+      "pinnedDesc": "SHA-256 锁定上游版本"
     },
     "backups": {
       "title": "备份与快照恢复",
       "description": "浏览事务前自动生成的安全备份并执行恢复前差异预览。",
+      "renderAction": "立即渲染新快照",
+      "renderSubmitted": "已触发新快照渲染与校验",
+      "releasesTitle": "不可变发布快照（releases/）",
+      "releasesDesc": "每次变更都会生成确定性摘要目录，支持事务失败自动回滚",
+      "activeBadge": "已激活",
+      "inactiveBadge": "未激活",
+      "currentLabel": "当前激活快照 (current)",
+      "previousLabel": "历史回滚快照 (previous)",
       "emptyTitle": "备份存储就绪",
       "emptyDescription": "每次配置应用或版本切换前自动生成的回滚快照将显示在此。"
     }

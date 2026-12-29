@@ -42,7 +42,10 @@ export function useApiClient(): NodectlClient {
 export function reportApiErrorToast(err: unknown, fallback?: string): void {
   const toast = useToast()
   if (isApiError(err)) {
-    toast.error(translateErrorCode(err.code, err.message || fallback))
+    const title = translateErrorCode(err.code, err.message || fallback)
+    const rawDetail = err.message?.trim()
+    const detail = rawDetail && rawDetail !== err.code && rawDetail !== title ? rawDetail : undefined
+    toast.error(title, detail)
     return
   }
   toast.error(err instanceof Error ? err.message : (fallback ?? 'Request failed'))

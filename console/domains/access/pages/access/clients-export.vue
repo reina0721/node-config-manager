@@ -23,11 +23,11 @@ const toast = useToast()
 type ExportFormat = 'mihomo-weighted' | 'mihomo' | 'xray'
 const format = ref<ExportFormat>('mihomo-weighted')
 
-const formatOptions: DkSegmentOption[] = [
-  { value: 'mihomo-weighted', label: 'Clash / Mihomo 完整加权' },
-  { value: 'mihomo', label: 'Mihomo 节点列表' },
-  { value: 'xray', label: 'Xray Core v26.12+' },
-]
+const formatOptions = computed<DkSegmentOption[]>(() => [
+  { value: 'mihomo-weighted', label: t('access.export.formatWeighted') },
+  { value: 'mihomo', label: t('access.export.formatMihomo') },
+  { value: 'xray', label: t('access.export.formatXray') },
+])
 
 const query = useQuery({
   queryKey: computed(() => ['nodectl', 'clients-export', format.value]),
@@ -44,20 +44,21 @@ const formatted = computed(() => (rawData.value ? JSON.stringify(rawData.value, 
 async function copyConfig() {
   if (!formatted.value) return
   await navigator.clipboard.writeText(formatted.value)
-  toast.success('已复制配置到剪贴板')
+  toast.success(t('access.export.copiedToast'))
 }
 
 function downloadConfig() {
   if (!formatted.value) return
   const ext = format.value === 'xray' ? 'json' : 'yaml'
+  const filename = `nodectl-${format.value}.${ext}`
   const blob = new Blob([formatted.value], { type: 'application/json;charset=utf-8' })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `nodectl-${format.value}.${ext}`
+  a.download = filename
   a.click()
   URL.revokeObjectURL(url)
-  toast.success(`已导出 nodectl-${format.value}.${ext}`)
+  toast.success(t('access.export.exportedToast', { filename }))
 }
 </script>
 
@@ -65,17 +66,17 @@ function downloadConfig() {
   <DkWorkPage :title="t('access.export.title')" :description="t('access.export.description')">
     <template #actions>
       <DkButton variant="tonal" icon="copy" :disabled="!formatted" @click="copyConfig">
-        复制配置
+        {{ t('access.export.copyAction') }}
       </DkButton>
       <DkButton variant="filled" icon="download" :disabled="!formatted" @click="downloadConfig">
-        下载文件
+        {{ t('access.export.download') }}
       </DkButton>
     </template>
 
     <DkSegmentedControl
       v-model="format"
       name="client-export-format"
-      label="导出格式"
+      :label="t('access.export.formatLabel')"
       :options="formatOptions"
     />
 
@@ -83,8 +84,8 @@ function downloadConfig() {
       <DkSettingGroup
         v-if="proxies.length > 0"
         icon="layers"
-        :title="`已生成 ${proxies.length} 个可用节点`"
-        description="原生兼容 Clash Verge Rev、FlClash、Clash Party 与 Mihomo v1.19.36"
+        :title="t('access.export.proxiesTitle', { count: proxies.length })"
+        :description="t('access.export.proxiesDesc')"
       >
         <DkGrid :columns="2" gap="sm">
           <DkTonalRow
@@ -98,7 +99,11 @@ function downloadConfig() {
         </DkGrid>
       </DkSettingGroup>
 
-      <DkSettingGroup icon="code" title="配置内容预览" description="可直接复制导入客户端或点击右上角下载文件">
+      <DkSettingGroup
+        icon="code"
+        :title="t('access.export.previewTitle')"
+        :description="t('access.export.previewDesc')"
+      >
         <DkCodeBlock :code="formatted" language="json" />
       </DkSettingGroup>
     </DkAsyncBoundary>

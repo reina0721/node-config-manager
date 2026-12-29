@@ -61,11 +61,14 @@ pub async fn serve(
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls_cfg = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .map_err(|e| DomainError::new(ErrorCode::Internal, "configure TLS versions").with_source(e))?
+        .map_err(|e| {
+            DomainError::new(ErrorCode::Internal, "configure TLS versions").with_source(e)
+        })?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| {
-            DomainError::new(ErrorCode::ValidationFailed, "invalid TLS cert/key pair").with_source(e)
+            DomainError::new(ErrorCode::ValidationFailed, "invalid TLS cert/key pair")
+                .with_source(e)
         })?;
     tls_cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_cfg));

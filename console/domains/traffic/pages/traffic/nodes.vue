@@ -23,43 +23,47 @@ const query = useQuery({
   queryFn: fetchNodes,
 })
 
-const payload = computed(() => (query.data.value?.data ?? {}) as {
-  domain?: string
-  reality_domain?: string
-  ipv4?: string
-  ipv6?: string
-  inbounds?: Array<{ tag: string; protocol: string; port: number; weight: number }>
-  export_formats?: string[]
-})
+const payload = computed(() => query.data.value?.data)
 </script>
 
 <template>
   <DkWorkPage :title="t('traffic.nodes.title')" :description="t('traffic.nodes.description')">
     <template #actions>
       <DkButton variant="filled" icon="download" @click="router.push('/access/clients-export')">
-        导出订阅
+        {{ t('traffic.nodes.exportAction') }}
       </DkButton>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
-        刷新
+        {{ t('traffic.common.refresh') }}
       </DkButton>
     </template>
 
     <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
-      <DkSettingGroup icon="globe" title="节点网络拓扑" description="当前节点对外暴露的主入口与 REALITY 域名信息">
+      <DkSettingGroup
+        icon="globe"
+        :title="t('traffic.nodes.topologyTitle')"
+        :description="t('traffic.nodes.topologyDesc')"
+      >
         <DkKeyValue
           :items="[
-            { key: 'domain', label: '主域名', value: payload.domain || '—' },
-            { key: 'reality', label: 'REALITY 域名', value: payload.reality_domain || '—' },
-            { key: 'ipv4', label: '公网 IPv4', value: payload.ipv4 || '—' },
-            { key: 'ipv6', label: '公网 IPv6', value: payload.ipv6 || '未配置' },
+            { key: 'domain', label: t('traffic.nodes.primaryDomain'), value: payload?.domain || '—' },
+            { key: 'reality', label: t('traffic.nodes.realityDomain'), value: payload?.reality_domain || '—' },
+            { key: 'ipv4', label: t('traffic.nodes.publicIpv4'), value: payload?.ipv4 || '—' },
+            { key: 'ipv6', label: t('traffic.nodes.publicIpv6'), value: payload?.ipv6 || t('traffic.common.notConfigured') },
           ]"
         />
       </DkSettingGroup>
 
-      <DkSettingGroup icon="git-branch" title="入口分流权重" description="Clash / Mihomo 加权负载均衡组按此比例分发流量">
+      <DkSettingGroup
+        icon="git-branch"
+        :title="t('traffic.nodes.weightsTitle')"
+        :description="t('traffic.nodes.weightsDesc')"
+      >
         <div class="nc-stack">
-          <div v-for="ib in payload.inbounds ?? []" :key="ib.tag" class="nc-inbound-item">
-            <DkTonalRow :label="ib.tag.toUpperCase()" :description="`${ib.protocol.toUpperCase()} · 端口 ${ib.port}`">
+          <div v-for="ib in payload?.inbounds ?? []" :key="ib.tag" class="nc-inbound-item">
+            <DkTonalRow
+              :label="ib.tag.toUpperCase()"
+              :description="t('traffic.nodes.portLabel', { protocol: ib.protocol.toUpperCase(), port: ib.port })"
+            >
               <DkBadge tone="primary" size="sm">{{ ib.weight }}%</DkBadge>
             </DkTonalRow>
             <DkMeter :label="ib.tag" :value="ib.weight" :max="100" />

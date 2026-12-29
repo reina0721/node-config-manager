@@ -15,6 +15,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   useAuth,
+  type DnsVerifyResponse,
   type JobStatusResponse,
   type JobStep,
   type SetupInitResponse,
@@ -45,6 +46,8 @@ const ipv6 = ref('')
 const realityDomain = ref('')
 const cloudflareToken = ref('')
 const acmeEmail = ref('')
+const verifyingToken = ref(false)
+const tokenVerifyResult = ref<DnsVerifyResponse | null>(null)
 const previewResult = ref<SetupInitResponse | null>(null)
 const completedResult = ref<SetupInitResponse | null>(null)
 const completedJob = ref<JobStatusResponse | null>(null)
@@ -79,6 +82,32 @@ const derivedDomains = computed(() => {
   const reality = realityDomain.value.trim().toLowerCase() || `${realityPrefix}.${baseRoot}`
   return { primary, reality }
 })
+
+async function onVerifyToken() {
+  if (!cloudflareToken.value.trim()) {
+    toast.warning(t('auth.setup.cfTokenRequired'))
+    return
+  }
+  verifyingToken.value = true
+  tokenVerifyResult.value = null
+  try {
+    const res = await auth.verifyCloudflareToken({
+      cloudflare_token: cloudflareToken.value.trim(),
+      domain: derivedDomains.value?.primary ?? (domain.value.trim() || null),
+      reality_domain: derivedDomains.value?.reality ?? (realityDomain.value.trim() || null),
+    })
+    tokenVerifyResult.value = res
+    if (res.valid) {
+      toast.success(t('auth.setup.cfTokenValid'))
+    } else {
+      toast.warning(t('auth.setup.cfTokenInvalid'), res.detail ?? undefined)
+    }
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    verifyingToken.value = false
+  }
+}
 
 function stepLabel(stepId: string): string {
   switch (stepId) {
@@ -323,14 +352,35 @@ async function openConsole() {
             :label="t('auth.setup.tlsModeLabel')"
             :options="tlsModeOptions"
           />
-          <DkField
-            v-if="tlsMode === 'cloudflare_auto'"
-            v-model="cloudflareToken"
-            type="password"
-            :label="t('auth.setup.cfTokenLabel')"
-            :supporting-text="t('auth.setup.cfTokenHint')"
-            autocomplete="off"
-          />
+          <div v-if="tlsMode === 'cloudflare_auto'" class="nc-setup-cf-box">
+            <DkField
+              v-model="cloudflareToken"
+              type="password"
+              :label="t('auth.setup.cfTokenLabel')"
+              :supporting-text="t('auth.setup.cfTokenHint')"
+              autocomplete="off"
+            />
+            <div class="nc-setup-cf-actions">
+              <DkButton
+                variant="tonal"
+                size="sm"
+                type="button"
+                icon="check-circle"
+                :loading="verifyingToken"
+                :disabled="!cloudflareToken.trim() || busy"
+                @click="onVerifyToken"
+              >
+                {{ t('auth.setup.cfTokenVerifyAction') }}
+              </DkButton>
+              <DkBadge
+                v-if="tokenVerifyResult"
+                :tone="tokenVerifyResult.valid ? 'success' : 'danger'"
+                size="sm"
+              >
+                {{ tokenVerifyResult.valid ? t('auth.setup.cfTokenValid') : (tokenVerifyResult.detail || t('auth.setup.cfTokenInvalid')) }}
+              </DkBadge>
+            </div>
+          </div>
           <DkField
             v-if="tlsMode !== 'config_only'"
             v-model="acmeEmail"
@@ -417,6 +467,17 @@ async function openConsole() {
   display: flex;
   align-items: center;
   gap: 14px;
+}
+.nc-setup-cf-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nc-setup-cf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 .nc-setup-card__logo {
   width: 44px;

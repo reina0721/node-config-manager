@@ -64,10 +64,10 @@ const inbounds = computed(() => {
   <DkWorkPage :title="t('access.inbounds.title')" :description="t('access.inbounds.description')">
     <template #actions>
       <DkButton variant="filled" icon="sliders" @click="router.push('/config/node')">
-        编辑端口与权重
+        {{ t('access.inbounds.editAction') }}
       </DkButton>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
-        刷新
+        {{ t('access.common.refresh') }}
       </DkButton>
     </template>
 
@@ -85,22 +85,33 @@ const inbounds = computed(() => {
           </template>
           <DkKeyValue
             :items="[
-              { key: 'host', label: '域名 / SNI', value: item.host },
-              { key: 'path', label: '传输路径', value: item.path },
-              { key: 'weight', label: '分流权重', value: `${item.weight}%` },
+              { key: 'host', label: t('access.inbounds.hostLabel'), value: item.host },
+              { key: 'path', label: t('access.inbounds.pathLabel'), value: item.path },
+              { key: 'weight', label: t('access.inbounds.weightLabel'), value: `${item.weight}%` },
             ]"
           />
-          <DkMeter :label="`流量占比 (${item.weight}%)`" :value="item.weight" :max="100" />
+          <DkMeter :label="t('access.inbounds.trafficShareLabel', { weight: item.weight })" :value="item.weight" :max="100" />
         </DkSettingGroup>
       </DkGrid>
 
-      <DkSettingGroup v-if="cfg" icon="shield-check" title="安全与协议特性" description="当前节点激活的客户端兼容策略">
-        <DkTonalRow label="VLESS 加密模式" :description="cfg.vless?.encryption ? '已启用 ML-KEM 加密' : '标准模式（最佳 Clash / Mihomo 兼容性）'">
+      <DkSettingGroup
+        v-if="cfg"
+        icon="shield-check"
+        :title="t('access.inbounds.securityTitle')"
+        :description="t('access.inbounds.securityDesc')"
+      >
+        <DkTonalRow
+          :label="t('access.inbounds.vlessEncryptionLabel')"
+          :description="cfg.vless?.encryption ? t('access.inbounds.vlessEncryptedDesc') : t('access.inbounds.vlessCompatDesc')"
+        >
           <DkBadge :tone="cfg.vless?.encryption ? 'info' : 'success'" size="sm">
             {{ cfg.vless?.encryption ? 'Encrypted' : 'Compatible' }}
           </DkBadge>
         </DkTonalRow>
-        <DkTonalRow label="REALITY 指纹集合" :description="Object.keys(cfg.clients.fingerprint_weights ?? {}).join(', ') || 'chrome'">
+        <DkTonalRow
+          :label="t('access.inbounds.fingerprintLabel')"
+          :description="Object.keys(cfg.clients.fingerprint_weights ?? {}).join(', ') || 'chrome'"
+        >
           <DkBadge tone="info" size="sm">PQ-Safe</DkBadge>
         </DkTonalRow>
       </DkSettingGroup>

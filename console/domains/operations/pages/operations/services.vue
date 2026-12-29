@@ -32,7 +32,7 @@ async function onRestart(name: string) {
   try {
     const task = await runOperation({ operation: 'restart', service: name, confirm: name })
     void jobTracker.pollJob(task.job)
-    toast.success(`已提交重启任务：${name}`)
+    toast.success(t('operations.services.restartSubmitted', { name }))
     await queryClient.invalidateQueries({ queryKey: ['nodectl', 'services'] })
   } catch (err) {
     reportApiErrorToast(err)
@@ -46,18 +46,22 @@ async function onRestart(name: string) {
   <DkWorkPage :title="t('operations.services.title')" :description="t('operations.services.description')">
     <template #actions>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
-        刷新
+        {{ t('operations.common.refresh') }}
       </DkButton>
     </template>
 
     <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
-      <DkSettingGroup v-if="query.data.value && query.data.value.length > 0" icon="server" title="受管 Systemd 服务">
+      <DkSettingGroup
+        v-if="query.data.value && query.data.value.length > 0"
+        icon="server"
+        :title="t('operations.services.groupTitle')"
+      >
         <div class="nc-list">
           <DkTonalRow
             v-for="svc in query.data.value"
             :key="svc.name"
             :label="svc.name"
-            :description="`状态：${svc.active_state} (${svc.sub_state}) · 开机自启：${svc.enabled ? '是' : '否'}`"
+            :description="t('operations.services.unitMeta', { active: svc.active_state, sub: svc.sub_state, enabled: svc.enabled ? t('operations.common.yes') : t('operations.common.no') })"
           >
             <div class="nc-row-actions">
               <DkBadge :tone="svc.active ? 'success' : 'warning'" size="sm">
@@ -70,7 +74,7 @@ async function onRestart(name: string) {
                 :loading="restarting === svc.name"
                 @click="onRestart(svc.name)"
               >
-                重启
+                {{ t('operations.services.restartAction') }}
               </DkButton>
             </div>
           </DkTonalRow>
@@ -81,7 +85,7 @@ async function onRestart(name: string) {
         v-else
         icon="server"
         :title="t('operations.services.emptyTitle')"
-        :description="t('operations.services.emptyDesc')"
+        :description="t('operations.services.emptyDescription')"
       />
     </DkAsyncBoundary>
   </DkWorkPage>

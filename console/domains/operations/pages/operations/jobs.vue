@@ -13,23 +13,7 @@ import {
   DkWorkPage,
 } from '~/ui'
 import { computed, ref } from 'vue'
-import { fetchOperations } from '../../api/operationsApi.ts'
-
-interface JobStepItem {
-  id: string
-  status: string
-  detail?: string | null
-}
-interface JobItem {
-  id: string
-  kind: string
-  started: number
-  finished?: number | null
-  ok?: boolean | null
-  error?: string | null
-  message?: string | null
-  steps?: JobStepItem[]
-}
+import { fetchOperations, type JobStatusResponse } from '../../api/operationsApi.ts'
 
 const { t, formatDateTime } = useConsoleI18n()
 
@@ -39,12 +23,8 @@ const query = useQuery({
   refetchInterval: 8_000,
 })
 
-const jobs = computed<JobItem[]>(() => {
-  const raw = (query.data.value?.data as { jobs?: JobItem[] } | undefined)?.jobs
-  return Array.isArray(raw) ? raw : []
-})
-
-const selectedJob = ref<JobItem | null>(null)
+const jobs = computed<JobStatusResponse[]>(() => query.data.value?.data.jobs ?? [])
+const selectedJob = ref<JobStatusResponse | null>(null)
 
 function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
   if (ok === true) return 'success'
@@ -57,12 +37,17 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
   <DkWorkPage :title="t('operations.jobs.title')" :description="t('operations.jobs.description')">
     <template #actions>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
-        刷新
+        {{ t('operations.common.refresh') }}
       </DkButton>
     </template>
 
     <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
-      <DkSettingGroup v-if="jobs.length > 0" icon="activity" title="近期后台任务记录" description="点击任意任务查看分步执行轨迹">
+      <DkSettingGroup
+        v-if="jobs.length > 0"
+        icon="activity"
+        :title="t('operations.jobs.listTitle')"
+        :description="t('operations.jobs.listDesc')"
+      >
         <div class="nc-list">
           <DkTonalRow
             v-for="job in jobs"
@@ -72,10 +57,10 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
           >
             <div class="nc-row-actions">
               <DkBadge :tone="jobTone(job.ok)" size="sm">
-                {{ job.ok === true ? '成功' : job.ok === false ? '失败' : '执行中' }}
+                {{ job.ok === true ? t('operations.jobs.statusSuccess') : job.ok === false ? t('operations.jobs.statusFailed') : t('operations.jobs.statusRunning') }}
               </DkBadge>
               <DkButton variant="text" size="sm" @click="selectedJob = job">
-                详情
+                {{ t('operations.jobs.detailAction') }}
               </DkButton>
             </div>
           </DkTonalRow>
@@ -85,21 +70,21 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
       <DkEmptyState
         v-else
         icon="activity"
-        title="暂无后台任务记录"
-        description="执行配置应用、快照渲染或服务重启后，任务步骤会自动记录于此。"
+        :title="t('operations.jobs.emptyTitle')"
+        :description="t('operations.jobs.emptyDesc')"
       />
 
       <DkDrawer
         :open="Boolean(selectedJob)"
-        :title="selectedJob ? `任务详情 · ${selectedJob.kind}` : ''"
+        :title="selectedJob ? t('operations.jobs.drawerTitle', { kind: selectedJob.kind }) : ''"
         @update:open="v => { if (!v) selectedJob = null }"
       >
         <template v-if="selectedJob">
           <DkKeyValue
             :items="[
-              { key: 'id', label: '任务 ID', value: selectedJob.id },
-              { key: 'started', label: '开始时间', value: formatDateTime(selectedJob.started * 1000) },
-              ...(selectedJob.message ? [{ key: 'msg', label: '错误信息', value: selectedJob.message }] : []),
+              { key: 'id', label: t('operations.jobs.jobIdLabel'), value: selectedJob.id },
+              { key: 'started', label: t('operations.jobs.startedAtLabel'), value: formatDateTime(selectedJob.started * 1000) },
+              ...(selectedJob.message ? [{ key: 'msg', label: t('operations.jobs.errorMessageLabel'), value: selectedJob.message }] : []),
             ]"
           />
           <div v-if="selectedJob.steps?.length" class="nc-steps">

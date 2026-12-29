@@ -437,7 +437,8 @@ impl SetupPort for DeployDomain {
 
         let (provider, seed) = self.resolve_seed(req)?;
         if !req.execute {
-            let plan = self.initialize_from_preset(Some(&provider.descriptor().id), &seed, false)?;
+            let plan =
+                self.initialize_from_preset(Some(&provider.descriptor().id), &seed, false)?;
             return Ok(SetupInitResponse {
                 preset: plan.preset,
                 digest: plan.digest,
@@ -501,7 +502,11 @@ impl SetupPort for DeployDomain {
             private_dir(&cred_dir)?;
             atomic_write(&cred_dir.join("acme-email"), email.as_bytes())?;
         }
-        on_step("config", JobStepStatus::Done, Some(&plan.config.node.domain));
+        on_step(
+            "config",
+            JobStepStatus::Done,
+            Some(&plan.config.node.domain),
+        );
 
         // Step 2: Dependencies (locked Xray v26.12.22 & Nginx with H3)
         if req.tls_mode == TlsBootstrapMode::ConfigOnly {
@@ -524,13 +529,19 @@ impl SetupPort for DeployDomain {
             };
             if let Err(err) = prov
                 .ensure_xray_binary(Path::new(&plan.config.runtime.xray_binary))
-                .and_then(|()| prov.ensure_nginx_with_h3(Path::new(&plan.config.runtime.nginx_binary)))
+                .and_then(|()| {
+                    prov.ensure_nginx_with_h3(Path::new(&plan.config.runtime.nginx_binary))
+                })
             {
                 self.rollback_fresh_inputs();
                 on_step("dependencies", JobStepStatus::Failed, Some(&err.detail));
                 return Err(err);
             }
-            on_step("dependencies", JobStepStatus::Done, Some("xray + nginx ready"));
+            on_step(
+                "dependencies",
+                JobStepStatus::Done,
+                Some("xray + nginx ready"),
+            );
 
             // Step 3: DNS & TLS certificates
             on_step("dns_tls", JobStepStatus::Running, None);

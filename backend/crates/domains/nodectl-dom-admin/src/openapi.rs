@@ -1,13 +1,18 @@
 use nodectl_contracts::api_dto::{
     ApiErrorResponse, ApiFieldError, BackupPreviewRequest, CataloguePreviewRequest,
     ChangePasswordRequest, ConfigApplyRequest, ConfigCheckRequest, ConfigPreviewRequest,
-    ConfigPreviewResponse, ConfigResponse, CredentialsRequest, DnsUpdateRequest,
-    FleetCopyPreviewRequest, FleetCopyResourceRef, FleetGrantRequest, FleetRegisterRequest,
-    FleetRemoveRequest, GenericPayloadResponse, JobStatusResponse, LoginRequest, LoginResponse,
-    OperationsRequest, OutboundTestRequest, OverviewResponse, PanelStatusResponse, PresetsResponse,
-    ProxyAccessActionRequest, RoutingMatchRequest, RoutingMatchResponse, ServiceInfo,
+    ConfigPreviewResponse, ConfigResponse, CredentialsRequest, DnsDomainZoneCheck, DnsStatusData,
+    DnsStatusResponse, DnsUpdateData, DnsUpdateRequest, DnsUpdateResponse, DnsVerifyRequest,
+    DnsVerifyResponse, FleetCopyPreviewRequest, FleetCopyResourceRef, FleetData, FleetGrantRequest,
+    FleetLocalNode, FleetRegisterRequest, FleetRemoveRequest, FleetResponse,
+    GenericPayloadResponse, JobStatusResponse, LoginRequest, LoginResponse, NetworkData,
+    NetworkPortsData, NetworkResponse, NodeInboundSummary, NodesData, NodesResponse,
+    OperationsListData, OperationsListResponse, OperationsRequest, OutboundTestRequest,
+    OverviewResponse, PanelStatusResponse, PresetsResponse, ProxyAccessActionRequest,
+    ProxyAccessData, ProxyAccessResponse, RoutingMatchRequest, RoutingMatchResponse, ServiceInfo,
     SessionResponse, SetupClaimRequest, SetupInitRequest, SetupInitResponse, SetupStatusResponse,
-    TaskResponse, TelemetrySample, UnlockRequest, UnlockResponse, XraySnapshotResponse,
+    TaskResponse, TelemetrySample, UnlockRequest, UnlockResponse, VersionsData, VersionsResponse,
+    XraySnapshotResponse,
 };
 use utoipa::{
     Modify, OpenApi,
@@ -137,19 +142,24 @@ async fn doc_routing_match() {}
 async fn doc_outbounds_test() {}
 
 #[utoipa::path(get, path = "/nodes", tag = "traffic", security(("session" = [])),
-    responses((status = 200, body = GenericPayloadResponse)))]
+    responses((status = 200, body = NodesResponse)))]
 #[allow(dead_code)]
 async fn doc_nodes() {}
 
 #[utoipa::path(get, path = "/network", tag = "traffic", security(("session" = [])),
-    responses((status = 200, body = GenericPayloadResponse)))]
+    responses((status = 200, body = NetworkResponse)))]
 #[allow(dead_code)]
 async fn doc_network() {}
 
 #[utoipa::path(get, path = "/dns", tag = "traffic", security(("session" = [])),
-    responses((status = 200, body = GenericPayloadResponse)))]
+    responses((status = 200, body = DnsStatusResponse)))]
 #[allow(dead_code)]
 async fn doc_dns() {}
+
+#[utoipa::path(post, path = "/dns/verify", tag = "traffic", security(("session" = []), ("csrf" = [])), request_body = DnsVerifyRequest,
+    responses((status = 200, body = DnsVerifyResponse), (status = 400, body = ApiErrorResponse)))]
+#[allow(dead_code)]
+async fn doc_dns_verify() {}
 
 #[utoipa::path(get, path = "/services", tag = "operations", security(("session" = [])),
     responses((status = 200, body = Vec<ServiceInfo>)))]
@@ -157,7 +167,7 @@ async fn doc_dns() {}
 async fn doc_services() {}
 
 #[utoipa::path(get, path = "/operations", tag = "operations", security(("session" = [])),
-    responses((status = 200, body = GenericPayloadResponse)))]
+    responses((status = 200, body = OperationsListResponse)))]
 #[allow(dead_code)]
 async fn doc_operations_list() {}
 
@@ -173,12 +183,12 @@ async fn doc_operations_run() {}
 async fn doc_job_status() {}
 
 #[utoipa::path(get, path = "/versions", tag = "operations", security(("session" = [])),
-    responses((status = 200, body = GenericPayloadResponse)))]
+    responses((status = 200, body = VersionsResponse)))]
 #[allow(dead_code)]
 async fn doc_versions() {}
 
 #[utoipa::path(get, path = "/proxy-access", tag = "access", security(("session" = [])),
-    responses((status = 200, body = GenericPayloadResponse)))]
+    responses((status = 200, body = ProxyAccessResponse)))]
 #[allow(dead_code)]
 async fn doc_proxy_access_get() {}
 
@@ -211,7 +221,7 @@ async fn doc_proxy_access_profile() {}
 async fn doc_clients_export() {}
 
 #[utoipa::path(get, path = "/fleet", tag = "operations", security(("session" = [])),
-    responses((status = 200, body = GenericPayloadResponse)))]
+    responses((status = 200, body = FleetResponse)))]
 #[allow(dead_code)]
 async fn doc_fleet_get() {}
 
@@ -256,7 +266,7 @@ async fn doc_panel() {}
 async fn doc_xray() {}
 
 #[utoipa::path(post, path = "/dns", tag = "traffic", security(("session" = []), ("csrf" = [])), request_body = DnsUpdateRequest,
-    responses((status = 200, body = GenericPayloadResponse), (status = 400, body = ApiErrorResponse)))]
+    responses((status = 200, body = DnsUpdateResponse), (status = 400, body = ApiErrorResponse)))]
 #[allow(dead_code)]
 async fn doc_dns_post() {}
 
@@ -304,6 +314,7 @@ async fn doc_openapi() {}
         doc_network,
         doc_dns,
         doc_dns_post,
+        doc_dns_verify,
         doc_services,
         doc_operations_list,
         doc_operations_run,
@@ -366,6 +377,28 @@ async fn doc_openapi() {}
         PanelStatusResponse,
         ChangePasswordRequest,
         DnsUpdateRequest,
+        DnsUpdateData,
+        DnsUpdateResponse,
+        DnsStatusData,
+        DnsStatusResponse,
+        DnsVerifyRequest,
+        DnsDomainZoneCheck,
+        DnsVerifyResponse,
+        NodeInboundSummary,
+        NodesData,
+        NodesResponse,
+        NetworkPortsData,
+        NetworkData,
+        NetworkResponse,
+        VersionsData,
+        VersionsResponse,
+        OperationsListData,
+        OperationsListResponse,
+        FleetLocalNode,
+        FleetData,
+        FleetResponse,
+        ProxyAccessData,
+        ProxyAccessResponse,
         XraySnapshotResponse,
         GenericPayloadResponse,
         nodectl_contracts::Config,
@@ -423,6 +456,7 @@ mod tests {
             "/nodes",
             "/network",
             "/dns",
+            "/dns/verify",
             "/services",
             "/operations",
             "/jobs/{job}",

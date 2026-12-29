@@ -46,7 +46,7 @@ function downloadSpec() {
   a.download = 'nodectl-openapi-3.1.json'
   a.click()
   URL.revokeObjectURL(url)
-  toast.success('已下载 nodectl-openapi-3.1.json')
+  toast.success(t('system.openapi.downloadedToast'))
 }
 </script>
 
@@ -54,15 +54,15 @@ function downloadSpec() {
   <DkWorkPage :title="t('system.openapi.title')" :description="t('system.openapi.description')">
     <template #actions>
       <DkButton variant="filled" icon="download" :disabled="!query.data.value" @click="downloadSpec">
-        下载 OpenAPI 3.1 JSON
+        {{ t('system.openapi.downloadAction') }}
       </DkButton>
     </template>
 
     <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
       <DkSettingGroup
         icon="file-code"
-        :title="`已注册控制面接口（${endpoints.length} 条）`"
-        description="由 Rust utoipa 编译期派生并驱动前端零漂移 SDK"
+        :title="t('system.openapi.endpointsTitle', { count: endpoints.length })"
+        :description="t('system.openapi.endpointsDesc')"
       >
         <div class="nc-list">
           <DkTonalRow

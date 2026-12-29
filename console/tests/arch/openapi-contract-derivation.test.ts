@@ -58,6 +58,22 @@ describe('Arch Guard 07: Compile-time OpenAPI contract derivation across all dom
       expect(fs.existsSync(full), `Missing ${rel}`).toBe(true)
       violations.push(...detectShadowOpenApiDtos(rel, fs.readFileSync(full, 'utf8'), schemas))
     }
+
+    const walkVue = (dir: string, out: string[] = []): string[] => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) walkVue(full, out)
+        else if (entry.isFile() && entry.name.endsWith('.vue')) out.push(full)
+      }
+      return out
+    }
+    for (const file of walkVue(path.join(consoleDir, 'domains'))) {
+      const rel = path.relative(consoleDir, file).replace(/\\/g, '/')
+      const src = fs.readFileSync(file, 'utf8')
+      if (/query\.data\.value\?\.data[^;\n]*as\s*\{/.test(src)) {
+        violations.push(`${rel}: inline shadow DTO cast on query.data.value?.data; use typed OpenAPI response schema instead`)
+      }
+    }
     expect(violations).toEqual([])
   })
 })

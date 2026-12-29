@@ -1,42 +1,74 @@
 {
   "access": {
     "common": {
-      "refresh": "Refresh"
+      "refresh": "Refresh",
+      "enabled": "Enabled",
+      "disabled": "Disabled"
     },
     "nav": {
       "inbounds": "Inbounds & Transports",
       "clients": "Proxy Access Clients",
-      "share": "Subscription Share",
-      "export": "Client Profiles"
+      "share": "Subscription Share (/nodes/)",
+      "export": "Client Profile Export"
     },
     "inbounds": {
-      "title": "Inbounds & Transports",
-      "description": "Primary XHTTP/WS/REALITY transports, traffic weights, and optional runtime capabilities.",
+      "title": "Inbounds & Transport Protocols",
+      "description": "Primary XHTTP / WS / REALITY paths, traffic weight allocation, and protocol compatibility.",
+      "editAction": "Edit Ports & Weights",
       "primaryDomain": "Primary Domain",
       "realityDomain": "REALITY SNI Domain",
       "xhttpPath": "XHTTP Path",
       "wsPath": "WebSocket Path",
-      "realityPort": "REALITY Port"
+      "realityPort": "REALITY Port",
+      "hostLabel": "Domain / SNI",
+      "pathLabel": "Transport Path",
+      "weightLabel": "Traffic Weight",
+      "trafficShareLabel": "Traffic Share ({weight}%)",
+      "securityTitle": "Security & Protocol Features",
+      "securityDesc": "Active client compatibility settings on this node",
+      "vlessEncryptionLabel": "VLESS Encryption Mode",
+      "vlessEncryptedDesc": "ML-KEM encryption enabled",
+      "vlessCompatDesc": "Standard mode (maximum Clash / Mihomo compatibility)",
+      "fingerprintLabel": "REALITY Fingerprints"
     },
     "clients": {
       "title": "Proxy Access Clients",
-      "description": "Manage client records, browser enrollment claims, revocations, and device profile links."
+      "description": "Manage client accounts, browser claim credentials, revocations, and subscription links.",
+      "gatewayTitle": "Browser Self-Claim & Access Status",
+      "gatewayDesc": "Proxy access gateway issuing device credentials after browser verification",
+      "gatewayStatus": "Access Gateway Status",
+      "gatewayRunning": "Running",
+      "gatewayStopped": "Disabled",
+      "ttlLabel": "Grant TTL",
+      "usersCountLabel": "Registered Users",
+      "sessionsCountLabel": "Active Device Sessions",
+      "usersListTitle": "Registered Users",
+      "emptyTitle": "No browser access users registered",
+      "emptyDesc": "Browser claim enrollment is not enabled; export standard Clash / Xray profiles directly from Client Export."
     },
     "share": {
-      "title": "Subscription Share (/nodes/)",
-      "description": "Loopback subscription distribution endpoint isolated under /nodes/.",
-      "endpoint": "Distribution Endpoint",
+      "title": "Subscription Distribution (/nodes/)",
+      "description": "Loopback-isolated /nodes/ static subscription and profile delivery service.",
+      "endpoint": "Endpoint",
       "enabled": "Distribution Enabled",
       "active": "Active",
-      "inactive": "Disabled"
+      "inactive": "Inactive"
     },
     "export": {
       "title": "Client Profile Export",
-      "description": "Deterministic profiles aligned with latest Clash (Mihomo v1.19.36) and Xray Core v26.12+.",
-      "download": "Download",
-      "formatWeighted": "Clash / Mihomo Full",
-      "formatMihomo": "Mihomo Provider",
-      "formatXray": "Xray v26.12+ JSON"
+      "description": "Deterministically generate configs for Clash (Mihomo v1.19.36) and Xray Core v26.12+.",
+      "copyAction": "Copy Config",
+      "download": "Download File",
+      "formatLabel": "Export Format",
+      "formatWeighted": "Clash / Mihomo Weighted",
+      "formatMihomo": "Mihomo Proxies",
+      "formatXray": "Xray Core v26.12+",
+      "copiedToast": "Configuration copied to clipboard",
+      "exportedToast": "Exported {filename}",
+      "proxiesTitle": "Generated {count} Ready Proxies",
+      "proxiesDesc": "Compatible with Clash Verge Rev, FlClash, Clash Party, and Mihomo v1.19.36",
+      "previewTitle": "Configuration Preview",
+      "previewDesc": "Copy directly into your client or download the file above"
     }
   }
 }

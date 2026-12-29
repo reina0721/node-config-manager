@@ -1,7 +1,9 @@
 {
   "access": {
     "common": {
-      "refresh": "刷新"
+      "refresh": "刷新",
+      "enabled": "已启用",
+      "disabled": "未启用"
     },
     "nav": {
       "inbounds": "入站与传输",
@@ -12,15 +14,37 @@
     "inbounds": {
       "title": "入站与传输协议",
       "description": "主传输 XHTTP / WS / REALITY 路径、权重分配以及可选协议适配器能力矩阵。",
+      "editAction": "编辑端口与权重",
       "primaryDomain": "主域名",
       "realityDomain": "REALITY SNI 域名",
       "xhttpPath": "XHTTP 路径",
       "wsPath": "WebSocket 路径",
-      "realityPort": "REALITY 端口"
+      "realityPort": "REALITY 端口",
+      "hostLabel": "域名 / SNI",
+      "pathLabel": "传输路径",
+      "weightLabel": "分流权重",
+      "trafficShareLabel": "流量占比 ({weight}%)",
+      "securityTitle": "安全与协议特性",
+      "securityDesc": "当前节点激活的客户端兼容策略",
+      "vlessEncryptionLabel": "VLESS 加密模式",
+      "vlessEncryptedDesc": "已启用 ML-KEM 加密",
+      "vlessCompatDesc": "标准模式（最佳 Clash / Mihomo 兼容性）",
+      "fingerprintLabel": "REALITY 指纹集合"
     },
     "clients": {
       "title": "代理访问客户端",
-      "description": "管理客户端账号、浏览器领取凭证、吊销记录以及订阅配置链接。"
+      "description": "管理客户端账号、浏览器领取凭证、吊销记录以及订阅配置链接。",
+      "gatewayTitle": "浏览器自助领取与接入状态",
+      "gatewayDesc": "管理通过浏览器验证后领取设备凭证的代理访问通道",
+      "gatewayStatus": "接入网关状态",
+      "gatewayRunning": "运行中",
+      "gatewayStopped": "未开启",
+      "ttlLabel": "单次授权有效期",
+      "usersCountLabel": "已登记用户数",
+      "sessionsCountLabel": "活跃设备会话",
+      "usersListTitle": "已登记用户清单",
+      "emptyTitle": "尚未登记浏览器接入用户",
+      "emptyDesc": "当前节点未启用浏览器认证领取，可直接在「客户端导出」页面获取标准 Clash / Xray 订阅配置。"
     },
     "share": {
       "title": "订阅分发服务 (/nodes/)",
@@ -33,10 +57,18 @@
     "export": {
       "title": "客户端配置导出",
       "description": "确定性生成兼容最新版 Clash（Mihomo v1.19.36）与 Xray Core v26.12+ 的客户端配置。",
-      "download": "下载配置",
-      "formatWeighted": "Clash / Mihomo 完整配置",
-      "formatMihomo": "Mihomo Provider 节点",
-      "formatXray": "Xray v26.12+ JSON"
+      "copyAction": "复制配置",
+      "download": "下载文件",
+      "formatLabel": "导出格式",
+      "formatWeighted": "Clash / Mihomo 完整加权",
+      "formatMihomo": "Mihomo 节点列表",
+      "formatXray": "Xray Core v26.12+",
+      "copiedToast": "已复制配置到剪贴板",
+      "exportedToast": "已导出 {filename}",
+      "proxiesTitle": "已生成 {count} 个可用节点",
+      "proxiesDesc": "原生兼容 Clash Verge Rev、FlClash、Clash Party 与 Mihomo v1.19.36",
+      "previewTitle": "配置内容预览",
+      "previewDesc": "可直接复制导入客户端或点击右上角下载文件"
     }
   }
 }

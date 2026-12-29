@@ -1,5 +1,12 @@
 {
   "system": {
+    "common": {
+      "refresh": "刷新",
+      "configured": "已配置",
+      "notConfigured": "未配置",
+      "enabled": "已启用",
+      "disabled": "未启用"
+    },
     "nav": {
       "panel": "控制台与安全",
       "xray": "Xray 运行快照",
@@ -8,21 +15,46 @@
     "panel": {
       "title": "控制台安全与会话策略",
       "description": "查看管理员令牌配置状态、HttpOnly SameSite=Strict 会话寿命与二次解锁参数。",
+      "policyTitle": "控制台会话与安全策略",
+      "adminAccount": "管理员账号",
       "configured": "管理员令牌已配置",
       "sessionLifetime": "会话最长有效期",
       "idleTimeout": "空闲超时",
-      "browserTtl": "浏览器领取有效期"
+      "browserTtl": "浏览器领取有效期",
+      "passwordTitle": "修改管理员账号与密码",
+      "passwordDesc": "密码采用 PBKDF2-HMAC-SHA256 哈希保存，修改后自动吊销其他设备会话",
+      "usernameLabel": "管理员用户名",
+      "currentPasswordLabel": "当前密码",
+      "currentPasswordPlaceholder": "输入当前管理员密码",
+      "newPasswordLabel": "新密码（至少 8 位）",
+      "newPasswordPlaceholder": "输入新密码",
+      "confirmPasswordLabel": "确认新密码",
+      "confirmPasswordPlaceholder": "再次输入新密码",
+      "savePasswordAction": "保存新密码",
+      "passwordTooShort": "新密码至少需要 8 位",
+      "passwordMismatch": "两次输入的新密码不一致",
+      "passwordUpdated": "管理员密码已更新，旧会话已自动失效"
     },
     "xray": {
       "title": "Xray 实时发布快照",
       "description": "查看当前发布指针对应的不可变 xray.json 渲染产物。",
-      "release": "发布版本 ID",
+      "copyAction": "复制配置",
+      "copiedToast": "已复制 Xray 配置快照",
+      "summaryTitle": "Xray Core 运行态摘要",
+      "release": "激活快照",
       "encrypted": "ML-KEM-768 VLESS 加密",
-      "managedRouting": "受管路由状态"
+      "managedRouting": "托管路由",
+      "defaultRouting": "默认规则",
+      "browserAccess": "浏览器接入",
+      "renderedTitle": "渲染后的 xray.json（只读）"
     },
     "openapi": {
       "title": "OpenAPI 3.1 单一契约真相",
-      "description": "由 Rust 后端 utoipa 编译期派生并实时导出的 OpenAPI 3.1 规范文档。"
+      "description": "由 Rust 后端 utoipa 编译期派生并实时导出的 OpenAPI 3.1 规范文档。",
+      "downloadAction": "下载 OpenAPI 3.1 JSON",
+      "downloadedToast": "已下载 nodectl-openapi-3.1.json",
+      "endpointsTitle": "已注册控制面接口（{count} 条）",
+      "endpointsDesc": "由 Rust utoipa 编译期派生并驱动前端零漂移 SDK"
     }
   }
 }

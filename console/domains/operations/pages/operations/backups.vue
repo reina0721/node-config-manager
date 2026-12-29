@@ -25,17 +25,14 @@ const query = useQuery({
   queryFn: fetchOperations,
 })
 
-const payload = computed(() => (query.data.value?.data ?? {}) as {
-  current_release?: string | null
-  previous_release?: string | null
-})
+const payload = computed(() => query.data.value?.data)
 
 async function onRenderSnapshot() {
   busy.value = true
   try {
     const task = await runOperation({ operation: 'render', confirm: 'render' })
     void jobTracker.pollJob(task.job)
-    toast.success('已触发新快照渲染与校验')
+    toast.success(t('operations.backups.renderSubmitted'))
     await queryClient.invalidateQueries({ queryKey: ['nodectl', 'operations'] })
   } catch (err) {
     reportApiErrorToast(err)
@@ -49,21 +46,25 @@ async function onRenderSnapshot() {
   <DkWorkPage :title="t('operations.backups.title')" :description="t('operations.backups.description')">
     <template #actions>
       <DkButton variant="filled" icon="archive" :loading="busy" @click="onRenderSnapshot">
-        立即渲染新快照
+        {{ t('operations.backups.renderAction') }}
       </DkButton>
     </template>
 
     <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
-      <DkSettingGroup icon="archive" title="不可变发布快照（releases/）" description="每次变更都会生成确定性摘要目录，支持事务失败自动回滚">
+      <DkSettingGroup
+        icon="archive"
+        :title="t('operations.backups.releasesTitle')"
+        :description="t('operations.backups.releasesDesc')"
+      >
         <template #badge>
-          <DkBadge :tone="payload.current_release ? 'success' : 'warning'" size="sm">
-            {{ payload.current_release ? '已激活' : '未激活' }}
+          <DkBadge :tone="payload?.current_release ? 'success' : 'warning'" size="sm">
+            {{ payload?.current_release ? t('operations.backups.activeBadge') : t('operations.backups.inactiveBadge') }}
           </DkBadge>
         </template>
         <DkKeyValue
           :items="[
-            { key: 'current', label: '当前激活快照 (current)', value: payload.current_release || '暂无' },
-            { key: 'previous', label: '历史回滚快照 (previous)', value: payload.previous_release || '暂无' },
+            { key: 'current', label: t('operations.backups.currentLabel'), value: payload?.current_release || t('operations.common.none') },
+            { key: 'previous', label: t('operations.backups.previousLabel'), value: payload?.previous_release || t('operations.common.none') },
           ]"
         />
       </DkSettingGroup>

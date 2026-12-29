@@ -7,7 +7,8 @@
     "page": {
       "title": "节点总览",
       "description": "宿主机实时遥测、当前激活预设、原子发布指针与 systemd 服务健康状态。",
-      "refresh": "刷新"
+      "refresh": "刷新",
+      "manageServices": "管理服务"
     },
     "kpi": {
       "status": "部署状态",
@@ -22,6 +23,20 @@
       "release": "当前发布版本",
       "disk": "磁盘使用",
       "uptime": "宿主机运行时长"
+    },
+    "quick": {
+      "nodeConfigTitle": "节点配置",
+      "nodeConfigDesc": "修改域名、端口、分流权重、WARP 与伴生服务",
+      "nodeConfigAction": "进入配置",
+      "dnsTlsTitle": "DNS 与 TLS 证书",
+      "dnsTlsDesc": "验证 Cloudflare API Token 并一键同步解析与签发证书",
+      "dnsTlsAction": "管理证书",
+      "exportTitle": "导出客户端配置",
+      "exportDesc": "一键复制或下载 Clash / Mihomo v1.19.36 与 Xray 配置",
+      "exportAction": "导出订阅",
+      "servicesTitle": "服务与快照运维",
+      "servicesDesc": "查看 systemd 服务、重启节点与管理发布快照",
+      "servicesAction": "查看服务"
     }
   }
 }

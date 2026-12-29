@@ -1,9 +1,42 @@
 use crate::cloudflare::{CloudflareClient, DnsRecordSpec};
-use nodectl_contracts::ports::{CommandSpec, DnsTlsProvisionPort, ProcessRunner};
+use nodectl_contracts::{
+    api_dto::DnsVerifyResponse,
+    ports::{CommandOutput, CommandSpec, DnsTlsProvisionPort, ProcessRunner},
+};
 use nodectl_kernel::{DomainError, ErrorCode, fs_atomic::private_dir};
 use std::{path::Path, sync::Arc, time::Duration};
 
 const ACME_SH_BIN: &str = "/root/.acme.sh/acme.sh";
+
+fn summarize_command_failure(out: &CommandOutput, secret: Option<&str>) -> String {
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let redacted = match secret.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(tok) => combined.replace(tok, "[REDACTED]"),
+        None => combined,
+    };
+    let tail: Vec<&str> = redacted
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .rev()
+        .take(3)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let joined = tail.join(" | ");
+    if joined.is_empty() {
+        format!("exit code {}", out.exit_code)
+    } else if joined.len() > 260 {
+        format!("{}...", &joined[..260])
+    } else {
+        joined
+    }
+}
 
 /// Verifies an installed X.509 PEM certificate chain and minimum 24h validity using OpenSSL.
 pub fn verify_certificate_chain(
@@ -46,12 +79,22 @@ fn ensure_acme_sh(runner: &dyn ProcessRunner, email: Option<&str>) -> Result<(),
         ));
     }
     let email_arg = email.unwrap_or("admin@localhost");
-    let cmd = format!(
-        "curl -fsSL https://get.acme.sh | sh -s -- email={email_arg} --nocron >/dev/null 2>&1"
-    );
-    let mut spec = CommandSpec::new("sh", ["-c", &cmd]).with_timeout(Duration::from_secs(180));
+    let cmd = format!("curl -fsSL https://get.acme.sh | sh -s -- email={email_arg} --nocron");
+    let mut spec = CommandSpec::new("sh", ["-c", &cmd])
+        .with_timeout(Duration::from_secs(180))
+        .with_allow_non_zero(true);
     spec.inherit_proxy_env = true;
-    runner.run(&spec)?;
+    let out = runner.run(&spec)?;
+    if out.exit_code != 0 {
+        return Err(DomainError::new(
+            ErrorCode::RuntimeFailed,
+            format!(
+                "acme.sh installer failed (exit {}): {}",
+                out.exit_code,
+                summarize_command_failure(&out, None)
+            ),
+        ));
+    }
     if !Path::new(ACME_SH_BIN).is_file() {
         return Err(DomainError::new(
             ErrorCode::RuntimeFailed,
@@ -73,6 +116,15 @@ impl InfraDnsTlsProvisioner {
 }
 
 impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
+    fn verify_cloudflare_token(
+        &self,
+        cloudflare_token: &str,
+        domains: &[String],
+    ) -> Result<DnsVerifyResponse, DomainError> {
+        let cf = CloudflareClient::new(self.runner.as_ref(), cloudflare_token.to_owned())?;
+        cf.verify_token(domains)
+    }
+
     fn provision_cloudflare(
         &self,
         domain: &str,
@@ -84,6 +136,23 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         acme_email: Option<&str>,
     ) -> Result<String, DomainError> {
         let cf = CloudflareClient::new(self.runner.as_ref(), cloudflare_token.to_owned())?;
+        let check = cf.verify_token(&[domain.to_owned(), reality_domain.to_owned()])?;
+        if !check.valid {
+            let reason = check
+                .domains
+                .iter()
+                .find(|d| !d.accessible)
+                .and_then(|d| d.detail.clone())
+                .or(check.detail)
+                .unwrap_or_else(|| format!("Cloudflare token status: {}", check.token_status));
+            let code = if check.token_status == "invalid" {
+                ErrorCode::Unauthorized
+            } else {
+                ErrorCode::Forbidden
+            };
+            return Err(DomainError::new(code, reason));
+        }
+
         let zone = cf.discover_zone(domain)?;
         for host in [domain, reality_domain] {
             if !ipv4.trim().is_empty() {
@@ -133,13 +202,24 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
                 "letsencrypt",
             ],
         )
-        .with_timeout(Duration::from_secs(240));
+        .with_timeout(Duration::from_secs(240))
+        .with_allow_non_zero(true);
         issue
             .env
             .push(("CF_Token".into(), cloudflare_token.trim().to_owned()));
         issue.inherit_proxy_env = true;
-        // acme.sh returns 2 if cert is already valid and skipped renewal; tolerate by verifying install below.
-        let _ = self.runner.run(&issue);
+        // acme.sh returns 2 if cert is already valid and skipped renewal; fail fast on any other non-zero exit.
+        let issue_out = self.runner.run(&issue)?;
+        if issue_out.exit_code != 0 && issue_out.exit_code != 2 {
+            return Err(DomainError::new(
+                ErrorCode::RuntimeFailed,
+                format!(
+                    "acme.sh DNS-01 issuance failed (exit {}): {}",
+                    issue_out.exit_code,
+                    summarize_command_failure(&issue_out, Some(cloudflare_token))
+                ),
+            ));
+        }
 
         let mut install = CommandSpec::new(
             ACME_SH_BIN,
@@ -154,9 +234,20 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
                 privkey_s,
             ],
         )
-        .with_timeout(Duration::from_secs(60));
+        .with_timeout(Duration::from_secs(60))
+        .with_allow_non_zero(true);
         install.inherit_proxy_env = true;
-        self.runner.run(&install)?;
+        let install_out = self.runner.run(&install)?;
+        if install_out.exit_code != 0 {
+            return Err(DomainError::new(
+                ErrorCode::RuntimeFailed,
+                format!(
+                    "acme.sh install-cert failed (exit {}): {}",
+                    install_out.exit_code,
+                    summarize_command_failure(&install_out, Some(cloudflare_token))
+                ),
+            ));
+        }
         verify_certificate_chain(self.runner.as_ref(), cert_dir)?;
         Ok(format!("Cloudflare DNS synced + TLS issued for {domain}"))
     }
@@ -191,9 +282,20 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
                 "letsencrypt",
             ],
         )
-        .with_timeout(Duration::from_secs(180));
+        .with_timeout(Duration::from_secs(180))
+        .with_allow_non_zero(true);
         issue.inherit_proxy_env = true;
-        let _ = self.runner.run(&issue);
+        let issue_out = self.runner.run(&issue)?;
+        if issue_out.exit_code != 0 && issue_out.exit_code != 2 {
+            return Err(DomainError::new(
+                ErrorCode::RuntimeFailed,
+                format!(
+                    "acme.sh HTTP-01 issuance failed (exit {}): {}",
+                    issue_out.exit_code,
+                    summarize_command_failure(&issue_out, None)
+                ),
+            ));
+        }
 
         let mut install = CommandSpec::new(
             ACME_SH_BIN,
@@ -208,9 +310,20 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
                 privkey_s,
             ],
         )
-        .with_timeout(Duration::from_secs(60));
+        .with_timeout(Duration::from_secs(60))
+        .with_allow_non_zero(true);
         install.inherit_proxy_env = true;
-        self.runner.run(&install)?;
+        let install_out = self.runner.run(&install)?;
+        if install_out.exit_code != 0 {
+            return Err(DomainError::new(
+                ErrorCode::RuntimeFailed,
+                format!(
+                    "acme.sh install-cert failed (exit {}): {}",
+                    install_out.exit_code,
+                    summarize_command_failure(&install_out, None)
+                ),
+            ));
+        }
         verify_certificate_chain(self.runner.as_ref(), cert_dir)?;
         Ok(format!("HTTP-01 TLS issued for {domain}"))
     }

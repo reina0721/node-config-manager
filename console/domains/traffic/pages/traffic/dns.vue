@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { isApiError } from '~/sdk'
 import { reportApiErrorToast } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
@@ -16,9 +17,14 @@ import {
   useToast,
 } from '~/ui'
 import { computed, ref } from 'vue'
-import { fetchDns, updateDns } from '../../api/trafficApi.ts'
+import {
+  fetchDns,
+  updateDns,
+  verifyDnsToken,
+  type DnsVerifyResponse,
+} from '../../api/trafficApi.ts'
 
-const { t } = useConsoleI18n()
+const { t, tError, formatDateTime } = useConsoleI18n()
 const toast = useToast()
 const queryClient = useQueryClient()
 
@@ -27,39 +33,70 @@ const query = useQuery({
   queryFn: fetchDns,
 })
 
-const payload = computed(() => (query.data.value?.data ?? {}) as {
-  domain?: string
-  reality_domain?: string
-  cloudflare_token_configured?: boolean
-  acme_email_configured?: boolean
-  tls_cert_present?: boolean
-})
+const payload = computed(() => query.data.value?.data)
 
 const cloudflareToken = ref('')
 const acmeEmail = ref('')
 const busy = ref(false)
+const verifying = ref(false)
 const lastMessage = ref<string | null>(null)
+const lastError = ref<{ title: string; detail?: string } | null>(null)
+const verifyResult = ref<DnsVerifyResponse | null>(null)
+
+function recordError(err: unknown) {
+  if (isApiError(err)) {
+    const title = tError(err.code, err.message)
+    const detail = err.message && err.message !== err.code && err.message !== title ? err.message : undefined
+    lastError.value = { title, detail }
+  } else {
+    lastError.value = {
+      title: err instanceof Error ? err.message : t('traffic.dns.requestFailed'),
+    }
+  }
+  reportApiErrorToast(err)
+}
+
+async function onVerifyToken() {
+  verifying.value = true
+  lastError.value = null
+  verifyResult.value = null
+  try {
+    const res = await verifyDnsToken({
+      cloudflare_token: cloudflareToken.value.trim() || null,
+    })
+    verifyResult.value = res
+    if (res.valid) {
+      toast.success(t('traffic.dns.verifySuccess'))
+    } else {
+      toast.warning(t('traffic.dns.verifyInvalid'), res.detail ?? undefined)
+    }
+  } catch (err) {
+    recordError(err)
+  } finally {
+    verifying.value = false
+  }
+}
 
 async function save(provision: boolean) {
   busy.value = true
   lastMessage.value = null
+  lastError.value = null
   try {
     const res = await updateDns({
       cloudflare_token: cloudflareToken.value.trim() || null,
       acme_email: acmeEmail.value.trim() || null,
       provision,
     })
-    const data = res.data as { provisioned?: string | null }
     cloudflareToken.value = ''
-    if (provision && data.provisioned) {
-      lastMessage.value = data.provisioned
-      toast.success('DNS 同步与 TLS 证书签发完成')
+    if (provision && res.data.provisioned) {
+      lastMessage.value = res.data.provisioned
+      toast.success(t('traffic.dns.provisionSuccess'))
     } else {
-      toast.success('凭据已安全保存至宿主机 0600 目录')
+      toast.success(t('traffic.dns.credentialsSaved'))
     }
     await queryClient.invalidateQueries({ queryKey: ['nodectl', 'dns'] })
   } catch (err) {
-    reportApiErrorToast(err)
+    recordError(err)
   } finally {
     busy.value = false
   }
@@ -70,53 +107,132 @@ async function save(provision: boolean) {
   <DkWorkPage :title="t('traffic.dns.title')" :description="t('traffic.dns.description')">
     <template #actions>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
-        刷新
+        {{ t('traffic.common.refresh') }}
       </DkButton>
     </template>
 
     <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
-      <DkBanner v-if="lastMessage" tone="success" title="同步成功" :description="lastMessage" />
+      <DkBanner
+        v-if="lastMessage"
+        tone="success"
+        :title="t('traffic.dns.syncSuccessTitle')"
+        :description="lastMessage"
+      />
 
-      <DkSettingGroup icon="globe" title="域名与证书状态" description="实时检查当前域名解析凭据与宿主机正式 TLS 证书状态">
+      <DkBanner
+        v-if="lastError"
+        tone="danger"
+        :title="lastError.title"
+        :description="lastError.detail"
+      />
+
+      <DkSettingGroup
+        icon="globe"
+        :title="t('traffic.dns.statusTitle')"
+        :description="t('traffic.dns.statusDesc')"
+      >
         <DkKeyValue
           :items="[
-            { key: 'domain', label: '主域名', value: payload.domain || '—' },
-            { key: 'reality', label: 'REALITY 域名', value: payload.reality_domain || '—' },
+            { key: 'domain', label: t('traffic.dns.primaryDomain'), value: payload?.domain || '—' },
+            { key: 'reality', label: t('traffic.dns.realityDomain'), value: payload?.reality_domain || '—' },
           ]"
         />
         <div class="nc-status-rows">
-          <DkTonalRow label="Cloudflare API Token" description="仅保存至宿主机 0600 私有凭据文件，绝不回显">
-            <DkBadge :tone="payload.cloudflare_token_configured ? 'success' : 'warning'" size="sm">
-              {{ payload.cloudflare_token_configured ? '已配置' : '未配置' }}
+          <DkTonalRow
+            :label="t('traffic.dns.cfTokenLabel')"
+            :description="t('traffic.dns.cfTokenStoredDesc')"
+          >
+            <DkBadge :tone="payload?.cloudflare_token_configured ? 'success' : 'warning'" size="sm">
+              {{ payload?.cloudflare_token_configured ? t('traffic.dns.configured') : t('traffic.dns.notConfigured') }}
             </DkBadge>
           </DkTonalRow>
-          <DkTonalRow label="ACME 证书联系邮箱" description="用于 Let's Encrypt 证书注册与续期通知">
-            <DkBadge :tone="payload.acme_email_configured ? 'success' : 'neutral'" size="sm">
-              {{ payload.acme_email_configured ? '已配置' : '未配置' }}
+          <DkTonalRow
+            :label="t('traffic.dns.acmeEmailLabel')"
+            :description="t('traffic.dns.acmeEmailStoredDesc')"
+          >
+            <DkBadge :tone="payload?.acme_email_configured ? 'success' : 'neutral'" size="sm">
+              {{ payload?.acme_email_configured ? t('traffic.dns.configured') : t('traffic.dns.notConfigured') }}
             </DkBadge>
           </DkTonalRow>
-          <DkTonalRow label="正式 TLS 证书（fullchain.pem）" description="签发完成后可直接在 443 端口启用正式域名 HTTPS">
-            <DkBadge :tone="payload.tls_cert_present ? 'success' : 'warning'" size="sm">
-              {{ payload.tls_cert_present ? '已就绪' : '待签发' }}
+          <DkTonalRow
+            :label="t('traffic.dns.tlsCertLabel')"
+            :description="t('traffic.dns.tlsCertDesc')"
+          >
+            <DkBadge :tone="payload?.tls_cert_present ? 'success' : 'warning'" size="sm">
+              {{ payload?.tls_cert_present ? t('traffic.dns.certReady') : t('traffic.dns.certPending') }}
             </DkBadge>
           </DkTonalRow>
         </div>
       </DkSettingGroup>
 
-      <DkSettingGroup icon="key" title="配置凭据并一键签发证书" description="留空则沿用宿主机已保存的凭据">
-        <DkSettingRow title="Cloudflare API Token" description="需要 Zone:DNS:Edit 权限（填写后将自动同步主域名与 REALITY 域名的 A/AAAA 记录）">
-          <DkField v-model="cloudflareToken" type="password" placeholder="粘贴新 Token 或留空保持不变" autocomplete="off" />
+      <DkSettingGroup
+        icon="key"
+        :title="t('traffic.dns.provisionTitle')"
+        :description="t('traffic.dns.provisionDesc')"
+      >
+        <DkSettingRow
+          :title="t('traffic.dns.cfTokenLabel')"
+          :description="t('traffic.dns.cfTokenInputDesc')"
+        >
+          <DkField
+            v-model="cloudflareToken"
+            type="password"
+            :placeholder="t('traffic.dns.cfTokenPlaceholder')"
+            autocomplete="off"
+          />
         </DkSettingRow>
-        <DkSettingRow title="ACME 邮箱（可选）" description="Let's Encrypt 注册邮箱">
-          <DkField v-model="acmeEmail" placeholder="operator@example.com" autocomplete="off" />
+        <DkSettingRow
+          :title="t('traffic.dns.acmeEmailInputLabel')"
+          :description="t('traffic.dns.acmeEmailInputDesc')"
+        >
+          <DkField
+            v-model="acmeEmail"
+            :placeholder="t('traffic.dns.acmeEmailPlaceholder')"
+            autocomplete="off"
+          />
         </DkSettingRow>
         <div class="nc-actions">
-          <DkButton variant="tonal" :loading="busy" @click="save(false)">
-            仅保存凭据
+          <DkButton
+            variant="tonal"
+            icon="check-circle"
+            :loading="verifying"
+            :disabled="busy || (!cloudflareToken.trim() && !payload?.cloudflare_token_configured)"
+            @click="onVerifyToken"
+          >
+            {{ t('traffic.dns.verifyAction') }}
           </DkButton>
-          <DkButton variant="filled" icon="shield-check" :loading="busy" @click="save(true)">
-            一键同步 DNS 并签发 TLS 证书
+          <DkButton variant="tonal" :loading="busy" :disabled="verifying" @click="save(false)">
+            {{ t('traffic.dns.saveOnlyAction') }}
           </DkButton>
+          <DkButton variant="filled" icon="shield-check" :loading="busy" :disabled="verifying" @click="save(true)">
+            {{ t('traffic.dns.provisionAction') }}
+          </DkButton>
+        </div>
+
+        <div v-if="verifyResult" class="nc-verify-box">
+          <DkBanner
+            :tone="verifyResult.valid ? 'success' : 'warning'"
+            :title="verifyResult.valid ? t('traffic.dns.verifyPassTitle') : t('traffic.dns.verifyFailTitle')"
+            :description="verifyResult.detail || t('traffic.dns.verifyTokenStatus', { status: verifyResult.token_status })"
+          />
+          <DkKeyValue
+            :items="[
+              { key: 'status', label: t('traffic.dns.verifyStatusLabel'), value: verifyResult.token_status },
+              ...(verifyResult.expires_on ? [{ key: 'expires', label: t('traffic.dns.verifyExpiresLabel'), value: formatDateTime(verifyResult.expires_on) }] : []),
+            ]"
+          />
+          <div v-if="verifyResult.domains?.length" class="nc-status-rows">
+            <DkTonalRow
+              v-for="item in verifyResult.domains"
+              :key="item.hostname"
+              :label="item.hostname"
+              :description="item.detail || (item.zone_id ? `Zone ID: ${item.zone_id}` : '—')"
+            >
+              <DkBadge :tone="item.accessible ? 'success' : 'danger'" size="sm">
+                {{ item.accessible ? t('traffic.dns.zoneAccessible') : t('traffic.dns.zoneUnavailable') }}
+              </DkBadge>
+            </DkTonalRow>
+          </div>
         </div>
       </DkSettingGroup>
     </DkAsyncBoundary>
@@ -132,8 +248,15 @@ async function save(provision: boolean) {
 }
 .nc-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 10px;
   margin-top: 12px;
+}
+.nc-verify-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
 }
 </style>

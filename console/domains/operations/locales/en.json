@@ -1,38 +1,80 @@
 {
   "operations": {
     "common": {
-      "refresh": "Refresh"
+      "refresh": "Refresh",
+      "yes": "Yes",
+      "no": "No",
+      "none": "None",
+      "notConfigured": "Not configured"
     },
     "nav": {
       "services": "Systemd Services",
-      "jobs": "Async Jobs & Logs",
+      "jobs": "Async Jobs & Ops",
       "fleet": "Multi-Node Fleet",
       "versions": "Releases & Upgrades",
-      "backups": "Backups & Restore"
+      "backups": "Backups & Recovery"
     },
     "services": {
-      "title": "Systemd Services",
-      "description": "Inspect live unit states for nginx, xray, usque, nodectl-share, and optional companions.",
-      "emptyTitle": "No managed systemd units reported",
-      "emptyDescription": "Units appear once the node has completed deployment on Linux."
+      "title": "Managed Systemd Services",
+      "description": "Inspect live unit health for nginx, xray, usque, nodectl-share, and companion services.",
+      "groupTitle": "Managed Systemd Units",
+      "unitMeta": "State: {active} ({sub}) · Boot enabled: {enabled}",
+      "restartAction": "Restart",
+      "restartSubmitted": "Restart job submitted: {name}",
+      "emptyTitle": "No systemd units reported",
+      "emptyDescription": "Managed service units will appear here after initial deployment on a Linux host."
     },
     "jobs": {
-      "title": "Async Operations & Jobs",
-      "description": "Track transactional applies, health checks, upgrades, and background job progress."
+      "title": "Async Jobs & Transaction Progress",
+      "description": "Track configuration apply runs, preflight checks, upgrades, and background job logs.",
+      "listTitle": "Recent Background Jobs",
+      "listDesc": "Select any job to inspect its step-by-step execution trace",
+      "statusSuccess": "Succeeded",
+      "statusFailed": "Failed",
+      "statusRunning": "Running",
+      "detailAction": "Details",
+      "emptyTitle": "No background jobs recorded",
+      "emptyDesc": "Steps from config apply, snapshot rendering, and service restarts will appear here.",
+      "drawerTitle": "Job Details · {kind}",
+      "jobIdLabel": "Job ID",
+      "startedAtLabel": "Started At",
+      "errorMessageLabel": "Error Message"
     },
     "fleet": {
-      "title": "Multi-Node Fleet",
-      "description": "Manage HTTPS peer registrations, scoped access grants, and cross-node catalogue copying."
+      "title": "Multi-Node Fleet Management",
+      "description": "Manage HTTPS peer pairing, scoped grants, and cross-node resource copy previews.",
+      "localTitle": "Local Control Node",
+      "nodeIdLabel": "Node ID",
+      "versionLabel": "Engine Version",
+      "domainLabel": "Bound Domain",
+      "peersTitle": "Paired Remote Peers",
+      "emptyTitle": "Standalone Node Mode",
+      "emptyDesc": "No remote nodectl peers paired yet; once paired, switch nodes from the top bar."
     },
     "versions": {
-      "title": "Releases & Version Switching",
-      "description": "Atomic release snapshots, downgrade floor checks, and signed binary upgrades."
+      "title": "Release Snapshots & Upgrades",
+      "description": "Manage atomic release pointers, downgrade floor guards, and signed binary upgrades.",
+      "pointerTitle": "Control Plane & Release Pointers",
+      "nodectlLabel": "nodectl Version",
+      "currentReleaseLabel": "Active Release",
+      "previousReleaseLabel": "Previous Rollback Release",
+      "componentsTitle": "Pinned Runtime Components (versions.lock.toml)",
+      "componentsDesc": "All upstream proxy cores and tools are SHA-256 hash-locked",
+      "pinnedDesc": "Pinned upstream release"
     },
     "backups": {
-      "title": "Backups & Snapshots",
-      "description": "Inspect state backups and preview atomic restore diffs before applying.",
-      "emptyTitle": "Backups Ready",
-      "emptyDescription": "Snapshots created automatically before apply/upgrade transactions appear here."
+      "title": "Backups & Snapshot Recovery",
+      "description": "Inspect pre-transaction safety snapshots and preview diffs before restoring.",
+      "renderAction": "Render Snapshot Now",
+      "renderSubmitted": "Triggered new snapshot render and verification",
+      "releasesTitle": "Immutable Release Snapshots (releases/)",
+      "releasesDesc": "Every mutation produces a deterministic digest directory for automatic rollback",
+      "activeBadge": "Active",
+      "inactiveBadge": "Inactive",
+      "currentLabel": "Active Snapshot (current)",
+      "previousLabel": "Rollback Snapshot (previous)",
+      "emptyTitle": "Backup store ready",
+      "emptyDescription": "Automatic pre-apply and pre-upgrade rollback snapshots will appear here."
     }
   }
 }

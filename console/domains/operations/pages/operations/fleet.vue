@@ -14,6 +14,13 @@ import {
 import { computed } from 'vue'
 import { fetchFleet } from '../../api/operationsApi.ts'
 
+interface FleetPeerEntry {
+  id?: string
+  name?: string
+  hostname?: string
+  address?: string
+}
+
 const { t } = useConsoleI18n()
 
 const query = useQuery({
@@ -21,36 +28,35 @@ const query = useQuery({
   queryFn: fetchFleet,
 })
 
-const payload = computed(() => (query.data.value?.data ?? {}) as {
-  local?: { id?: string; version?: string; domain?: string | null }
-  peers?: Array<{ id?: string; name?: string; hostname?: string; address?: string }>
-})
-const peers = computed(() => (Array.isArray(payload.value.peers) ? payload.value.peers : []))
+const payload = computed(() => query.data.value?.data)
+const peers = computed<FleetPeerEntry[]>(() =>
+  Array.isArray(payload.value?.peers) ? (payload.value.peers as FleetPeerEntry[]) : [],
+)
 </script>
 
 <template>
   <DkWorkPage :title="t('operations.fleet.title')" :description="t('operations.fleet.description')">
     <template #actions>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
-        刷新
+        {{ t('operations.common.refresh') }}
       </DkButton>
     </template>
 
     <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
-      <DkSettingGroup icon="server" title="本机控制节点">
+      <DkSettingGroup icon="server" :title="t('operations.fleet.localTitle')">
         <template #badge>
           <DkBadge tone="success" size="sm">Local</DkBadge>
         </template>
         <DkKeyValue
           :items="[
-            { key: 'id', label: '节点标识', value: payload.local?.id || 'local' },
-            { key: 'version', label: '引擎版本', value: payload.local?.version || '—' },
-            { key: 'domain', label: '绑定域名', value: payload.local?.domain || '未配置' },
+            { key: 'id', label: t('operations.fleet.nodeIdLabel'), value: payload?.local.id || 'local' },
+            { key: 'version', label: t('operations.fleet.versionLabel'), value: payload?.local.version || '—' },
+            { key: 'domain', label: t('operations.fleet.domainLabel'), value: payload?.local.domain || t('operations.common.notConfigured') },
           ]"
         />
       </DkSettingGroup>
 
-      <DkSettingGroup icon="network" title="已配对远程节点">
+      <DkSettingGroup icon="network" :title="t('operations.fleet.peersTitle')">
         <div v-if="peers.length" class="nc-list">
           <DkTonalRow
             v-for="(peer, idx) in peers"
@@ -64,8 +70,8 @@ const peers = computed(() => (Array.isArray(payload.value.peers) ? payload.value
         <DkEmptyState
           v-else
           icon="network"
-          title="当前为单节点模式"
-          description="尚未配对其他远程 nodectl 节点；配对后可在顶栏一键切换管理多台服务器。"
+          :title="t('operations.fleet.emptyTitle')"
+          :description="t('operations.fleet.emptyDesc')"
         />
       </DkSettingGroup>
     </DkAsyncBoundary>

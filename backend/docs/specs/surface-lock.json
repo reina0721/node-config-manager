@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "package_version": "0.18.0",
+  "package_version": "0.18.1",
   "node_schema_sha256": "6ac3f81f72462e21d3361101eabb09e78ba0a3880906d176cd502317beb2878e",
-  "openapi_sha256": "037550b4cd659d2702d6dd257aa5e07fc342df900691d0c83887e9b42c0ee20d",
+  "openapi_sha256": "a9c44aebe503d8e16ad2dbc288e9dfb72578e23646c0e8ea80b38e570e3374d0",
   "openapi_paths": [
     "/backups/preview",
     "/catalogue/copy-preview",
@@ -16,6 +16,7 @@
     "/config/preview",
     "/credentials",
     "/dns",
+    "/dns/verify",
     "/fleet",
     "/fleet/copy-preview",
     "/fleet/grant",

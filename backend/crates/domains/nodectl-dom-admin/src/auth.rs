@@ -182,7 +182,12 @@ pub fn verify_password(store: &ReleaseStore, username: &str, password: &str) -> 
         return false;
     };
     let computed = pbkdf2_hmac_sha256(password.as_bytes(), &salt, account.iterations.max(10_000));
-    let user_ok = bool::from(account.username.as_bytes().ct_eq(username.trim().as_bytes()));
+    let user_ok = bool::from(
+        account
+            .username
+            .as_bytes()
+            .ct_eq(username.trim().as_bytes()),
+    );
     let pass_ok = expected.len() == 32 && bool::from(expected.as_slice().ct_eq(&computed));
     user_ok && pass_ok
 }

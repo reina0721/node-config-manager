@@ -11,9 +11,7 @@ pub mod engine;
 pub mod external;
 pub mod release_ops;
 
-pub use client_export::{
-    mihomo_nodes, mihomo_proxies_yaml, mihomo_weighted_yaml, render_qr_svg,
-};
+pub use client_export::{mihomo_nodes, mihomo_proxies_yaml, mihomo_weighted_yaml, render_qr_svg};
 pub use engine::{
     TEMPLATE_VERSION, render_files, render_operations, render_profiles, render_template,
     render_xray,

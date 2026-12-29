@@ -2,19 +2,20 @@
   "overview": {
     "nav": {
       "title": "Node Overview",
-      "subtitle": "Live telemetry, active release & preset"
+      "subtitle": "Live telemetry, active release, and preset"
     },
     "page": {
       "title": "Node Overview",
-      "description": "Real-time host telemetry, active preset, release pointer, and systemd unit health.",
-      "refresh": "Refresh"
+      "description": "Host live telemetry, active deployment preset, atomic release pointer, and systemd unit health.",
+      "refresh": "Refresh",
+      "manageServices": "Manage"
     },
     "kpi": {
-      "status": "Deployment State",
+      "status": "Deployment Status",
       "healthy": "Healthy",
       "undeployed": "Not Deployed",
       "preset": "Active Preset",
-      "cpu": "CPU Load",
+      "cpu": "CPU Usage",
       "memory": "Memory"
     },
     "detail": {
@@ -22,6 +23,20 @@
       "release": "Current Release",
       "disk": "Disk Usage",
       "uptime": "Host Uptime"
+    },
+    "quick": {
+      "nodeConfigTitle": "Node Configuration",
+      "nodeConfigDesc": "Edit domains, ports, traffic weights, WARP, and companion services",
+      "nodeConfigAction": "Open Config",
+      "dnsTlsTitle": "DNS & TLS Certificates",
+      "dnsTlsDesc": "Verify Cloudflare API Token, sync DNS records, and issue TLS certs",
+      "dnsTlsAction": "Manage TLS",
+      "exportTitle": "Export Client Profiles",
+      "exportDesc": "Copy or download Clash / Mihomo v1.19.36 and Xray configs",
+      "exportAction": "Export Profiles",
+      "servicesTitle": "Services & Snapshots",
+      "servicesDesc": "Inspect systemd units, restart services, and manage release snapshots",
+      "servicesAction": "View Services"
     }
   }
 }

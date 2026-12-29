@@ -198,6 +198,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/dns/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["doc_dns_verify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/fleet": {
         parameters: {
             query?: never;
@@ -853,10 +869,45 @@ export interface components {
         Distribution: {
             enabled: boolean;
         };
+        DnsDomainZoneCheck: {
+            accessible: boolean;
+            detail?: string | null;
+            hostname: string;
+            zone_id?: string | null;
+        };
+        DnsStatusData: {
+            acme_email_configured: boolean;
+            cloudflare_token_configured: boolean;
+            domain: string;
+            reality_domain: string;
+            tls_cert_present: boolean;
+        };
+        DnsStatusResponse: {
+            data: components["schemas"]["DnsStatusData"];
+        };
+        DnsUpdateData: {
+            provisioned?: string | null;
+            saved: boolean;
+        };
         DnsUpdateRequest: {
             acme_email?: string | null;
             cloudflare_token?: string | null;
             provision?: boolean;
+        };
+        DnsUpdateResponse: {
+            data: components["schemas"]["DnsUpdateData"];
+        };
+        DnsVerifyRequest: {
+            cloudflare_token?: string | null;
+            domain?: string | null;
+            reality_domain?: string | null;
+        };
+        DnsVerifyResponse: {
+            detail?: string | null;
+            domains?: components["schemas"]["DnsDomainZoneCheck"][];
+            expires_on?: string | null;
+            token_status: string;
+            valid: boolean;
         };
         /** @enum {string} */
         EgressProtocol: "socks5" | "socks5-tls" | "https-connect" | "vless" | "vmess" | "trojan" | "shadowsocks" | "shadowsocks-2022" | "hysteria2" | "round-robin";
@@ -880,9 +931,18 @@ export interface components {
             id: string;
             kind: string;
         };
+        FleetData: {
+            local: components["schemas"]["FleetLocalNode"];
+            peers: unknown;
+        };
         FleetGrantRequest: {
             name: string;
             scope: string;
+        };
+        FleetLocalNode: {
+            domain?: string | null;
+            id: string;
+            version: string;
         };
         FleetRegisterRequest: {
             address: string;
@@ -896,6 +956,9 @@ export interface components {
             grant: boolean;
             /** Format: uuid */
             id: string;
+        };
+        FleetResponse: {
+            data: components["schemas"]["FleetData"];
         };
         /** @enum {string} */
         Format: "xray" | "mihomo";
@@ -997,6 +1060,24 @@ export interface components {
         };
         /** @enum {string} */
         Network: "tcp" | "udp";
+        NetworkData: {
+            cn_warp_enabled: boolean;
+            ipv4: string;
+            ipv6: string;
+            ports?: null | components["schemas"]["NetworkPortsData"];
+            warp_enabled: boolean;
+        };
+        NetworkPortsData: {
+            /** Format: int32 */
+            http: number;
+            /** Format: int32 */
+            https: number;
+            /** Format: int32 */
+            reality: number;
+        };
+        NetworkResponse: {
+            data: components["schemas"]["NetworkData"];
+        };
         Node: {
             aliases: string[];
             domain: string;
@@ -1004,11 +1085,39 @@ export interface components {
             ipv6: string;
             reality_domain: string;
         };
+        NodeInboundSummary: {
+            /** Format: int32 */
+            port: number;
+            protocol: string;
+            tag: string;
+            /** Format: int32 */
+            weight: number;
+        };
         /**
          * @description Authoritative node lifecycle phase derived deterministically from store & transaction state.
          * @enum {string}
          */
         NodePhase: "uninitialized" | "provisioning" | "active" | "recovery_required";
+        NodesData: {
+            domain: string;
+            export_formats: string[];
+            inbounds: components["schemas"]["NodeInboundSummary"][];
+            ipv4: string;
+            ipv6: string;
+            reality_domain: string;
+        };
+        NodesResponse: {
+            data: components["schemas"]["NodesData"];
+        };
+        OperationsListData: {
+            current_release?: string | null;
+            jobs: components["schemas"]["JobStatusResponse"][];
+            previous_release?: string | null;
+            supported_operations: string[];
+        };
+        OperationsListResponse: {
+            data: components["schemas"]["OperationsListData"];
+        };
         OperationsRequest: {
             confirm: string;
             operation: string;
@@ -1070,6 +1179,15 @@ export interface components {
             payload?: unknown;
             /** Format: uuid */
             request?: string | null;
+        };
+        ProxyAccessData: {
+            enabled: boolean;
+            state: unknown;
+            /** Format: int64 */
+            ttl_seconds: number;
+        };
+        ProxyAccessResponse: {
+            data: components["schemas"]["ProxyAccessData"];
         };
         Reality: {
             mode: string;
@@ -1260,6 +1378,17 @@ export interface components {
             server_name: string;
             /** Format: uuid */
             via?: string | null;
+        };
+        VersionsData: {
+            components: {
+                [key: string]: string;
+            };
+            current_release?: string | null;
+            nodectl: string;
+            previous_release?: string | null;
+        };
+        VersionsResponse: {
+            data: components["schemas"]["VersionsData"];
         };
         Vless: {
             encryption: boolean;
@@ -1643,7 +1772,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["DnsStatusResponse"];
                 };
             };
         };
@@ -1666,7 +1795,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["DnsUpdateResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    doc_dns_verify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DnsVerifyRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DnsVerifyResponse"];
                 };
             };
             400: {
@@ -1693,7 +1853,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["FleetResponse"];
                 };
             };
         };
@@ -1900,7 +2060,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["NetworkResponse"];
                 };
             };
         };
@@ -1919,7 +2079,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["NodesResponse"];
                 };
             };
         };
@@ -1957,7 +2117,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["OperationsListResponse"];
                 };
             };
         };
@@ -2126,7 +2286,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["ProxyAccessResponse"];
                 };
             };
         };
@@ -2444,7 +2604,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["VersionsResponse"];
                 };
             };
         };

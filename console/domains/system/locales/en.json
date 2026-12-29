@@ -1,28 +1,60 @@
 {
   "system": {
+    "common": {
+      "refresh": "Refresh",
+      "configured": "Configured",
+      "notConfigured": "Not configured",
+      "enabled": "Enabled",
+      "disabled": "Disabled"
+    },
     "nav": {
-      "panel": "Panel & Security",
+      "panel": "Console & Security",
       "xray": "Xray Snapshot",
       "openapi": "OpenAPI 3.1 Contract"
     },
     "panel": {
       "title": "Console Security & Session Policy",
-      "description": "Single-admin token status, HttpOnly SameSite=Strict session TTLs, and step-up protection.",
-      "configured": "Admin Token Configured",
-      "sessionLifetime": "Session Lifetime",
+      "description": "Inspect administrator credentials, HttpOnly SameSite=Strict session lifetimes, and step-up unlock windows.",
+      "policyTitle": "Console Session & Security Policy",
+      "adminAccount": "Administrator Account",
+      "configured": "Administrator Token Configured",
+      "sessionLifetime": "Max Session Lifetime",
       "idleTimeout": "Idle Timeout",
-      "browserTtl": "Browser Claim TTL"
+      "browserTtl": "Browser Claim TTL",
+      "passwordTitle": "Change Administrator Credentials",
+      "passwordDesc": "Passwords are stored as PBKDF2-HMAC-SHA256 hashes and revoke other active sessions on change",
+      "usernameLabel": "Administrator Username",
+      "currentPasswordLabel": "Current Password",
+      "currentPasswordPlaceholder": "Enter current password",
+      "newPasswordLabel": "New Password (min 8 chars)",
+      "newPasswordPlaceholder": "Enter new password",
+      "confirmPasswordLabel": "Confirm New Password",
+      "confirmPasswordPlaceholder": "Re-enter new password",
+      "savePasswordAction": "Save New Password",
+      "passwordTooShort": "New password must be at least 8 characters",
+      "passwordMismatch": "New passwords do not match",
+      "passwordUpdated": "Administrator password updated; previous sessions revoked"
     },
     "xray": {
-      "title": "Live Xray Release Snapshot",
-      "description": "Inspect the active rendered xray.json artifact currently pointed to by the release symlink.",
-      "release": "Release ID",
+      "title": "Xray Active Release Snapshot",
+      "description": "Inspect the immutable xray.json artifact rendered for the current release pointer.",
+      "copyAction": "Copy Config",
+      "copiedToast": "Xray configuration snapshot copied",
+      "summaryTitle": "Xray Core Runtime Summary",
+      "release": "Active Release",
       "encrypted": "ML-KEM-768 VLESS Encryption",
-      "managedRouting": "Managed Routing"
+      "managedRouting": "Managed Routing",
+      "defaultRouting": "Default Rules",
+      "browserAccess": "Browser Access",
+      "renderedTitle": "Rendered xray.json (Read-Only)"
     },
     "openapi": {
-      "title": "OpenAPI 3.1 Contract Truth",
-      "description": "Live OpenAPI 3.1 schema emitted directly from Rust utoipa annotations."
+      "title": "OpenAPI 3.1 Single Source of Truth",
+      "description": "Compile-time OpenAPI 3.1 contract derived directly from Rust utoipa types.",
+      "downloadAction": "Download OpenAPI 3.1 JSON",
+      "downloadedToast": "Downloaded nodectl-openapi-3.1.json",
+      "endpointsTitle": "Registered Control-Plane Routes ({count})",
+      "endpointsDesc": "Derived at compile time from Rust utoipa to power zero-drift frontend SDKs"
     }
   }
 }

@@ -118,7 +118,7 @@ const uptimeFormatted = computed(() => {
             <DkIcon name="server" :size="18" />
             <h3>Systemd</h3>
             <DkButton variant="text" size="sm" @click="router.push('/operations/services')">
-              {{ t('overview.page.refresh') }}
+              {{ t('overview.page.manageServices') }}
             </DkButton>
           </div>
           <div v-if="data?.services.length" class="nc-svc-list">
@@ -141,24 +141,24 @@ const uptimeFormatted = computed(() => {
 
       <DkGrid :columns="4" gap="md">
         <DkElevatedCard padding="md" class="nc-quick-card">
-          <div class="nc-card-head"><DkIcon name="sliders" :size="18" /><h3>节点配置</h3></div>
-          <p class="nc-quick-desc">修改域名、端口、分流权重、WARP 与伴生服务</p>
-          <DkButton variant="tonal" size="sm" @click="router.push('/config/node')">进入配置</DkButton>
+          <div class="nc-card-head"><DkIcon name="sliders" :size="18" /><h3>{{ t('overview.quick.nodeConfigTitle') }}</h3></div>
+          <p class="nc-quick-desc">{{ t('overview.quick.nodeConfigDesc') }}</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/config/node')">{{ t('overview.quick.nodeConfigAction') }}</DkButton>
         </DkElevatedCard>
         <DkElevatedCard padding="md" class="nc-quick-card">
-          <div class="nc-card-head"><DkIcon name="shield-check" :size="18" /><h3>DNS 与 TLS 证书</h3></div>
-          <p class="nc-quick-desc">配置 Cloudflare API Token 并一键同步解析与签发证书</p>
-          <DkButton variant="tonal" size="sm" @click="router.push('/traffic/dns')">管理证书</DkButton>
+          <div class="nc-card-head"><DkIcon name="shield-check" :size="18" /><h3>{{ t('overview.quick.dnsTlsTitle') }}</h3></div>
+          <p class="nc-quick-desc">{{ t('overview.quick.dnsTlsDesc') }}</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/traffic/dns')">{{ t('overview.quick.dnsTlsAction') }}</DkButton>
         </DkElevatedCard>
         <DkElevatedCard padding="md" class="nc-quick-card">
-          <div class="nc-card-head"><DkIcon name="download" :size="18" /><h3>导出客户端配置</h3></div>
-          <p class="nc-quick-desc">一键复制或下载 Clash / Mihomo v1.19.36 与 Xray 配置</p>
-          <DkButton variant="tonal" size="sm" @click="router.push('/access/clients-export')">导出订阅</DkButton>
+          <div class="nc-card-head"><DkIcon name="download" :size="18" /><h3>{{ t('overview.quick.exportTitle') }}</h3></div>
+          <p class="nc-quick-desc">{{ t('overview.quick.exportDesc') }}</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/access/clients-export')">{{ t('overview.quick.exportAction') }}</DkButton>
         </DkElevatedCard>
         <DkElevatedCard padding="md" class="nc-quick-card">
-          <div class="nc-card-head"><DkIcon name="activity" :size="18" /><h3>服务与快照运维</h3></div>
-          <p class="nc-quick-desc">查看 systemd 服务、重启节点与管理发布快照</p>
-          <DkButton variant="tonal" size="sm" @click="router.push('/operations/services')">查看服务</DkButton>
+          <div class="nc-card-head"><DkIcon name="activity" :size="18" /><h3>{{ t('overview.quick.servicesTitle') }}</h3></div>
+          <p class="nc-quick-desc">{{ t('overview.quick.servicesDesc') }}</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/operations/services')">{{ t('overview.quick.servicesAction') }}</DkButton>
         </DkElevatedCard>
       </DkGrid>
 

@@ -372,3 +372,160 @@ pub struct DnsUpdateRequest {
     #[serde(default)]
     pub provision: bool,
 }
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct DnsVerifyRequest {
+    #[serde(default)]
+    pub cloudflare_token: Option<String>,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub reality_domain: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DnsDomainZoneCheck {
+    pub hostname: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone_id: Option<String>,
+    pub accessible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DnsVerifyResponse {
+    pub valid: bool,
+    pub token_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_on: Option<String>,
+    #[serde(default)]
+    pub domains: Vec<DnsDomainZoneCheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct DnsStatusData {
+    pub domain: String,
+    pub reality_domain: String,
+    pub cloudflare_token_configured: bool,
+    pub acme_email_configured: bool,
+    pub tls_cert_present: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct DnsStatusResponse {
+    pub data: DnsStatusData,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct DnsUpdateData {
+    pub saved: bool,
+    pub provisioned: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct DnsUpdateResponse {
+    pub data: DnsUpdateData,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct NodeInboundSummary {
+    pub tag: String,
+    pub protocol: String,
+    pub port: u16,
+    pub weight: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct NodesData {
+    pub domain: String,
+    pub reality_domain: String,
+    pub ipv4: String,
+    pub ipv6: String,
+    pub inbounds: Vec<NodeInboundSummary>,
+    pub export_formats: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct NodesResponse {
+    pub data: NodesData,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct NetworkPortsData {
+    pub http: u16,
+    pub https: u16,
+    pub reality: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct NetworkData {
+    pub ipv4: String,
+    pub ipv6: String,
+    pub ports: Option<NetworkPortsData>,
+    pub warp_enabled: bool,
+    pub cn_warp_enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct NetworkResponse {
+    pub data: NetworkData,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct VersionsData {
+    pub nodectl: String,
+    pub current_release: Option<String>,
+    pub previous_release: Option<String>,
+    pub components: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct VersionsResponse {
+    pub data: VersionsData,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct OperationsListData {
+    pub current_release: Option<String>,
+    pub previous_release: Option<String>,
+    pub supported_operations: Vec<String>,
+    pub jobs: Vec<JobStatusResponse>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct OperationsListResponse {
+    pub data: OperationsListData,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct FleetLocalNode {
+    pub id: String,
+    pub version: String,
+    pub domain: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct FleetData {
+    pub local: FleetLocalNode,
+    pub peers: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct FleetResponse {
+    pub data: FleetData,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ProxyAccessData {
+    pub enabled: bool,
+    pub ttl_seconds: u64,
+    pub state: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ProxyAccessResponse {
+    pub data: ProxyAccessData,
+}

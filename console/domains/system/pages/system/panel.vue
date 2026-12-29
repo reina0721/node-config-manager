@@ -32,11 +32,11 @@ const busy = ref(false)
 
 async function onChangePassword() {
   if (newPassword.value.length < 8) {
-    toast.warning('新密码至少需要 8 位')
+    toast.warning(t('system.panel.passwordTooShort'))
     return
   }
   if (newPassword.value !== confirmPassword.value) {
-    toast.warning('两次输入的新密码不一致')
+    toast.warning(t('system.panel.passwordMismatch'))
     return
   }
   busy.value = true
@@ -49,7 +49,7 @@ async function onChangePassword() {
     currentPassword.value = ''
     newPassword.value = ''
     confirmPassword.value = ''
-    toast.success('管理员密码已更新，旧会话已自动失效')
+    toast.success(t('system.panel.passwordUpdated'))
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
@@ -61,7 +61,7 @@ async function onChangePassword() {
 <template>
   <DkWorkPage :title="t('system.panel.title')" :description="t('system.panel.description')">
     <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
-      <DkSettingGroup v-if="query.data.value" icon="shield-check" title="控制台会话与安全策略">
+      <DkSettingGroup v-if="query.data.value" icon="shield-check" :title="t('system.panel.policyTitle')">
         <template #badge>
           <DkBadge :tone="query.data.value.subscription_enabled ? 'success' : 'neutral'" size="sm">
             /nodes/ {{ query.data.value.subscription_enabled ? 'ON' : 'OFF' }}
@@ -69,7 +69,7 @@ async function onChangePassword() {
         </template>
         <DkKeyValue
           :items="[
-            { key: 'admin', label: '管理员账号', value: query.data.value.administrator_configured ? '已配置' : '未配置' },
+            { key: 'admin', label: t('system.panel.adminAccount'), value: query.data.value.administrator_configured ? t('system.common.configured') : t('system.common.notConfigured') },
             { key: 'lifetime', label: t('system.panel.sessionLifetime'), value: `${query.data.value.session_lifetime}s` },
             { key: 'idle', label: t('system.panel.idleTimeout'), value: `${query.data.value.session_idle_timeout}s` },
             { key: 'browser', label: t('system.panel.browserTtl'), value: `${query.data.value.browser_ttl}s` },
@@ -77,22 +77,41 @@ async function onChangePassword() {
         />
       </DkSettingGroup>
 
-      <DkSettingGroup icon="key" title="修改管理员账号与密码" description="密码采用 PBKDF2-HMAC-SHA256 哈希保存，修改后自动吊销其他设备会话">
-        <DkSettingRow title="管理员用户名">
+      <DkSettingGroup
+        icon="key"
+        :title="t('system.panel.passwordTitle')"
+        :description="t('system.panel.passwordDesc')"
+      >
+        <DkSettingRow :title="t('system.panel.usernameLabel')">
           <DkField v-model="username" autocomplete="username" />
         </DkSettingRow>
-        <DkSettingRow title="当前密码">
-          <DkField v-model="currentPassword" type="password" placeholder="输入当前管理员密码" autocomplete="current-password" />
+        <DkSettingRow :title="t('system.panel.currentPasswordLabel')">
+          <DkField
+            v-model="currentPassword"
+            type="password"
+            :placeholder="t('system.panel.currentPasswordPlaceholder')"
+            autocomplete="current-password"
+          />
         </DkSettingRow>
-        <DkSettingRow title="新密码（至少 8 位）">
-          <DkField v-model="newPassword" type="password" placeholder="输入新密码" autocomplete="new-password" />
+        <DkSettingRow :title="t('system.panel.newPasswordLabel')">
+          <DkField
+            v-model="newPassword"
+            type="password"
+            :placeholder="t('system.panel.newPasswordPlaceholder')"
+            autocomplete="new-password"
+          />
         </DkSettingRow>
-        <DkSettingRow title="确认新密码">
-          <DkField v-model="confirmPassword" type="password" placeholder="再次输入新密码" autocomplete="new-password" />
+        <DkSettingRow :title="t('system.panel.confirmPasswordLabel')">
+          <DkField
+            v-model="confirmPassword"
+            type="password"
+            :placeholder="t('system.panel.confirmPasswordPlaceholder')"
+            autocomplete="new-password"
+          />
         </DkSettingRow>
         <div class="nc-actions">
           <DkButton variant="filled" :loading="busy" @click="onChangePassword">
-            保存新密码
+            {{ t('system.panel.savePasswordAction') }}
           </DkButton>
         </div>
       </DkSettingGroup>
