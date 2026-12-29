@@ -12,23 +12,24 @@
 
 在 VPS 上执行一键命令：
 
-- **全新节点**：`nodectl bootstrap` 自动检测 `443` 端口空闲情况（空闲用 `443`，占用回退 `9443`），生成临时引导 TLS 证书、启动 `nodectl-admin`，并签发 30 分钟有效的一次性 `#claim=` 链接：
+- **全新节点**：`nodectl bootstrap` 自动检测 `443` 端口空闲情况（空闲用 `443`，占用回退 `9443`），生成临时引导 TLS 证书并启动 `nodectl-admin`，终端直接打印：
 
 ```text
-Setup URL : https://<你的VPS_IP>/nc/setup#claim=<一次性令牌>
+Open Setup : https://<你的VPS_IP>/nc/setup
 ```
 
 - **已有节点**：自动识别已配置的 `Active` 状态，仅更新二进制与静态控制台并平滑重启服务，零覆盖既有 `node.toml` 与密钥。
 
-### 2. 点开链接，填域名完成初始化
+### 2. 打开 `/nc/setup`，自设用户名密码与域名
 
-在浏览器中打开上面打印的链接（首次自签名证书点击继续）：
+直接在浏览器打开上面打印的 `https://<你的VPS_IP>/nc/setup`（首次自签名证书点击继续，**无需任何令牌**）：
 
-1. 页面自动通过 `POST /nc/api/setup/claim` 兑换一次性令牌为 HttpOnly 会话，并立即从地址栏清除 `#claim=`（无需手动复制粘贴 64 位管理员令牌）。
-2. 输入根域名（如 `example.com`），选择 DNS 与 TLS 证书模式（Cloudflare 自动 / 手动解析 + HTTP-01 / 仅初始化配置）。公网 IPv4、子域名与密钥均按预设自动派生。
-3. 点击「完成初始化」，页面展示 5 步执行进度（生成配置 → 准备组件 → DNS/TLS → 渲染校验 → 服务切换），完成后直接进入主控制台。
-
-> 若偏好纯终端自动化，也可直接运行 `sudo nodectl setup --domain example.com --execute`（或安装时附加 `--domain example.com`）。
+1. 填写自定义的**管理员用户名**与**管理员密码**（至少 8 位），输入节点**域名**（如 `example.com`）。公网 IPv4、主域名与 REALITY 域名均按预设自动派生。
+2. 点击「完成初始化」，系统自动写入账号哈希（PBKDF2-HMAC-SHA256）、生成节点配置与密钥快照并自动签发登录会话，点击「进入控制台」即可直接使用。
+3. 初始化完成后 `/nc/setup` 自动永久锁定；后续访问 `/nc/login` 使用自己设置的用户名和密码登录。忘记密码可在宿主机执行：
+   ```bash
+   sudo nodectl admin reset-password --username admin --password <新密码>
+   ```
 
 ## 客户端导入与更新
 

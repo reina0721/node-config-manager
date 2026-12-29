@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.17.0 — 2026-12-29
+
+- 取消首次部署的 `#claim=` 与 64 位令牌登录：全新主机免令牌直达 `/nc/setup`，由用户自行设置管理员用户名与密码（PBKDF2-HMAC-SHA256 存密）和域名，初始化完成后自动登录并永久锁定 `/nc/setup`。
+- `/nc/login`、会话重登弹窗与 300 秒二次解锁全部切换为标准用户名/密码表单，新增 `nodectl admin reset-password` 宿主机改密命令，后端保持向后兼容既有 `token` 登录。
+
 ## 0.16.5 — 2026-12-29
 
 - 补齐并挂载控制台前端调用的全部 10 个后端 API 路由（`/proxy-access`、`/operations`、`/fleet`、`/versions`、`/nodes`、`/network`、`/dns`、`/routing/match`），消除控制台内页 404。

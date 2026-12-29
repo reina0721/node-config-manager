@@ -34,6 +34,9 @@ const loadingStatus = ref(true)
 const busy = ref(false)
 const showOptional = ref(false)
 
+const adminUsername = ref('admin')
+const adminPassword = ref('')
+const confirmPassword = ref('')
 const domain = ref('')
 const tlsMode = ref<TlsBootstrapMode>('config_only')
 const preset = ref('dmit')
@@ -149,6 +152,20 @@ onMounted(async () => {
 })
 
 async function submit(execute: boolean) {
+  if (execute) {
+    if (adminUsername.value.trim().length < 3) {
+      toast.warning(t('auth.setup.usernameRequired'))
+      return
+    }
+    if (adminPassword.value.length < 8) {
+      toast.warning(t('auth.setup.passwordTooShort'))
+      return
+    }
+    if (adminPassword.value !== confirmPassword.value) {
+      toast.warning(t('auth.setup.passwordMismatch'))
+      return
+    }
+  }
   if (!domain.value.trim()) {
     toast.warning(t('auth.setup.domainRequired'))
     return
@@ -160,6 +177,8 @@ async function submit(execute: boolean) {
   busy.value = true
   try {
     const res = await auth.initializeNodeSetup({
+      admin_username: execute ? adminUsername.value.trim() : null,
+      admin_password: execute ? adminPassword.value : null,
       domain: domain.value.trim(),
       preset: preset.value || null,
       reality_domain: realityDomain.value.trim() || null,
@@ -220,6 +239,7 @@ async function openConsole() {
         <div class="nc-setup-complete__summary">
           <DkKeyValue
             :items="[
+              { key: 'user', label: t('auth.username'), value: adminUsername.trim() },
               { key: 'domain', label: t('auth.setup.derivedPrimary'), value: completedResult.config.node.domain },
               { key: 'reality', label: t('auth.setup.derivedReality'), value: completedResult.config.node.reality_domain },
               ...(completedResult.console_url ? [{ key: 'console', label: t('auth.setup.consoleUrlLabel'), value: completedResult.console_url }] : []),
@@ -246,6 +266,30 @@ async function openConsole() {
 
       <form v-else class="nc-setup-card__form" @submit.prevent="submit(true)">
         <DkField
+          v-model="adminUsername"
+          :label="t('auth.username')"
+          :placeholder="t('auth.usernamePlaceholder')"
+          autocomplete="username"
+        />
+
+        <div class="nc-setup-row">
+          <DkField
+            v-model="adminPassword"
+            type="password"
+            :label="t('auth.password')"
+            :placeholder="t('auth.setup.passwordPlaceholder')"
+            autocomplete="new-password"
+          />
+          <DkField
+            v-model="confirmPassword"
+            type="password"
+            :label="t('auth.setup.confirmPasswordLabel')"
+            :placeholder="t('auth.setup.confirmPasswordPlaceholder')"
+            autocomplete="new-password"
+          />
+        </div>
+
+        <DkField
           v-model="domain"
           :label="t('auth.setup.domainLabel')"
           :placeholder="t('auth.setup.domainPlaceholder')"
@@ -262,33 +306,6 @@ async function openConsole() {
           />
         </div>
 
-        <DkSelect
-          v-model="tlsMode"
-          :label="t('auth.setup.tlsModeLabel')"
-          :options="tlsModeOptions"
-        />
-
-        <DkField
-          v-if="tlsMode === 'cloudflare_auto'"
-          v-model="cloudflareToken"
-          type="password"
-          :label="t('auth.setup.cfTokenLabel')"
-          :supporting-text="t('auth.setup.cfTokenHint')"
-          autocomplete="off"
-        />
-
-        <DkField
-          v-if="tlsMode !== 'config_only'"
-          v-model="acmeEmail"
-          :label="t('auth.setup.acmeEmailLabel')"
-          :placeholder="t('auth.setup.acmeEmailPlaceholder')"
-          autocomplete="off"
-        />
-
-        <p v-if="tlsMode === 'manual_http01'" class="nc-setup-note">
-          {{ t('auth.setup.http01Hint') }}
-        </p>
-
         <div class="nc-setup-optional-toggle">
           <DkButton
             variant="text"
@@ -301,6 +318,26 @@ async function openConsole() {
         </div>
 
         <div v-if="showOptional" class="nc-setup-optional-fields">
+          <DkSelect
+            v-model="tlsMode"
+            :label="t('auth.setup.tlsModeLabel')"
+            :options="tlsModeOptions"
+          />
+          <DkField
+            v-if="tlsMode === 'cloudflare_auto'"
+            v-model="cloudflareToken"
+            type="password"
+            :label="t('auth.setup.cfTokenLabel')"
+            :supporting-text="t('auth.setup.cfTokenHint')"
+            autocomplete="off"
+          />
+          <DkField
+            v-if="tlsMode !== 'config_only'"
+            v-model="acmeEmail"
+            :label="t('auth.setup.acmeEmailLabel')"
+            :placeholder="t('auth.setup.acmeEmailPlaceholder')"
+            autocomplete="off"
+          />
           <DkSelect
             v-if="presetOptions.length > 0"
             v-model="preset"
@@ -406,17 +443,17 @@ async function openConsole() {
   flex-direction: column;
   gap: 14px;
 }
+.nc-setup-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
 .nc-setup-derived,
 .nc-setup-preview,
 .nc-setup-complete__summary {
   padding: 12px 14px;
   border-radius: var(--dk-radius-md);
   background: var(--md-sys-color-surface-container-low);
-}
-.nc-setup-note {
-  margin: 0;
-  font-size: var(--dk-text-xs);
-  color: var(--md-sys-color-on-surface-variant);
 }
 .nc-setup-steps {
   list-style: none;

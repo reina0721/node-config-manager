@@ -7,15 +7,15 @@ import { useAuth } from '../composables/useAuth.ts'
 
 const auth = useAuth()
 const { t } = useConsoleI18n()
-const token = ref('')
+const password = ref('')
 const busy = ref(false)
 
 async function submit() {
-  if (!token.value.trim()) return
+  if (!password.value) return
   busy.value = true
   try {
-    await auth.unlock(token.value.trim())
-    token.value = ''
+    await auth.unlock({ password: password.value })
+    password.value = ''
   } catch (err) {
     reportApiErrorToast(err, t('auth.unlockFailed'))
   } finally {
@@ -24,7 +24,7 @@ async function submit() {
 }
 
 function cancel() {
-  token.value = ''
+  password.value = ''
   auth.resolveStepUpPrompt(null)
 }
 </script>
@@ -39,10 +39,10 @@ function cancel() {
   >
     <form class="nc-auth-form" @submit.prevent="submit">
       <DkField
-        v-model="token"
+        v-model="password"
         type="password"
-        :label="t('auth.adminToken')"
-        :placeholder="t('auth.tokenPlaceholder')"
+        :label="t('auth.password')"
+        :placeholder="t('auth.passwordPlaceholder')"
         autocomplete="current-password"
         @enter="submit"
       />

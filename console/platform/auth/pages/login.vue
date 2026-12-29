@@ -13,14 +13,15 @@ const route = useRoute()
 const router = useRouter()
 const { t } = useConsoleI18n()
 
-const token = ref('')
+const username = ref('admin')
+const password = ref('')
 const busy = ref(false)
 
 async function onSubmit() {
-  if (!token.value.trim()) return
+  if (!username.value.trim() || !password.value) return
   busy.value = true
   try {
-    await auth.login(token.value.trim())
+    await auth.login({ username: username.value.trim(), password: password.value })
     const target = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
       ? route.query.redirect
       : '/'
@@ -48,11 +49,17 @@ async function onSubmit() {
 
       <form class="nc-login-card__form" @submit.prevent="onSubmit">
         <DkField
-          v-model="token"
+          v-model="username"
+          :label="t('auth.username')"
+          :placeholder="t('auth.usernamePlaceholder')"
+          autocomplete="username"
+        />
+        <DkField
+          v-model="password"
           type="password"
-          :label="t('auth.adminToken')"
-          :supporting-text="t('auth.tokenHint')"
-          :placeholder="t('auth.tokenPlaceholder')"
+          :label="t('auth.password')"
+          :supporting-text="t('auth.passwordHint')"
+          :placeholder="t('auth.passwordPlaceholder')"
           autocomplete="current-password"
           @enter="onSubmit"
         />

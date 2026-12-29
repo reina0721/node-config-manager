@@ -441,6 +441,7 @@ impl SetupPort for DeployDomain {
                 dns_token_saved: false,
                 job_id: None,
                 cutover_required: req.tls_mode != TlsBootstrapMode::ConfigOnly,
+                csrf: None,
             });
         }
 
@@ -633,6 +634,7 @@ impl SetupPort for DeployDomain {
             job_id: None,
             console_url,
             cutover_required,
+            csrf: None,
         })
     }
 }
@@ -900,6 +902,8 @@ mod tests {
             .execute_setup_stepwise(
                 &SetupInitRequest {
                     domain: "example.com".into(),
+                    admin_username: None,
+                    admin_password: None,
                     preset: None,
                     reality_domain: None,
                     ipv4: None,
@@ -933,6 +937,8 @@ mod tests {
         let err = dom
             .initialize_minimal(&SetupInitRequest {
                 domain: "other.com".into(),
+                admin_username: None,
+                admin_password: None,
                 preset: None,
                 reality_domain: None,
                 ipv4: None,

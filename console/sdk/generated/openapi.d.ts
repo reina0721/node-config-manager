@@ -958,7 +958,9 @@ export interface components {
         /** @enum {string} */
         Listener: "shared-https" | "dedicated" | "fallback" | "namespace";
         LoginRequest: {
-            token: string;
+            password?: string | null;
+            token?: string | null;
+            username?: string | null;
         };
         LoginResponse: {
             csrf: string;
@@ -1122,6 +1124,8 @@ export interface components {
         };
         SetupInitRequest: {
             acme_email?: string | null;
+            admin_password?: string | null;
+            admin_username?: string | null;
             cloudflare_token?: string | null;
             domain: string;
             execute?: boolean;
@@ -1134,6 +1138,7 @@ export interface components {
         SetupInitResponse: {
             config: components["schemas"]["Config"];
             console_url?: string | null;
+            csrf?: string | null;
             cutover_required?: boolean;
             digest: string;
             dns_token_saved: boolean;
@@ -1210,7 +1215,8 @@ export interface components {
         /** @enum {string} */
         TunnelNetwork: "tcp" | "udp" | "both";
         UnlockRequest: {
-            token: string;
+            password?: string | null;
+            token?: string | null;
         };
         UnlockResponse: {
             /** Format: int64 */

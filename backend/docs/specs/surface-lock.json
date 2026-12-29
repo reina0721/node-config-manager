@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "package_version": "0.16.5",
+  "package_version": "0.17.0",
   "node_schema_sha256": "6ac3f81f72462e21d3361101eabb09e78ba0a3880906d176cd502317beb2878e",
-  "openapi_sha256": "53b4a7c0c6ef2a9adf004147556abb97aac44663f2e55dd4a24d1cadfc73987c",
+  "openapi_sha256": "4e8f9176ae315017e29a95a85070619fb93ea244dd806f2bc080c398334c33bd",
   "openapi_paths": [
     "/backups/preview",
     "/catalogue/copy-preview",

@@ -518,3 +518,179 @@ async fn static_console_serves_spa_csp_with_inline_script_hashes() {
     assert!(csp.contains("script-src 'self' 'sha256-"), "unexpected CSP: {csp}");
     assert!(csp.contains("style-src 'self' 'unsafe-inline'"), "unexpected CSP: {csp}");
 }
+
+#[tokio::test]
+async fn zero_token_first_run_setup_creates_admin_account_and_password_login() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = Assembly::build(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+    let (router, _shutdown) = app.admin_router("same-host".into(), true, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    async fn http_req(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> (u16, Vec<(String, String)>, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let payload = body.unwrap_or("");
+        let mut req =
+            format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if body.is_some() {
+            req.push_str("Content-Type: application/json\r\n");
+            req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+        }
+        req.push_str("\r\n");
+        req.push_str(payload);
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        let (head, body_str) = text.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.lines();
+        let status: u16 = lines
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let hdrs = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            .collect();
+        let json_val: Value = serde_json::from_str(body_str.trim()).unwrap_or(json!({}));
+        (status, hdrs, json_val)
+    }
+
+    // 1. Unauthenticated GET /nc/api/setup/status succeeds on fresh node
+    let (st, _, status_body) = http_req(addr, "GET", "/nc/api/setup/status", &[], None).await;
+    assert_eq!(st, 200);
+    assert_eq!(status_body["configured"], false);
+
+    // 2. Unauthenticated POST /nc/api/setup/initialize with username + password + domain
+    let init_body = serde_json::to_string(&json!({
+        "admin_username": "admin",
+        "admin_password": "MyPassword123!",
+        "domain": "example.com",
+        "ipv4": "203.0.113.10",
+        "tls_mode": "config_only",
+        "execute": true
+    }))
+    .unwrap();
+    let (st_init, hdrs, init_resp) = http_req(
+        addr,
+        "POST",
+        "/nc/api/setup/initialize",
+        &[("Origin", "http://127.0.0.1")],
+        Some(&init_body),
+    )
+    .await;
+    assert_eq!(st_init, 200);
+    let csrf = init_resp["csrf"].as_str().unwrap().to_owned();
+    let cookie = hdrs
+        .iter()
+        .find(|(k, _)| k == "set-cookie")
+        .unwrap()
+        .1
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // 3. Immediately authenticated — GET /nc/api/overview works without logging in again
+    let (st_ov, _, _) = http_req(addr, "GET", "/nc/api/overview", &[("Cookie", &cookie)], None).await;
+    assert_eq!(st_ov, 200);
+
+    // 4. Re-running /nc/api/setup/initialize MUST fail with 409 Conflict
+    let (st_again, _, _) = http_req(
+        addr,
+        "POST",
+        "/nc/api/setup/initialize",
+        &[("Origin", "http://127.0.0.1")],
+        Some(&init_body),
+    )
+    .await;
+    assert_eq!(st_again, 409);
+
+    // 5. Logout then login with username + password
+    let (st_out, _, _) = http_req(
+        addr,
+        "POST",
+        "/nc/api/logout",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(st_out, 200);
+
+    let bad_login = serde_json::to_string(&json!({
+        "username": "admin",
+        "password": "WrongPassword!"
+    }))
+    .unwrap();
+    let (st_bad, _, _) = http_req(
+        addr,
+        "POST",
+        "/nc/api/login",
+        &[("Origin", "http://127.0.0.1")],
+        Some(&bad_login),
+    )
+    .await;
+    assert_eq!(st_bad, 401);
+
+    let good_login = serde_json::to_string(&json!({
+        "username": "admin",
+        "password": "MyPassword123!"
+    }))
+    .unwrap();
+    let (st_good, hdrs2, login_resp) = http_req(
+        addr,
+        "POST",
+        "/nc/api/login",
+        &[("Origin", "http://127.0.0.1")],
+        Some(&good_login),
+    )
+    .await;
+    assert_eq!(st_good, 200);
+    let csrf2 = login_resp["csrf"].as_str().unwrap();
+    let cookie2 = hdrs2
+        .iter()
+        .find(|(k, _)| k == "set-cookie")
+        .unwrap()
+        .1
+        .split(';')
+        .next()
+        .unwrap();
+
+    // 6. Step-up unlock with password succeeds
+    let unlock_body = serde_json::to_string(&json!({ "password": "MyPassword123!" })).unwrap();
+    let (st_un, _, un_resp) = http_req(
+        addr,
+        "POST",
+        "/nc/api/unlock",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", cookie2),
+            ("X-CSRF-Token", csrf2),
+        ],
+        Some(&unlock_body),
+    )
+    .await;
+    assert_eq!(st_un, 200);
+    assert!(!un_resp["unlock"].as_str().unwrap().is_empty());
+}

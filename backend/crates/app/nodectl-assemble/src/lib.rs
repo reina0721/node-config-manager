@@ -245,6 +245,15 @@ impl Assembly {
     }
 
     #[cfg(feature = "dom-admin")]
+    pub fn admin_set_account(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<String, DomainError> {
+        nodectl_dom_admin::auth::set_admin_account(&self.store, username, password)
+    }
+
+    #[cfg(feature = "dom-admin")]
     pub fn admin_openapi_json(&self) -> Result<String, DomainError> {
         nodectl_dom_admin::AdminApiDoc::to_json_pretty().map_err(|e| {
             DomainError::new(nodectl_kernel::ErrorCode::Internal, "serialize OpenAPI")

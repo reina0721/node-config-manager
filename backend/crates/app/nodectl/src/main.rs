@@ -59,6 +59,12 @@ impl From<CliTlsMode> for TlsBootstrapMode {
 enum AdminAction {
     Init,
     ResetToken,
+    ResetPassword {
+        #[arg(long, default_value = "admin")]
+        username: String,
+        #[arg(long)]
+        password: String,
+    },
     IssueClaim,
     Install {
         #[arg(long)]
@@ -241,6 +247,8 @@ fn run_bootstrap(
     if let Some(domain) = domain {
         let res = app.deploy.initialize_minimal(&SetupInitRequest {
             domain,
+            admin_username: None,
+            admin_password: None,
             preset: None,
             reality_domain: None,
             ipv4: None,
@@ -267,8 +275,6 @@ fn run_bootstrap(
     let status = app.deploy.setup_status()?;
     let public_ip = status.detected_ipv4.first().cloned();
     let port = app.deploy.choose_bootstrap_port(bootstrap_port);
-    let claim = app.issue_setup_claim()?;
-    let _ = app.admin_reset_token(false)?;
 
     if cfg!(target_os = "linux") {
         std::fs::create_dir_all(&app.store.config_dir)?;
@@ -297,9 +303,9 @@ fn run_bootstrap(
 
     let host = public_ip.as_deref().unwrap_or("<VPS-IP>");
     let url = if port == 443 {
-        format!("https://{host}/nc/setup#claim={claim}")
+        format!("https://{host}/nc/setup")
     } else {
-        format!("https://{host}:{port}/nc/setup#claim={claim}")
+        format!("https://{host}:{port}/nc/setup")
     };
     println!();
     println!("nodectl {} ready!", env!("CARGO_PKG_VERSION"));
@@ -353,6 +359,8 @@ fn run() -> Result<()> {
             };
             let res = app.deploy.initialize_minimal(&SetupInitRequest {
                 domain,
+                admin_username: None,
+                admin_password: None,
                 preset,
                 reality_domain,
                 ipv4,
@@ -431,6 +439,10 @@ fn run() -> Result<()> {
                     DomainError::new(ErrorCode::Internal, "token rotation failed")
                 })?;
                 println!("{tok}");
+            }
+            AdminAction::ResetPassword { username, password } => {
+                let saved = app.admin_set_account(&username, &password)?;
+                println!("Administrator password updated for `{saved}`.");
             }
             AdminAction::IssueClaim => {
                 println!("{}", app.issue_setup_claim()?);

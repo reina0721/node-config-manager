@@ -15,13 +15,14 @@ import {
 import { computed, ref, shallowRef } from 'vue'
 
 type ApiSchemas = components['schemas']
+export type LoginRequest = ApiSchemas['LoginRequest']
 export type LoginResponse = ApiSchemas['LoginResponse']
 export type SessionResponse = ApiSchemas['SessionResponse']
+export type UnlockRequest = ApiSchemas['UnlockRequest']
 export type UnlockResponse = ApiSchemas['UnlockResponse']
 export type SetupStatusResponse = ApiSchemas['SetupStatusResponse']
 export type SetupInitRequest = ApiSchemas['SetupInitRequest']
 export type SetupInitResponse = ApiSchemas['SetupInitResponse']
-export type SetupClaimRequest = ApiSchemas['SetupClaimRequest']
 export type TlsBootstrapMode = ApiSchemas['TlsBootstrapMode']
 export type JobStatusResponse = ApiSchemas['JobStatusResponse']
 export type JobStep = ApiSchemas['JobStep']
@@ -173,8 +174,8 @@ export function useAuth() {
     }
   }
 
-  async function login(token: string): Promise<LoginResponse> {
-    const res = await client.post<LoginResponse>('/login', { token }, { localOnly: true })
+  async function login(creds: LoginRequest): Promise<LoginResponse> {
+    const res = await client.post<LoginResponse>('/login', creds, { localOnly: true })
     csrfToken.value = res.csrf
     sessionExpiresIn.value = res.expires_in
     authenticated.value = true
@@ -189,7 +190,7 @@ export function useAuth() {
     } finally {
       authenticated.value = false
       csrfToken.value = null
-      setupChecked.value = false
+      setupChecked.value = true
       setupConfigured.value = true
       unlockTicket.value = null
       unlockExpiresAt.value = 0
@@ -207,20 +208,10 @@ export function useAuth() {
       setupChecked.value = true
       return res
     } catch {
+      setupConfigured.value = true
       setupChecked.value = true
       return null
     }
-  }
-
-  async function redeemSetupClaim(claim: string): Promise<LoginResponse> {
-    const payload: SetupClaimRequest = { claim }
-    const res = await client.post<LoginResponse>('/setup/claim', payload, { localOnly: true })
-    csrfToken.value = res.csrf
-    sessionExpiresIn.value = res.expires_in
-    authenticated.value = true
-    initialized.value = true
-    reauthModalOpen.value = false
-    return res
   }
 
   async function fetchSetupJob(jobId: string): Promise<JobStatusResponse> {
@@ -235,12 +226,18 @@ export function useAuth() {
     if (res.executed) {
       setupConfigured.value = true
       setupChecked.value = true
+      if (res.csrf) {
+        csrfToken.value = res.csrf
+        authenticated.value = true
+        initialized.value = true
+        reauthModalOpen.value = false
+      }
     }
     return res
   }
 
-  async function unlock(token: string): Promise<UnlockResponse> {
-    const res = await client.post<UnlockResponse>('/unlock', { token }, { localOnly: true })
+  async function unlock(creds: UnlockRequest): Promise<UnlockResponse> {
+    const res = await client.post<UnlockResponse>('/unlock', creds, { localOnly: true })
     unlockTicket.value = res.unlock
     unlockExpiresAt.value = Date.now() + res.expires_in * 1000
     resolveStepUpPrompt(res.unlock)
@@ -272,7 +269,6 @@ export function useAuth() {
     visualSettings: computed(() => visualSettings.value),
     isDark: isDarkMode,
     hydrateSession,
-    redeemSetupClaim,
     fetchSetupStatus,
     fetchSetupJob,
     initializeNodeSetup,

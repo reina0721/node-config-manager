@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/reina0721/node-config-manager/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.16.5-2563eb?style=flat-square" /></a>
+  <a href="https://github.com/reina0721/node-config-manager/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.17.0-2563eb?style=flat-square" /></a>
   <img alt="Rust 1.99.1" src="https://img.shields.io/badge/Rust-1.99.1%20(21%20crates)-0f172a?style=flat-square" />
   <img alt="Nuxt 4 Static" src="https://img.shields.io/badge/Console-Nuxt%204%20Pure--Static-16a34a?style=flat-square" />
   <img alt="OpenAPI 3.1" src="https://img.shields.io/badge/Contract-OpenAPI%203.1%20(utoipa)-7c3aed?style=flat-square" />
@@ -105,7 +105,7 @@ bash node-config-manager-setup.sh
 ```
 
 > [!TIP]
-> 脚本默认**直接验签部署**并交给 `nodectl bootstrap` 编排：全新主机自动选择 `443`（占用时回退 `9443`）启动 HTTPS 引导控制台，并打印一条带一次性免密链接的 URL（`https://<VPS_IP>/nc/setup#claim=...`）。浏览器点击即可自动登录，仅填域名并选择 TLS 模式（Cloudflare 自动 / 手动 HTTP-01 / 仅配置）即可完成 5 步初始化；已有节点重跑同一命令自动执行原地升级并保留全部配置与密钥。
+> 脚本默认**直接验签部署**并交给 `nodectl bootstrap` 编排：全新主机自动选择 `443`（占用时回退 `9443`）启动 HTTPS 引导控制台，并打印干净的 `https://<VPS_IP>/nc/setup`。浏览器直接打开（无需任何令牌），自行设置管理员用户名、密码与域名即可完成初始化并自动登录主控制台；已有节点重跑同一命令自动执行原地升级并保留全部配置与密钥。
 
 <details>
 <summary>本地研发与全量验证门禁</summary>

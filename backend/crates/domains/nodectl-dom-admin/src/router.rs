@@ -161,7 +161,12 @@ async fn handle_login(
     }
     let result = {
         let mut auth = state.auth.lock().expect("auth mutex");
-        auth.login(&state.store, &req.token)
+        auth.login_with_credentials(
+            &state.store,
+            req.username.as_deref(),
+            req.password.as_deref(),
+            req.token.as_deref(),
+        )
     };
     match result {
         Ok((sid, csrf)) => {
@@ -255,7 +260,13 @@ async fn handle_unlock(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
     let mut auth = state.auth.lock().expect("auth mutex");
-    match auth.issue_step_up(&state.store, &sid, csrf, &req.token) {
+    match auth.issue_step_up_with_credentials(
+        &state.store,
+        &sid,
+        csrf,
+        req.password.as_deref(),
+        req.token.as_deref(),
+    ) {
         Ok(unlock) => json_ok(UnlockResponse {
             unlock,
             expires_in: STEP_UP_LIFETIME,
@@ -485,7 +496,8 @@ async fn handle_setup_status(
     State(state): State<Arc<AdminAppState>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(err) = require_get_auth(&state, &headers) {
+    let configured = state.store.config_dir.join("node.toml").is_file();
+    if configured && let Err(err) = require_get_auth(&state, &headers) {
         return error_response(err);
     }
     let Some(setup) = &state.setup else {
@@ -511,22 +523,30 @@ async fn handle_setup_initialize(
     if let Err(err) = verify_origin(&state, &headers) {
         return error_response(err);
     }
-    let Some(sid) = extract_session_id(&headers, state.development) else {
+    if state.store.config_dir.join("node.toml").is_file() {
+        return error_response(DomainError::new(
+            ErrorCode::Conflict,
+            "node is already configured",
+        ));
+    }
+
+    // Check whether caller already holds a valid admin session; if not, allow zero-token
+    // first-run setup when no admin account has been created yet.
+    let session_authenticated = extract_session_id(&headers, state.development).is_some_and(|sid| {
+        let csrf = headers
+            .get("x-csrf-token")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        let mut auth = state.auth.lock().expect("auth mutex");
+        auth.validate_session(&state.store, &sid, Some(csrf)).is_ok()
+    });
+    if !session_authenticated && crate::auth::has_admin_account(&state.store) {
         return error_response(DomainError::new(
             ErrorCode::Unauthorized,
-            "missing session cookie",
+            "administrator login required",
         ));
-    };
-    let csrf = headers
-        .get("x-csrf-token")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    {
-        let mut auth = state.auth.lock().expect("auth mutex");
-        if let Err(err) = auth.validate_session(&state.store, &sid, Some(csrf)) {
-            return error_response(err);
-        }
     }
+
     let Some(setup) = &state.setup else {
         return error_response(DomainError::new(
             ErrorCode::DependencyMissing,
@@ -539,6 +559,25 @@ async fn handle_setup_initialize(
             Err(err) => error_response(err),
         };
     }
+
+    // Validate requested admin account credentials upfront before writing node files.
+    let account_creds = match (
+        req.admin_username.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        req.admin_password.as_deref().filter(|s| !s.is_empty()),
+    ) {
+        (Some(u), Some(p)) => {
+            if let Err(err) = crate::auth::validate_username(u).and_then(|_| crate::auth::validate_password(p)) {
+                return error_response(err);
+            }
+            Some((u.to_owned(), p.to_owned()))
+        }
+        (None, None) if session_authenticated => None,
+        _ => {
+            return error_response(DomainError::validation(
+                "admin_username and admin_password are required for initial setup",
+            ));
+        }
+    };
 
     let step_ids = ["config", "dependencies", "dns_tls", "render_verify", "cutover"];
     let job = {
@@ -560,6 +599,27 @@ async fn handle_setup_initialize(
     match setup.execute_setup_stepwise(&req, &observer) {
         Ok(mut res) => {
             res.job_id = Some(job_id.clone());
+            let mut set_cookie_header: Option<HeaderValue> = None;
+            if let Some((u, p)) = account_creds {
+                if let Err(err) = crate::auth::set_admin_account(&state.store, &u, &p) {
+                    return error_response(err);
+                }
+                let session_res = {
+                    let mut auth = state.auth.lock().expect("auth mutex");
+                    auth.create_session_after_setup(&state.store)
+                };
+                if let Ok((sid, csrf)) = session_res {
+                    res.csrf = Some(csrf);
+                    let cookie = if state.development {
+                        format!("nodectl_admin_dev={sid}; Path=/; HttpOnly; SameSite=Strict")
+                    } else {
+                        format!(
+                            "__Secure-nodectl_nc={sid}; Path=/nc/; HttpOnly; SameSite=Strict; Secure"
+                        )
+                    };
+                    set_cookie_header = HeaderValue::from_str(&cookie).ok();
+                }
+            }
             if let Ok(mut jobs) = state.jobs.lock() {
                 let _ = jobs.finish(
                     &job_id,
@@ -572,7 +632,11 @@ async fn handle_setup_initialize(
                 );
             }
             let _ = state.audit.append("admin", "setup_initialize", true, None);
-            json_ok(res)
+            let mut resp = json_ok(res);
+            if let Some(val) = set_cookie_header {
+                resp.headers_mut().append(header::SET_COOKIE, val);
+            }
+            resp
         }
         Err(err) => {
             if let Ok(mut jobs) = state.jobs.lock() {
