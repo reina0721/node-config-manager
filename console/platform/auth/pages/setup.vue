@@ -35,7 +35,7 @@ const busy = ref(false)
 const showOptional = ref(false)
 
 const domain = ref('')
-const tlsMode = ref<TlsBootstrapMode>('cloudflare_auto')
+const tlsMode = ref<TlsBootstrapMode>('config_only')
 const preset = ref('dmit')
 const ipv4 = ref('')
 const ipv6 = ref('')
@@ -54,9 +54,9 @@ const presetOptions = computed(() =>
 )
 
 const tlsModeOptions = computed<Array<{ value: TlsBootstrapMode; label: string }>>(() => [
+  { value: 'config_only', label: t('auth.setup.tlsModeConfigOnly') },
   { value: 'cloudflare_auto', label: t('auth.setup.tlsModeCloudflare') },
   { value: 'manual_http01', label: t('auth.setup.tlsModeHttp01') },
-  { value: 'config_only', label: t('auth.setup.tlsModeConfigOnly') },
 ])
 
 const selectedPreset = computed(() =>

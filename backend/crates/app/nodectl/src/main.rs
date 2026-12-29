@@ -259,6 +259,11 @@ fn run_bootstrap(
         return Ok(());
     }
 
+    if cfg!(target_os = "linux") {
+        // Release any port held by a prior bootstrap nodectl-admin before probing port 443.
+        let _ = app.systemd.stop("nodectl-admin");
+    }
+
     let status = app.deploy.setup_status()?;
     let public_ip = status.detected_ipv4.first().cloned();
     let port = app.deploy.choose_bootstrap_port(bootstrap_port);

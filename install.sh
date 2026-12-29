@@ -158,7 +158,7 @@ chmod 0700 "$work/nodectl"
 [ "$("$work/nodectl" --version)" = "nodectl ${VERSION#v}" ] || die 'Binary version mismatch'
 "$work/nodectl" --help >/dev/null
 "$work/nodectl" schema > "$work/schema.json"
-if [ -d "$CONFIG_DIR" ]; then "$work/nodectl" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" validate >/dev/null || die 'Existing configuration incompatible; original binary preserved'; fi
+if [ -f "$CONFIG_DIR/node.toml" ]; then "$work/nodectl" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" validate >/dev/null || die 'Existing configuration incompatible; original binary preserved'; fi
 
 dest="$PREFIX/bin/nodectl"
 if [ -e "$dest" ] || [ -L "$dest" ]; then

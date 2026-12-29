@@ -108,7 +108,7 @@ RestartSec=2
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=-{cfg} -{state}
+ReadWritePaths=-{cfg} -{state} -/etc/systemd/system -/usr/local/bin -/usr/local/share/xray
 
 [Install]
 WantedBy=multi-user.target

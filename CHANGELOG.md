@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.16.3 — 2026-12-29
+
+- 修复 `install.sh` 在 `/etc/dmit-node` 目录存在但尚未生成 `node.toml` 时误执行 `nodectl validate` 导致重跑安装失败的问题。
+- 修复 `nodectl bootstrap` 重跑时未先释放旧 `nodectl-admin` 占用导致 `443` 回退 `9443` 的问题，并补齐 `nodectl-admin.service` 所需的 `ReadWritePaths`。
+- `/nc/setup` 默认采用 `config_only` 极速初始化模式，填写域名后即可立即进入完整控制台。
+
 ## 0.16.2 — 2026-12-29
 
 - 修复 `nodectl-dom-admin` 直出静态 `/nc/` 控制台误用 API 专用 `Content-Security-Policy: default-src 'none'` 导致 `/nc/setup` 白屏的问题，改为基于 HTML 内联 `<script>` SHA-256 哈希生成严格的 SPA CSP。
