@@ -38,22 +38,22 @@
 
 传递依赖由 Cargo.lock 固定，CI 的 cargo-deny 检查许可证和安全公告。当前解析出的许可证均为开源许可；不从私有 registry 或未声明的 Git 来源加载依赖。
 
-管理前端基于 [rin721/console-web](https://github.com/rin721/console-web) 提交 `60189fd7ccbc1c034034ed0ca5ae30d61a448026`。保留来源与历史证据；原仓库未提供单独 LICENSE 文件，不把本项目 Rust 的 MIT 声明擅自归属于上游代码。前端运行依赖由 `webui/pnpm-lock.yaml` 固定；打包时读取实际安装包的许可/NOTICE 原文和元数据，随静态资源分发为 `THIRD_PARTY.txt`，不携带本机构建路径。生产仅分发静态产物，不包含 Node.js 服务。
+管理前端位于 `console/`（单包 Nuxt 4 + Vue 3 + Reka UI 纯静态 SPA），构建依赖由 `console/pnpm-lock.yaml` 固定，生产仅分发纯静态产物，不包含 Node.js 服务。
 
-外部运行组件： [Xray Core](https://github.com/XTLS/Xray-core)（MPL-2.0）、[Nginx](https://github.com/nginx/nginx)（BSD-2-Clause）、[usque](https://github.com/Diniboy1123/usque)（MIT）、[acme.sh](https://github.com/acmesh-official/acme.sh)（GPL-3.0）。这些组件作为独立进程运行，并未重写或链接进 Rust 程序。
+外部运行组件： [Xray Core v26.12.22](https://github.com/XTLS/Xray-core)（MPL-2.0）、[Nginx](https://github.com/nginx/nginx)（BSD-2-Clause）、[usque v5.0.0](https://github.com/Diniboy1123/usque)（MIT）、[acme.sh 3.1.8](https://github.com/acmesh-official/acme.sh)（GPL-3.0）。这些组件作为独立进程运行，并未重写或链接进 Rust 程序。
 
-验收客户端另使用 [Mihomo v1.19.32](https://github.com/MetaCubeX/mihomo/tree/v1.19.32)（GPL-3.0）；官方归档摘要固定在 versions.lock.toml。测试下载后作为独立进程执行，不安装到生产服务，也不打包进 nodectl 发行归档。
+验收客户端另使用 [Mihomo v1.19.36](https://github.com/MetaCubeX/mihomo/tree/v1.19.36)（GPL-3.0）；官方归档摘要固定在 `backend/versions.lock.toml`。测试下载后作为独立进程执行，不安装到生产服务，也不打包进 nodectl 发行归档。
 
-可选网站服务及 CN 分流另外使用下列独立上游组件。版本、归档与可执行文件或数据文件摘要由 `versions.lock.toml` 固定；安装时从上游获取，不包含在 nodectl 发行归档中。
+可选网站服务及 CN 分流另外使用下列独立上游组件。版本、归档与可执行文件或数据文件摘要由 `backend/versions.lock.toml` 固定；安装时从上游获取，不包含在 nodectl 发行归档中。
 
 | Component | Version | Upstream license and source |
 | --- | --- | --- |
 | LibreSpeed Go（含上游测速界面） | 1.1.6 | [LGPL-3.0 license](https://github.com/librespeed/speedtest-go/blob/v1.1.6/LICENSE), [source](https://github.com/librespeed/speedtest-go/tree/v1.1.6) |
 | OpenList | 4.2.7 | [AGPL-3.0 license](https://github.com/OpenListTeam/OpenList/blob/v4.2.7/LICENSE), [source](https://github.com/OpenListTeam/OpenList/tree/v4.2.7) |
-| sing-box（TUIC v5，可选独立进程） | 1.13.13 | [GPL-3.0 license](https://github.com/SagerNet/sing-box/blob/v1.13.13/LICENSE), [source](https://github.com/SagerNet/sing-box/tree/v1.13.13) |
+| sing-box（TUIC v5，可选独立进程） | 1.14.12 | [GPL-3.0 license](https://github.com/SagerNet/sing-box/blob/v1.14.12/LICENSE), [source](https://github.com/SagerNet/sing-box/tree/v1.14.12) |
 | AmneziaWG（可选 Xray 适配器） | 3.1.20260828 | [MIT license and source](https://github.com/amnezia-vpn/amneziawg-go/tree/v3.1.20260828) |
 | mtg-multi（可选 MTProto 运行时） | 1.16.1 | [MIT license and source](https://github.com/MHSanaei/mtg-multi/tree/v1.16.1) |
-| Loyalsoldier GeoIP / GeoSite | 202610172205 | [GPL-3.0 license](https://github.com/Loyalsoldier/v2ray-rules-dat/blob/202610172205/LICENSE), [source and data provenance](https://github.com/Loyalsoldier/v2ray-rules-dat/tree/202610172205) |
+| Loyalsoldier GeoIP / GeoSite | 202612290344 | [GPL-3.0 license](https://github.com/Loyalsoldier/v2ray-rules-dat/blob/202612290344/LICENSE), [source and data provenance](https://github.com/Loyalsoldier/v2ray-rules-dat/tree/202612290344) |
 | IP Geolocation by DB-IP | 2026-11 City Lite | [CC BY 4.0 license and data source](https://db-ip.com/db/lite.php) |
 
 项目自有首页只调用独立测速服务，不复制其前端实现；OpenList 保留原生界面和账号权限模型。上游许可证、版权声明和数据来源以各固定版本仓库为准。

@@ -1,0 +1,38 @@
+{
+  "operations": {
+    "common": {
+      "refresh": "刷新"
+    },
+    "nav": {
+      "services": "Systemd 服务",
+      "jobs": "异步任务与操作",
+      "fleet": "多节点集群",
+      "versions": "版本发布与升级",
+      "backups": "快照与恢复"
+    },
+    "services": {
+      "title": "Systemd 受管服务",
+      "description": "查看 nginx、xray、usque、nodectl-share 以及伴生服务的实时单元状态。",
+      "emptyTitle": "当前无已报告的 systemd 单元",
+      "emptyDescription": "在 Linux 宿主机完成首次部署后将展示受管服务状态。"
+    },
+    "jobs": {
+      "title": "异步任务与事务进度",
+      "description": "追踪配置应用、预检、版本切换和后台任务执行日志。"
+    },
+    "fleet": {
+      "title": "多节点集群管理",
+      "description": "管理 HTTPS 对等节点配对、最小权限授权以及跨节点资源复制预览。"
+    },
+    "versions": {
+      "title": "发布快照与版本升级",
+      "description": "管理原子发布指针、安全降级底线校验与签名二进制热切换。"
+    },
+    "backups": {
+      "title": "备份与快照恢复",
+      "description": "浏览事务前自动生成的安全备份并执行恢复前差异预览。",
+      "emptyTitle": "备份存储就绪",
+      "emptyDescription": "每次配置应用或版本切换前自动生成的回滚快照将显示在此。"
+    }
+  }
+}

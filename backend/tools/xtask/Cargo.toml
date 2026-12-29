@@ -1,0 +1,27 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Unified strongly-typed Rust engineering CLI and negative-control architecture guard suite for node-config-manager"
+
+[dependencies]
+anyhow.workspace = true
+hex.workspace = true
+nodectl-contracts.workspace = true
+nodectl-dom-admin.workspace = true
+nodectl-kernel.workspace = true
+percent-encoding.workspace = true
+regex.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+unicode-general-category.workspace = true
+
+[lints]
+workspace = true

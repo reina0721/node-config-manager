@@ -1,0 +1,34 @@
+{
+  "traffic": {
+    "nav": {
+      "nodes": "Upstream Outbounds",
+      "routing": "Routing & Simulator",
+      "egress": "WARP & Egress Network",
+      "dns": "DNS Resolvers"
+    },
+    "nodes": {
+      "title": "Upstream Outbounds & Nodes",
+      "description": "External proxy outbounds, upstream chains, and reachability probes."
+    },
+    "routing": {
+      "title": "Routing Rules & Live Simulator",
+      "description": "Evaluate traffic match decisions against the active deterministic routing engine.",
+      "inbound": "Inbound Tag",
+      "domain": "Destination Domain",
+      "ip": "Destination IP (optional)",
+      "port": "Port",
+      "simulate": "Simulate Match",
+      "outbound": "Selected Outbound",
+      "rule": "Matched Rule",
+      "defaultRule": "Default Fallback"
+    },
+    "egress": {
+      "title": "WARP & Isolated Egress",
+      "description": "Non-hijacking primary WARP, CN WARP policy routing table, and network egress state."
+    },
+    "dns": {
+      "title": "DNS Configuration",
+      "description": "Managed DNS servers, split-horizon domain overrides, and query strategy."
+    }
+  }
+}

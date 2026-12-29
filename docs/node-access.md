@@ -31,7 +31,7 @@ Revoke: nodectl share revoke
 | Mihomo | 返回含 proxies 的 provider，可用于自己的 HTTP proxy-providers，再由自己的代理组引用；保留自定义规则 |
 | Xray | 返回命名 profiles/outbound 集合，与本地 profiles.json 相同；选用所需 outbound 合并自己的配置，不宣称所有客户端都能直接订阅该集合 |
 
-客户端需要支持当前 VLESS Encryption、Vision 和 XHTTP 设置。节点下载只包含客户端需要的身份、公钥及加密参数，不包含 REALITY 私钥、服务端 decryption 或 WARP 凭据。
+客户端导出默认对齐 **Mihomo v1.19.36**（Clash Verge Rev、FlClash、Clash Party 等最新 Clash 客户端）与 **Xray Core v26.12+**（扁平 outbound 结构）。REALITY 服务端显式保留 `minClientVer: ""` 并在 Mihomo 节点输出 `reality-opts.support-x25519mlkem768: true` 与 `chrome` 指纹，同时完整输出 `xhttp-opts`、`ws-opts` 与 `alpn`。若开启了可选的 VLESS ML-KEM-768 加密，Mihomo 节点会同步附带 `encryption` 与 `flow: xtls-rprx-vision`。节点下载不包含 REALITY 私钥、服务端 decryption 或 WARP 凭据。
 
 Mihomo 的 type、url、path、interval 与代理组引用方式可参照 [官方 proxy-providers 文档](https://wiki.metacubex.one/config/proxy-providers/)。不要把自己的真实订阅地址粘贴进公开示例。
 
@@ -70,7 +70,7 @@ sudo nodectl recover
 
 ## 浏览器认证
 
-在 nodectl v0.7.1 或更新版本的后台打开 **节点与订阅 → 浏览器认证**。已有部署由管理员决定何时启用。启用依赖 [项目锁定的 Xray](../versions.lock.toml)。启用操作会重启 Xray，并撤销旧共享 UUID 的接入资格。节点协议、端口和导出的节点数量沿用当前部署。
+在 nodectl v0.7.1 或更新版本的后台打开 **节点与订阅 → 浏览器认证**。已有部署由管理员决定何时启用。启用依赖 [项目锁定的 Xray](../backend/versions.lock.toml)。启用操作会重启 Xray，并撤销旧共享 UUID 的接入资格。节点协议、端口和导出的节点数量沿用当前部署。
 
 1. 创建账号，填写账号密码和同时有效的设备上限。
 2. 在账号下为每台设备登记配置，下载其 Mihomo/Clash 或 Xray 文件并单独交给对应用户。

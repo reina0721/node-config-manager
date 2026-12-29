@@ -1,0 +1,72 @@
+{
+  "name": "@nodectl/console",
+  "version": "0.15.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "uiEncapsulatedDependencies": [
+    "@internationalized/date",
+    "@material/material-color-utilities",
+    "@tanstack/vue-table",
+    "@tanstack/vue-virtual",
+    "dompurify",
+    "lucide-vue-next",
+    "reka-ui",
+    "vue-directive-ripple"
+  ],
+  "scripts": {
+    "dev": "nuxt dev",
+    "build": "nuxt generate",
+    "preview": "npx serve .output/public",
+    "prepare": "nuxt prepare",
+    "typecheck": "nuxt typecheck",
+    "sync:openapi": "node internal/scripts/sync-openapi.mjs",
+    "sync:openapi:check": "node internal/scripts/sync-openapi.mjs --check",
+    "lint:oxlint": "oxlint -c internal/lint-config/oxlintrc.json app server ui sdk platform domains internal tests",
+    "lint:eslint": "eslint -c internal/lint-config/eslint.config.mjs app server ui sdk platform domains tests",
+    "arch:depcruise": "depcruise --config internal/lint-config/depcruise.cjs --ts-config internal/lint-config/tsconfig.depcruise.json app server ui sdk platform domains",
+    "arch:check": "pnpm run arch:depcruise && pnpm run lint:oxlint && pnpm run lint:eslint && vitest run --config vitest.config.ts tests/arch",
+    "test:unit": "vitest run --config vitest.config.ts sdk/ platform/ domains/",
+    "test:arch": "vitest run --config vitest.config.ts tests/arch",
+    "verify": "pnpm run sync:openapi:check && pnpm run arch:check && pnpm run typecheck && pnpm run test:unit && pnpm run build && pnpm run test:arch"
+  },
+  "dependencies": {
+    "@internationalized/date": "^3.12.4",
+    "@material/material-color-utilities": "^0.4.0",
+    "@pinia/nuxt": "^1.0.3",
+    "@tanstack/vue-query": "^5.108.7",
+    "@tanstack/vue-table": "^8.21.3",
+    "@tanstack/vue-virtual": "^3.13.58",
+    "dompurify": "^3.5.1",
+    "h3": "^1.15.5",
+    "lucide-vue-next": "^1.0.0",
+    "nuxt": "^4.7.1",
+    "ofetch": "^1.5.1",
+    "pinia": "^4.1.0",
+    "reka-ui": "^2.12.0",
+    "vue": "^3.5.47",
+    "vue-directive-ripple": "^1.1.1",
+    "vue-router": "^5.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@nuxt/kit": "^4.7.1",
+    "@types/node": "^22.15.0",
+    "@vitejs/plugin-vue": "^6.0.0",
+    "@vue/test-utils": "^2.6.0",
+    "dependency-cruiser": "^18.9.1",
+    "eslint": "^10.16.0",
+    "eslint-plugin-vue": "^10.0.0",
+    "happy-dom": "^21.0.4",
+    "openapi-typescript": "^7.13.0",
+    "oxlint": "^1.97.0",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^4.0.0",
+    "vue-tsc": "^3.4.1"
+  }
+}

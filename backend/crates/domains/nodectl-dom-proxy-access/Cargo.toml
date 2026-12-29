@@ -1,0 +1,26 @@
+[package]
+name = "nodectl-dom-proxy-access"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Quadrant 3 autonomous domain: multi-user per-device browser-authenticated proxy access, enrollment, traffic metering, and runtime supervision"
+
+[dependencies]
+hex.workspace = true
+nodectl-contracts.workspace = true
+nodectl-kernel.workspace = true
+nodectl-sys-store.workspace = true
+rand.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

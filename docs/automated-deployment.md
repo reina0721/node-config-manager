@@ -1,6 +1,6 @@
-# 交互部署与升级
+# 部署与升级机制
 
-`nodectl deploy` 把现有依赖准备、配置模型、DNS、双证书、可选 WARP 与配置事务串联。默认由一键脚本调用 `nodectl deploy --wizard`，在同一会话收集一次输入、展示计划并确认执行，成功后自动导出客户端。`setup/init/render/check/apply` 的手动路径继续可用，共用同一 Schema、模板和执行逻辑。不带 `--wizard` 的 deploy 默认只预览；预览不创建配置、不申请证书、不改 DNS、不接管服务。
+`install.sh` 默认执行**直接验签部署**：安装 `nodectl` 与纯静态 `/nc/` 引导控制台并启动 `nodectl-admin`，不阻塞于冗长终端问答。随后通过 Web `/nc/setup` 或 `sudo nodectl setup --domain <域名> --execute` 以最少必要参数完成配置与密钥初始化；`nodectl deploy --wizard`（显式 `--wizard` 启用）与手动 `render/diff/export-clients` 路径继续保留。
 
 ## 新主机
 
@@ -104,6 +104,6 @@ TCP 网页可达不能证明 UDP/QUIC 可用。隔离验收需覆盖两个锁定
 - [Cloudflare DNS 列表 API](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/)、[PATCH API](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/edit/)
 - [Let's Encrypt shortlived profiles](https://letsencrypt.org/docs/profiles/)、[IP 证书可用性](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)
 - [acme.sh profile 选择](https://github.com/acmesh-official/acme.sh/wiki/Profile-selection)
-- [Mihomo REALITY 实现（锁定版本）](https://github.com/MetaCubeX/mihomo/blob/v1.19.32/component/tls/reality.go)
+- [Mihomo REALITY 实现（锁定版本）](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/component/tls/reality.go)
 
 本轮实施与实际验收记录在 [实施计划](defect/04-native-deployment-plan.md) 和 [验收报告](defect/06-native-deployment-acceptance.md) 中；文档能力描述不等于生产已执行。

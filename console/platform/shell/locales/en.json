@@ -1,0 +1,39 @@
+{
+  "shell": {
+    "navigation": "Primary navigation",
+    "brandSubtitle": "Bare-Metal Node Engine",
+    "toggleSidebar": "Toggle sidebar",
+    "toggleTheme": "Toggle light/dark theme",
+    "searchPlaceholder": "Jump or run...",
+    "clickToLock": "Click to lock advanced protection immediately",
+    "paletteLabel": "Command Palette",
+    "paletteExecute": "Run",
+    "paletteClear": "Clear",
+    "paletteSyntax": "Quick jump: rel:<id>, job:<id>, peer:<id>, preset:<id>",
+    "paletteEmpty": "No matching commands",
+    "group": {
+      "workspace": "Overview",
+      "access": "Access & Clients",
+      "traffic": "Traffic & Routing",
+      "operations": "Operations & Fleet",
+      "config": "Configuration",
+      "system": "System & Inspection"
+    },
+    "settings": {
+      "title": "Console Preferences",
+      "description": "Local appearance, motion, language, and domain registry diagnostics.",
+      "appearanceGroup": "Appearance & Motion",
+      "themeMode": "Color scheme",
+      "modeSystem": "System",
+      "modeLight": "Light",
+      "modeDark": "Dark",
+      "accentSeed": "Material 3 HCT Seed",
+      "coloredSidebar": "Tinted Sidebar",
+      "reducedMotion": "Reduce Motion",
+      "diagnosticsGroup": "Domain Registry Diagnostics",
+      "registryState": "Kernel State",
+      "loadedDomains": "Mounted Domains",
+      "recentErrors": "Recent API Errors"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+//! Quadrant 1 host system abstraction for `nodectl`.
+//!
+//! Isolates all OS subprocess execution, `libc` syscalls, `systemd` calls,
+//! `/proc` telemetry, pinned artifact verification, and public static asset publishing
+//! cleanly below `platform/*` and `domains/*`.
+
+pub mod artifacts;
+pub mod exec;
+pub mod network;
+pub mod static_pub;
+pub mod systemd;
+pub mod telemetry;
+
+pub use exec::{HostProcessRunner, LeaseGuard, linux_root, trusted_binary};
+pub use network::HostNetworkDetector;
+pub use systemd::HostSystemd;
+pub use telemetry::HostMeter;

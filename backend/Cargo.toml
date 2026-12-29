@@ -1,0 +1,84 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/kernel/nodectl-kernel",
+    "crates/kernel/nodectl-contracts",
+    "crates/system/nodectl-sys-host",
+    "crates/system/nodectl-sys-store",
+    "crates/platform/nodectl-render",
+    "crates/platform/nodectl-tx",
+    "crates/domains/nodectl-dom-catalogue",
+    "crates/domains/nodectl-dom-egress",
+    "crates/domains/nodectl-dom-proxy-access",
+    "crates/domains/nodectl-dom-share",
+    "crates/domains/nodectl-dom-cn-warp",
+    "crates/domains/nodectl-dom-web-services",
+    "crates/domains/nodectl-dom-fleet",
+    "crates/domains/nodectl-dom-deploy",
+    "crates/domains/nodectl-dom-admin",
+    "crates/integrations/nodectl-int-infra",
+    "crates/integrations/nodectl-int-proxy-adapters",
+    "crates/presets/nodectl-preset-dmit",
+    "crates/app/nodectl-assemble",
+    "crates/app/nodectl",
+    "tools/xtask",
+]
+
+[workspace.package]
+version = "0.15.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "MIT"
+repository = "https://github.com/reina0721/node-config-manager"
+
+[workspace.dependencies]
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+fs2 = "0.4"
+hex = "0.4"
+httparse = "1.10.1"
+libc = "0.2"
+maxminddb = { version = "0.28", features = ["mmap"] }
+minijinja = "2"
+percent-encoding = "2"
+prost = "0.14"
+qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
+rand = "0.8"
+regex = "1"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+schemars = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_urlencoded = "0.7"
+sha2 = "0.10"
+similar = "2"
+subtle = "2.6.1"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "macros", "time", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+toml = "0.8"
+unicode-general-category = "1"
+utoipa = { version = "5", features = ["uuid"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+
+nodectl-kernel = { path = "crates/kernel/nodectl-kernel" }
+nodectl-contracts = { path = "crates/kernel/nodectl-contracts" }
+nodectl-sys-host = { path = "crates/system/nodectl-sys-host" }
+nodectl-sys-store = { path = "crates/system/nodectl-sys-store" }
+nodectl-render = { path = "crates/platform/nodectl-render" }
+nodectl-tx = { path = "crates/platform/nodectl-tx" }
+nodectl-preset-dmit = { path = "crates/presets/nodectl-preset-dmit" }
+nodectl-assemble = { path = "crates/app/nodectl-assemble" }
+nodectl-dom-admin = { path = "crates/domains/nodectl-dom-admin" }
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[profile.release]
+lto = true
+strip = true

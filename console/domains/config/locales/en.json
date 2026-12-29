@@ -1,0 +1,32 @@
+{
+  "config": {
+    "nav": {
+      "node": "Node Configuration",
+      "presets": "Deployment Presets"
+    },
+    "node": {
+      "title": "Node Configuration Editor",
+      "description": "Transactional preview-diff editor. Protected fields automatically request a 300s step-up unlock without losing your draft.",
+      "reset": "Reset Draft",
+      "preview": "Preview Diff",
+      "preset": "Active Preset",
+      "revision": "Disk Revision",
+      "policyProfile": "Safety Policy",
+      "editorLabel": "Generic node.toml Configuration (JSON view)",
+      "editorHint": "All preset-materialized values remain editable; policy rules are evaluated cleanly before staging.",
+      "planId": "Staged Plan ID",
+      "changeCount": "Modified Fields",
+      "previewReady": "Configuration preview staged",
+      "previewFailed": "Preview failed"
+    },
+    "presets": {
+      "title": "Deployment Presets & Safety Policies",
+      "description": "Out-of-the-box presets such as DMIT Optimized Stack materialize into standard generic configuration without locking operators in.",
+      "defaultBadge": "Built-in Default",
+      "policyProfile": "Policy Profile",
+      "requireHttp3": "Require HTTP/3",
+      "requireTls13": "Require TLS 1.3 Only",
+      "protectDefaultRoute": "Protect Default Route"
+    }
+  }
+}

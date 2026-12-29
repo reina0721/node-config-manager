@@ -1,0 +1,117 @@
+/* Reka positions a wrapper around each menu, select, or tooltip. These classes belong to its portaled content. */
+.dk-select-menu, .dk-action-menu {
+  z-index: var(--dk-z-floating, 970);
+  box-sizing: border-box;
+  min-inline-size: min(
+    var(--reka-select-content-available-width, var(--reka-dropdown-menu-content-available-width, 100vw)),
+    max(160px, var(--reka-select-trigger-width, var(--reka-dropdown-menu-trigger-width, 160px)))
+  );
+  max-inline-size: min(360px, var(--reka-select-content-available-width, var(--reka-dropdown-menu-content-available-width, calc(100vw - 16px))));
+  max-block-size: min(320px, var(--reka-select-content-available-height, var(--reka-dropdown-menu-content-available-height, calc(100dvh - 24px))));
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 5px;
+  border-radius: var(--dk-radius-lg);
+  background-color: var(--dk-surface-overlay);
+  color: var(--md-sys-color-on-surface);
+  box-shadow: var(--dk-shadow-overlay);
+  transform-origin: var(--reka-select-content-transform-origin, var(--reka-dropdown-menu-content-transform-origin, top center));
+}
+.dk-select-viewport {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dk-action-menu {
+  min-inline-size: min(13rem, var(--reka-dropdown-menu-content-available-width, calc(100vw - 16px)));
+}
+.dk-select-menu[data-state='open'], .dk-action-menu[data-state='open'] {
+  animation: dk-floating-menu-in var(--dk-duration-fast, 155ms) var(--dk-ease-out-smooth);
+}
+.dk-select-menu[data-state='closed'], .dk-action-menu[data-state='closed'] {
+  pointer-events: none;
+  animation: dk-floating-menu-out var(--dk-duration-exit, 90ms) var(--dk-ease-exit) forwards;
+}
+@keyframes dk-floating-menu-in {
+  from { opacity: 0; transform: translateY(-3px) scale(.985); }
+}
+@keyframes dk-floating-menu-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateY(-3px) scale(.985); }
+}
+.dk-select-menu__option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-block-size: 34px;
+  padding: 6px 10px;
+  border-radius: var(--dk-radius-sm);
+  font-size: var(--dk-text-body);
+  line-height: var(--dk-leading-snug);
+  cursor: pointer;
+  user-select: none;
+}
+.dk-select-menu__option[data-state='checked'] {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font-weight: 620;
+}
+.dk-select-menu__option[data-highlighted] {
+  background: var(--dk-surface-inset);
+  color: var(--md-sys-color-on-surface);
+  outline: none;
+}
+.dk-select-menu__option[data-state='checked'][data-highlighted] {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 12%, var(--md-sys-color-primary-container));
+  color: var(--md-sys-color-on-primary-container);
+}
+.dk-select-menu__option[data-disabled] {
+  opacity: .45;
+  cursor: default;
+}
+.dk-action-menu-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  min-height: 34px;
+  border-radius: var(--dk-radius-sm);
+  font-size: var(--dk-text-body);
+  cursor: pointer;
+  user-select: none;
+}
+.dk-action-menu-item[data-highlighted] {
+  background: var(--dk-surface-inset);
+  outline: none;
+}
+
+.dk-tooltip {
+  z-index: var(--dk-z-tooltip, 1000);
+  max-inline-size: min(260px, calc(100vw - 16px));
+  padding: 5px 9px;
+  border-radius: var(--dk-radius-sm);
+  background: var(--md-sys-color-inverse-surface);
+  color: var(--md-sys-color-inverse-on-surface);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+  font: inherit;
+  font-size: var(--dk-text-xs);
+  font-weight: var(--dk-weight-medium);
+  line-height: var(--dk-leading-snug);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  user-select: none;
+}
+.dk-tooltip[data-state$='open'] {
+  animation: dk-tooltip-in var(--dk-duration-micro, 110ms) var(--dk-ease-out-smooth);
+}
+@keyframes dk-tooltip-in {
+  from { opacity: 0; transform: scale(0.97); }
+}
+@media (forced-colors: active) {
+  .dk-select-menu, .dk-action-menu, .dk-tooltip {
+    border: 1px solid CanvasText;
+  }
+}

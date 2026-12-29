@@ -1,0 +1,22 @@
+[package]
+name = "nodectl-dom-catalogue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Quadrant 3 autonomous domain: multi-protocol inbound/host/group catalogue synthesis, HMAC credentials, and cross-node copy closure"
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+nodectl-contracts.workspace = true
+nodectl-kernel.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+x25519-dalek.workspace = true
+
+[lints]
+workspace = true

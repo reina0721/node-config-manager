@@ -1,0 +1,324 @@
+use crate::{
+    catalogue::CatalogueEdit,
+    config::Config,
+    egress::Network,
+    policy::{FieldDiff, SafetyPolicy},
+    spi::{HealthCheck, PresetDescriptor},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ApiFieldError {
+    pub field: String,
+    pub code: String,
+    pub message: String,
+}
+
+/// Standard structured API error envelope.
+///
+/// `error` carries the stable `ErrorCode::as_str()` value mapped by `console/` i18n;
+/// `params` provides structured interpolation tokens; `message` carries an English
+/// machine diagnostic summary (never hardcoded Chinese UI prose).
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ApiErrorResponse {
+    pub error: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub field_errors: Vec<ApiFieldError>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TaskResponse {
+    pub job: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct LoginRequest {
+    pub token: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct LoginResponse {
+    pub csrf: String,
+    pub expires_in: u64,
+    pub idle_timeout: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SessionResponse {
+    pub csrf: String,
+    pub expires_in: u64,
+    pub idle_timeout: u64,
+    pub unlocked: bool,
+    pub unlock_expires_in: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct UnlockRequest {
+    pub token: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct UnlockResponse {
+    pub unlock: String,
+    pub expires_in: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TelemetrySample {
+    pub cpu_percent: f64,
+    pub memory_used_bytes: u64,
+    pub memory_total_bytes: u64,
+    pub disk_used_bytes: u64,
+    pub disk_total_bytes: u64,
+    pub net_rx_bytes_per_sec: u64,
+    pub net_tx_bytes_per_sec: u64,
+    pub uptime_seconds: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ServiceInfo {
+    pub name: String,
+    pub active: bool,
+    pub active_state: String,
+    pub sub_state: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct OverviewResponse {
+    pub version: String,
+    pub preset: String,
+    pub deployed_release: Option<String>,
+    pub healthy: bool,
+    pub telemetry: TelemetrySample,
+    pub services: Vec<ServiceInfo>,
+    pub checks: Vec<HealthCheck>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigResponse {
+    pub revision: String,
+    pub preset: String,
+    pub policy: SafetyPolicy,
+    pub config: Config,
+    pub capabilities: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PresetsResponse {
+    pub default_preset: String,
+    pub presets: Vec<PresetDescriptor>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigPreviewRequest {
+    pub config: Config,
+    #[serde(default)]
+    pub unlock: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigPreviewResponse {
+    pub plan: String,
+    pub revision: String,
+    pub changes: Vec<FieldDiff>,
+    pub diff: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct CataloguePreviewRequest {
+    #[serde(default)]
+    pub base: Option<String>,
+    #[serde(flatten)]
+    pub edit: CatalogueEdit,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigCheckRequest {
+    pub plan: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigApplyRequest {
+    pub plan: String,
+    pub confirm: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct RoutingMatchRequest {
+    pub inbound: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub ip: String,
+    pub port: u16,
+    pub network: Network,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct RoutingMatchResponse {
+    pub matched_rule: Option<Uuid>,
+    pub rule_name: Option<String>,
+    pub outbound: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct OutboundTestRequest {
+    pub id: Uuid,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct JobStatusResponse {
+    pub id: String,
+    pub kind: String,
+    pub started: u64,
+    pub finished: Option<u64>,
+    pub ok: Option<bool>,
+    pub error: Option<String>,
+    pub message: Option<String>,
+    pub result: Option<Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct FleetGrantRequest {
+    pub name: String,
+    pub scope: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct FleetRegisterRequest {
+    pub name: String,
+    pub hostname: String,
+    pub address: String,
+    pub port: u16,
+    pub token: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct FleetRemoveRequest {
+    pub id: Uuid,
+    pub grant: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct FleetCopyResourceRef {
+    pub kind: String,
+    pub id: Uuid,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct FleetCopyPreviewRequest {
+    pub source: String,
+    pub target: String,
+    pub source_base: String,
+    pub target_base: String,
+    pub request: Uuid,
+    pub resources: Vec<FleetCopyResourceRef>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct OperationsRequest {
+    pub operation: String,
+    pub confirm: String,
+    #[serde(default)]
+    pub service: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub snapshot: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct BackupPreviewRequest {
+    pub snapshot: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct CredentialsRequest {
+    pub action: String,
+    #[serde(default)]
+    pub fields: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ProxyAccessActionRequest {
+    pub action: String,
+    #[serde(default)]
+    pub id: Option<Uuid>,
+    #[serde(default)]
+    pub request: Option<Uuid>,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct PanelStatusResponse {
+    pub administrator_configured: bool,
+    pub session_lifetime: u64,
+    pub session_idle_timeout: u64,
+    pub subscription_enabled: bool,
+    pub subscription_access: Value,
+    pub browser_access: bool,
+    pub browser_ttl: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct XraySnapshotResponse {
+    pub release: String,
+    pub configuration: Value,
+    pub encrypted: bool,
+    pub browser_access: bool,
+    pub managed_routing: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct GenericPayloadResponse {
+    pub data: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SetupStatusResponse {
+    pub configured: bool,
+    pub current_domain: Option<String>,
+    pub current_release: Option<String>,
+    pub default_preset: String,
+    pub presets: Vec<PresetDescriptor>,
+    pub detected_ipv4: Vec<String>,
+    pub detected_ipv6: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SetupInitRequest {
+    pub domain: String,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub reality_domain: Option<String>,
+    #[serde(default)]
+    pub ipv4: Option<String>,
+    #[serde(default)]
+    pub ipv6: Option<String>,
+    #[serde(default)]
+    pub cloudflare_token: Option<String>,
+    #[serde(default)]
+    pub acme_email: Option<String>,
+    #[serde(default)]
+    pub execute: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SetupInitResponse {
+    pub preset: String,
+    pub digest: String,
+    pub executed: bool,
+    pub release_id: Option<String>,
+    pub config: Config,
+    pub dns_token_saved: bool,
+}

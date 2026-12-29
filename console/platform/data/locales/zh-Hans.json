@@ -1,0 +1,9 @@
+{
+  "data": {
+    "localNode": "本机节点",
+    "peerSelector": "目标节点",
+    "jobRunning": "正在执行任务 {kind}",
+    "jobCompleted": "任务 {kind} 已完成",
+    "jobFailed": "任务 {kind} 执行失败"
+  }
+}

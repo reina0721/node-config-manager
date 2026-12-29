@@ -2,7 +2,7 @@
 
 首次部署和保留配置更新，请直接使用 [README 的一键安装命令](../README.md#linux-一键安装与部署)。本页供需要逐层控制和排错的运维人员参考，无需按本页逐条执行才能完成一键部署。
 
-核对日期：2026-10-16。本文对应仓库当前 `nodectl`、[全局配置示例](../config/node.example.toml) 和 [版本锁定清单](../versions.lock.toml)。默认环境为一台全新的 Debian 12/13、Linux amd64、systemd 主机；Ubuntu 用户使用对应的软件源。已有服务的主机先按第 1 节盘点，不能直接当新机器覆盖。
+核对日期：2026-10-16。本文对应仓库当前 `nodectl`、[全局配置示例](../backend/crates/presets/nodectl-preset-dmit/examples/node.example.toml) 和 [版本锁定清单](../backend/versions.lock.toml)。默认环境为一台全新的 Debian 12/13、Linux amd64、systemd 主机；Ubuntu 用户使用对应的软件源。已有服务的主机先按第 1 节盘点，不能直接当新机器覆盖。
 
 配套资源：[通用图解](visual-guide.md) · [部署记录模板](resources/deployment-record.template.md)。图解为工程示意，实际服务器必须执行验收。首次使用优先阅读 [快速开始](getting-started.md)，本页保留完整参考步骤。
 
@@ -365,7 +365,7 @@ ipv4 = "203.0.113.10" # 必须替换成自己的实际公网 IPv4
 ipv6 = ""           # 有可达 IPv6 时填写实际地址
 ```
 
-上面 IPv4 故意使用文档地址；实际值以第 1 节输入为准。其余参数完整字段见 [node.example.toml](../config/node.example.toml)，上线前逐项核对：
+上面 IPv4 故意使用文档地址；实际值以第 1 节输入为准。其余参数完整字段见 [node.example.toml](../backend/crates/presets/nodectl-preset-dmit/examples/node.example.toml)，上线前逐项核对：
 
 | 参数组 | 本教程采用值/行为 |
 | --- | --- |

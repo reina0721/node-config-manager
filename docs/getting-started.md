@@ -1,31 +1,34 @@
 # 首次部署
 
-从 [README 的一键命令](../README.md#linux-一键安装与部署) 开始。它会安装正式发行版并直接进入完整向导，以下步骤描述同一会话中的输入和结果。
+从 [README 的一键命令](../README.md#linux-一键安装与部署) 开始。脚本默认直接验签部署 `nodectl` 与纯静态 `/nc/` 引导控制台，不再在终端弹出十几步配置问答。
 
 ## 准备
 
-使用支持的 Debian/Ubuntu + systemd，以 root 或可 sudo 的用户连接。准备可用域名及 IP，保留 SSH 会话和供应商控制台。核实 HTTP TCP 80、HTTPS TCP/UDP 443、REALITY TCP 8443 与实际 SSH 端口可达；程序不重置防火墙。
+使用支持的 Debian/Ubuntu + systemd，以 root 或可 sudo 的用户连接。准备可用域名及公网 IP，保留第二个 SSH 会话与供应商控制台。核实 HTTP TCP 80、HTTPS TCP/UDP 443、REALITY TCP 8443 与实际 SSH 端口公网可达；程序不擅自重置防火墙。
 
-Cloudflare 自动模式使用限定实际区域的 DNS Edit + Zone Read Token。已有网站、服务和配置会先盘点；仅有散落服务而缺少原始身份配置时，须导入经过验证的配置后再接管，不能自动生成新身份冒充兼容升级。
+## 两步完成上线
 
-## 跟随向导
+### 1. 脚本直接部署
 
-1. 脚本识别系统与架构，准备缺少的引导工具，下载并验签正式资产。此阶段不改 DNS、证书或运行服务。
-2. 填根域名和可选前缀，确认 TLS/REALITY 两个名称。默认是 speedtest/files；默认别名为空。
-3. 确认 IP、端口、可选 WARP 及节点分发。多地址需要明确选择；没有 IPv6 时输入 `-`。WARP 默认值继承平台基线，并保持独立路由。分发默认生成随机 Token，也可无回显设置初始 Token。
-4. 选择 Cloudflare 或手动 DNS。Token 无回显输入，Zone 默认自动识别，也可填写 Zone ID。已有私密凭据可复用。
-5. 选择自动或手动证书。新 CA 账户需邮箱和条款确认；新 WARP 设备注册也需确认对应条款。有效的已有账户、证书与密钥优先复用。
-6. 审阅完整计划，包括 DNS 差异、证书、凭据保存、接管、维护中断、兼容性与恢复边界。输入 `yes` 后执行；现状漂移会阻止应用。
-7. 程序准备依赖、配置 DNS/双证书/WARP，生成并校验配置，应用服务并验证三种传输。只有全部成功才输出完成及客户端保存位置。
+执行一键脚本后，程序自动完成系统校验、Cosign OIDC 验签、原子安装 `nodectl` 与纯静态 `/nc/` 控制台资源，并启动 `nodectl-admin` 引导服务。首次部署会在终端私密输出一次性管理员令牌。
 
-取消或失败会恢复本次程序和部署变更；已安装引导包、系统包数据库与已签发 CA 资源可能保留。存在未恢复事务时必须先恢复，不能删日志重试。
+### 2. 在 `setup` 初始化必要数据（仅填域名）
 
-## 完成与更新
+以下两种入口共用同一套极简初始化内核，只需提供**域名**（公网 IPv4/IPv6 自动探测、主域 `speedtest.<domain>` 与 REALITY 域 `files.<domain>` 自动派生、传输路径与密钥自动生成）：
 
-成功后获取受保护目录中的 `profiles.json`、`proxies.yaml`、`weights.json`。Mihomo 文件是节点片段，合并到自己的配置并保留规则。不要把客户端凭据粘贴到公开仓库或截图。
+- **方式 A — Web 控制台 `/nc/setup`（推荐）**：
+  1. 在本机建立安全 SSH 隧道：`ssh -L 9080:127.0.0.1:9080 root@<VPS-IP>`
+  2. 浏览器打开 `http://127.0.0.1:9080/nc/setup`，粘贴管理员令牌登录后，仅输入域名（可选展开填写 Cloudflare DNS Token 与 ACME 邮箱）点击初始化。
+- **方式 B — 极简 CLI 命令**：
+  ```sh
+  sudo nodectl setup --domain example.com --execute
+  ```
 
-启用节点分发后，终端还会显示 HTTPS 节点页面及订阅模板；首次 Token 只在控制终端私密展示。打开页面输入 Token，即可查看节点、复制订阅或下载配置。后续取回、轮换和撤销见 [节点访问教程](node-access.md)。
+初始化完成后，所有其余可选功能（WARP、CN WARP、LibreSpeed / OpenList 伴生服务、VLESS ML-KEM-768 加密、客户端分流权重、多协议目录与用户管理）均在 `/nc/` 控制台中按需启用和调整。
 
-首次公网连接还需核实客户端内核兼容及真实 TCP/UDP/QUIC；服务握手成功不等于已经验证所有外部网络。自然续期周期、IPv6 外部路径等按实际记录验收。
+## 客户端导入与更新
 
-后续更新重复运行同一安装命令；已有有效配置优先保留，不自动轮换身份或开启旧配置中缺省的 Encryption。工具安装及显式审批接口见 [安装说明](installation.md)，自动化细节见 [交互部署](automated-deployment.md)，手动步骤见 [高级参考](deployment.md)。
+- 在 `/nc/` 控制台「节点与订阅 -> 客户端导出」或 `/nodes/` 页面获取最新 **Clash / Mihomo 完整配置**（兼容最新 Clash Verge Rev、FlClash、Clash Party 等主流 Mihomo v1.19.36 内核客户端）或 **Xray Core v26.12+ 扁平配置**。
+- 后续版本升级直接重跑同一安装命令；已有 `node.toml`、密钥与服务状态会被自动保留，不会覆盖既有配置。
+
+更多运维与高级参数见 [交互部署细节](automated-deployment.md) 与 [节点访问教程](node-access.md)。

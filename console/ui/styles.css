@@ -1,0 +1,152 @@
+@import './tokens/scales.css';
+@import './tokens/surfaces.css';
+@import './motion/transitions.css';
+@import './overlays-adapter/floating.css';
+
+/* Global typography & zero-border hygiene */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--dk-scroll-thumb) transparent;
+}
+html { scrollbar-gutter: stable; }
+html,
+body {
+  margin: 0;
+  padding: 0;
+  font-family: var(--md-ref-typeface-plain);
+  font-size: var(--dk-text-base);
+  line-height: var(--dk-leading-normal);
+  background-color: var(--dk-surface-canvas);
+  color: var(--md-sys-color-on-surface);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.dk-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Dual-plane water-wave stacking (Virtual-DOM-immutable):
+   1. .ripple-circle and .ripple-wrapper are unconditionally out-of-flow (position: absolute) so Vue :class
+      patches can never transiently drop an active ripple circle into normal layout flow.
+   2. Host clipping and stacking anchor on [data-dk-ripple-host] (never overwritten by Vue className).
+   3. Default underlay plane keeps waves strictly beneath sharp foreground text and icons (z-index: -1).
+   4. Explicit overlay plane (v-ripple.overlay for opaque media cards) projects a translucent state wave above child media (z-index: 4). */
+.ripple-circle,
+.ripple-wrapper {
+  position: absolute !important;
+  pointer-events: none !important;
+}
+.ripple-circle {
+  top: 0;
+  left: 0;
+  border-radius: 100%;
+  background-color: var(--ripple, rgb(from currentColor r g b / 15%));
+}
+[data-dk-ripple-host] {
+  position: relative;
+  isolation: isolate;
+}
+[data-dk-ripple-host]:not([data-dk-ripple-plane='overlay']) {
+  overflow: clip;
+}
+[data-dk-ripple-host]:not([data-dk-ripple-plane='overlay']) > :is(.ripple-circle, .ripple-wrapper) {
+  z-index: -1;
+}
+[data-dk-ripple-host][data-dk-ripple-plane='overlay'] > .ripple-wrapper {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: clip;
+  border-radius: inherit;
+  pointer-events: none;
+}
+[data-dk-ripple-host] > input:is([type="radio"], [type="checkbox"]) {
+  position: absolute;
+}
+[data-dk-ripple-host][data-dk-pressed]:not([disabled], [aria-disabled="true"]):not(:has(> .ripple-circle, > .ripple-wrapper > .ripple-circle))::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background-color: var(--ripple, rgb(from currentColor r g b / 15%));
+  pointer-events: none;
+}
+[data-dk-ripple-host][data-dk-ripple-plane='overlay'][data-dk-pressed]:not([disabled], [aria-disabled="true"]):not(:has(> .ripple-circle, > .ripple-wrapper > .ripple-circle))::after {
+  z-index: 4;
+  background-color: var(--ripple, rgb(from currentColor r g b / 10%));
+}
+
+/* Unified 3-Archetype Tactile Surface Physics Taxonomy:
+   1. .dk-press-actuator (.dk-btn / .dk-icon-btn): compact bounded controls contract to 0.98
+   2. .dk-press-row: full-width rows, tabs, segmented items, menus, fields, and option cards never shift or shrink columns
+   3. .dk-press-nav: navigation items keep stationary container bounds while micro-scaling leading icons */
+:where(.dk-press-actuator, .dk-press-row, .dk-press-nav) {
+  transition:
+    background-color var(--dk-duration-fast) var(--dk-ease-out-smooth),
+    color var(--dk-duration-fast) var(--dk-ease-out-smooth),
+    translate var(--dk-duration-fast) var(--dk-ease-out-smooth),
+    scale var(--dk-duration-micro) var(--dk-ease-out-max);
+}
+:where(.dk-press-actuator, .dk-press-row, .dk-press-nav):focus-visible:not([data-dk-pointer-restored], [data-dk-pointer-focus]) {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -2px;
+}
+[data-dk-pointer-focus]:focus-visible,
+:root[data-input-modality='pointer'] :focus-visible {
+  outline: none !important;
+}
+:where(.dk-press-actuator, .dk-btn, .dk-icon-btn)[data-dk-pressed]:not([disabled], [aria-disabled="true"]) {
+  scale: var(--dk-action-pressed-scale);
+}
+.dk-btn, .dk-icon-btn { transition: scale var(--dk-duration-micro) var(--dk-ease-out-smooth); }
+
+/* The OS preference and the account preference are independently effective. */
+:root[data-reduced-motion='true'] {
+  --dk-action-hover-offset: 0px;
+  --dk-action-pressed-scale: 1;
+  --dk-nav-icon-hover-scale: 1;
+  --dk-nav-icon-pressed-scale: 1;
+  --dk-motion-shift-xs: 0px;
+  --dk-motion-shift-sm: 0px;
+  --dk-motion-shift-md: 0px;
+  --dk-motion-shift-lg: 0px;
+  --dk-motion-scale-overlay: 1;
+  scroll-behavior: auto;
+}
+:root[data-reduced-motion='true'] *,
+:root[data-reduced-motion='true'] *::before,
+:root[data-reduced-motion='true'] *::after {
+  /* Use animation: none (not duration: 0s) so presence-driven portals (reka-ui usePresence)
+     see animationName === 'none' and unmount synchronously without hanging in unmountSuspended. */
+  animation: none !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dk-action-hover-offset: 0px;
+    --dk-action-pressed-scale: 1;
+    --dk-nav-icon-hover-scale: 1;
+    --dk-nav-icon-pressed-scale: 1;
+    --dk-motion-shift-xs: 0px;
+    --dk-motion-shift-sm: 0px;
+    --dk-motion-shift-md: 0px;
+    --dk-motion-shift-lg: 0px;
+    --dk-motion-scale-overlay: 1;
+  }
+  *, *::before, *::after {
+    animation: none !important;
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}

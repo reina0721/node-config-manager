@@ -1,0 +1,42 @@
+{
+  "access": {
+    "common": {
+      "refresh": "刷新"
+    },
+    "nav": {
+      "inbounds": "入站与传输",
+      "clients": "代理访问客户端",
+      "share": "订阅分发 (/nodes/)",
+      "export": "客户端配置导出"
+    },
+    "inbounds": {
+      "title": "入站与传输协议",
+      "description": "主传输 XHTTP / WS / REALITY 路径、权重分配以及可选协议适配器能力矩阵。",
+      "primaryDomain": "主域名",
+      "realityDomain": "REALITY SNI 域名",
+      "xhttpPath": "XHTTP 路径",
+      "wsPath": "WebSocket 路径",
+      "realityPort": "REALITY 端口"
+    },
+    "clients": {
+      "title": "代理访问客户端",
+      "description": "管理客户端账号、浏览器领取凭证、吊销记录以及订阅配置链接。"
+    },
+    "share": {
+      "title": "订阅分发服务 (/nodes/)",
+      "description": "基于回环独立服务提供的 /nodes/ 静态订阅与配置分发。",
+      "endpoint": "分发端点",
+      "enabled": "已启用分发",
+      "active": "运行中",
+      "inactive": "未启用"
+    },
+    "export": {
+      "title": "客户端配置导出",
+      "description": "确定性生成兼容最新版 Clash（Mihomo v1.19.36）与 Xray Core v26.12+ 的客户端配置。",
+      "download": "下载配置",
+      "formatWeighted": "Clash / Mihomo 完整配置",
+      "formatMihomo": "Mihomo Provider 节点",
+      "formatXray": "Xray v26.12+ JSON"
+    }
+  }
+}

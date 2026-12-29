@@ -1,0 +1,226 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
+use nodectl_contracts::ports::{CommandSpec, ProcessRunner};
+use nodectl_kernel::{DomainError, ErrorCode, digest_bytes};
+use nodectl_sys_host::static_pub::publish_nonsecret_assets;
+use regex::Regex;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+const MAX_CSP_SCRIPT_HASHES: usize = 200;
+pub const DEFAULT_ADMIN_STATIC_ROOT: &str = "/usr/local/share/nodectl-admin";
+
+#[derive(Deserialize)]
+struct WebuiManifest {
+    version: String,
+    files: BTreeMap<String, String>,
+}
+
+/// Extract, verify (`webui-manifest.json` SHA-256), and atomically publish static `/nc/` console
+/// assets from a verified nodectl release archive.
+pub fn install_from_archive(
+    runner: &dyn ProcessRunner,
+    archive: &Path,
+    static_root: &Path,
+    execute: bool,
+) -> Result<ConsoleInstallPlan, DomainError> {
+    let archive_s = archive
+        .to_str()
+        .ok_or_else(|| DomainError::validation("non-UTF-8 archive path"))?;
+    let manifest_out = runner.run(&CommandSpec::new(
+        "tar",
+        ["-xOzf", archive_s, "webui-manifest.json"],
+    ))?;
+    let manifest: WebuiManifest = serde_json::from_slice(&manifest_out.stdout).map_err(|e| {
+        DomainError::new(ErrorCode::ValidationFailed, "invalid webui-manifest.json").with_source(e)
+    })?;
+    if manifest.files.is_empty() {
+        return Err(DomainError::validation("webui-manifest.json has no files"));
+    }
+
+    let mut extracted = BTreeMap::new();
+    for (rel, expected_sha) in &manifest.files {
+        if rel.contains("..") || rel.starts_with('/') || expected_sha.len() != 64 {
+            return Err(DomainError::new(
+                ErrorCode::PolicyViolation,
+                format!("unsafe webui manifest entry `{rel}`"),
+            ));
+        }
+        let member = format!("webui/{rel}");
+        let out = runner.run(&CommandSpec::new("tar", ["-xOzf", archive_s, &member]))?;
+        if digest_bytes(&out.stdout) != *expected_sha {
+            return Err(DomainError::new(
+                ErrorCode::PolicyViolation,
+                format!("webui asset `{rel}` SHA-256 mismatch"),
+            ));
+        }
+        extracted.insert(rel.clone(), out.stdout);
+    }
+
+    let csp_script_hashes = compute_html_script_csp_hashes(&extracted)?;
+    let release_digest = digest_bytes(&manifest_out.stdout);
+    if execute {
+        let releases_root = static_root.join("releases");
+        let current_link = static_root.join("current");
+        publish_nonsecret_assets(&releases_root, &release_digest, &current_link, &extracted)?;
+    }
+
+    Ok(ConsoleInstallPlan {
+        asset_prefix: format!("{}/current", static_root.display()),
+        release_digest: format!("{}-{}", manifest.version, &release_digest[..12]),
+        csp_script_hashes,
+    })
+}
+
+/// Render systemd unit for `nodectl-admin` serving `/nc/` static setup/console + loopback API.
+pub fn render_admin_service_unit(
+    nodectl_binary: &str,
+    config_dir: &str,
+    state_dir: &str,
+    static_dir: &str,
+    listen: &str,
+    origin: &str,
+) -> String {
+    format!(
+        r#"[Unit]
+Description=nodectl Admin API and Bootstrap Console
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart={nodectl_binary} --config-dir {config_dir} --state-dir {state_dir} admin serve --origin {origin} --listen {listen} --static-dir {static_dir}
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths={config_dir} {state_dir}
+
+[Install]
+WantedBy=multi-user.target
+"#
+    )
+}
+
+#[derive(Clone, Debug)]
+pub struct ConsoleInstallPlan {
+    pub asset_prefix: String,
+    pub release_digest: String,
+    pub csp_script_hashes: Vec<String>,
+}
+
+/// Extract deterministic `'sha256-...'` CSP hashes for every inline `<script>` block
+/// across static HTML files (e.g. Nuxt static SPA zero-FOUC `boot-script`).
+pub fn compute_html_script_csp_hashes(
+    files: &BTreeMap<String, Vec<u8>>,
+) -> Result<Vec<String>, DomainError> {
+    let re = Regex::new(r"(?is)<script(?P<attrs>[^>]*)>(?P<body>.*?)</script>").map_err(|e| {
+        DomainError::new(ErrorCode::Internal, "compile script regex").with_source(e)
+    })?;
+    let mut hashes = BTreeSet::new();
+    for (name, bytes) in files {
+        if !name.ends_with(".html") {
+            continue;
+        }
+        let html = std::str::from_utf8(bytes).map_err(|_| {
+            DomainError::validation(format!("static HTML asset `{name}` is not valid UTF-8"))
+        })?;
+        for cap in re.captures_iter(html) {
+            let attrs = cap.name("attrs").map_or("", |m| m.as_str());
+            if attrs.to_ascii_lowercase().contains("src=") {
+                continue;
+            }
+            let body = cap.name("body").map_or("", |m| m.as_str());
+            if body.is_empty() {
+                continue;
+            }
+            let digest = Sha256::digest(body.as_bytes());
+            hashes.insert(format!("'sha256-{}'", STANDARD.encode(digest)));
+        }
+    }
+    if hashes.len() > MAX_CSP_SCRIPT_HASHES {
+        return Err(DomainError::new(
+            ErrorCode::PolicyViolation,
+            format!(
+                "inline script CSP hash count ({}) exceeds limit {MAX_CSP_SCRIPT_HASHES}",
+                hashes.len()
+            ),
+        ));
+    }
+    Ok(hashes.into_iter().collect())
+}
+
+/// Render Nginx location block for shared-443 `/nc/` pure static Nuxt SPA + loopback API proxy.
+pub fn render_shared_nginx_conf(
+    expected_host: &str,
+    static_root: &str,
+    csp_hashes: &[String],
+) -> String {
+    let script_src = if csp_hashes.is_empty() {
+        "'self'".to_owned()
+    } else {
+        format!("'self' {}", csp_hashes.join(" "))
+    };
+    let csp = format!(
+        "default-src 'none'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    );
+    format!(
+        r#"# Managed by nodectl-dom-admin (shared HTTPS /nc/ static SPA console)
+location ^~ /nc/api/ {{
+    if ($ssl_server_name != "{expected_host}") {{ return 421; }}
+    if ($host != "{expected_host}") {{ return 421; }}
+    limit_req zone=nc_requests burst=20 nodelay;
+    client_max_body_size 128k;
+    proxy_pass http://127.0.0.1:9080;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Real-IP $remote_addr;
+}}
+
+location = /nc {{
+    return 301 /nc/;
+}}
+
+location ^~ /nc/ {{
+    if ($ssl_server_name != "{expected_host}") {{ return 421; }}
+    if ($host != "{expected_host}") {{ return 421; }}
+    alias {static_root}/nc/;
+    add_header Content-Security-Policy "{csp}" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Cache-Control "no-store" always;
+    try_files $uri $uri/ /nc/200.html =404;
+}}
+"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes_inline_boot_script_and_renders_spa_fallback() {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "index.html".into(),
+            b"<html><head><script>document.documentElement.dataset.theme='dark'</script><script src=\"/nc/_nuxt/app.js\"></script></head></html>".to_vec(),
+        );
+        let hashes = compute_html_script_csp_hashes(&files).unwrap();
+        assert_eq!(hashes.len(), 1);
+        assert!(hashes[0].starts_with("'sha256-"));
+
+        let conf = render_shared_nginx_conf(
+            "node.example.com",
+            "/usr/local/share/nodectl-admin/current",
+            &hashes,
+        );
+        assert!(conf.contains("try_files $uri $uri/ /nc/200.html =404;"));
+        assert!(conf.contains(&hashes[0]));
+    }
+}

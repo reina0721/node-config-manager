@@ -6,72 +6,46 @@ on:
 permissions:
   contents: read
 jobs:
-  windows-source:
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      run: ${{ steps.candidate.outputs.run }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: {fetch-depth: 0}
-      - name: Verify pinned Windows candidate source
-        id: candidate
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          metadata="docs/releases/$TAG.windows-run"
-          [ -f "$metadata" ] || exit 0
-          run=$(cat "$metadata")
-          [[ "$run" =~ ^[0-9]+$ ]]
-          source=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" | jq -er 'select(.conclusion == "success" and .path == ".github/workflows/windows-adapter.yml" and .head_branch == "codex/nodectl-windows-candidate") | .head_sha')
-          git merge-base --is-ancestor "$source" HEAD
-          git diff --exit-code "$source" HEAD -- clients/clash-verge .github/workflows/windows-adapter.yml
-          echo "run=$run" >> "$GITHUB_OUTPUT"
-  windows-adapter:
-    needs: windows-source
-    if: needs.windows-source.outputs.run == ''
-    uses: ./.github/workflows/windows-adapter.yml
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu}
-          - {runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu}
+          - { runner: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: {fetch-depth: 0}
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with: {node-version: '24.11.1'}
-      - name: Build static admin UI (no production Node service)
-        working-directory: webui
+        with: { node-version: '22.15.0' }
+      - name: Build pure-static admin console (zero VPS Node runtime)
         run: |
           corepack enable
-          corepack prepare pnpm@10.22.0 --activate
-          pnpm install --frozen-lockfile
-          pnpm build
-          pnpm performance:check
-          mkdir -p ../dist
-          pnpm licenses list --prod --json > ../dist/admin-frontend-licenses.json
-          node ../scripts/package-webui.mjs
+          corepack prepare pnpm@12.26.0 --activate
+          pnpm -C console install --frozen-lockfile --config.strict-dep-builds=false
+          pnpm -C console run build
+          mkdir -p dist
+          node deploy/scripts/package-console.mjs
       - name: Package natively against Debian 12 glibc baseline
         run: |
-          docker build -f scripts/Dockerfile.release -t nodectl-release-build .
+          docker build -f deploy/docker/Dockerfile.release -t nodectl-release-build .
           mkdir -p dist
-          docker run --rm --entrypoint /bin/bash -e SOURCE_COMMIT="$(git rev-parse HEAD)" -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" -v "$PWD/dist:/work/dist" -v "$PWD/dist/admin-static:/opt/admin-static:ro" nodectl-release-build scripts/release-package.sh '${{ matrix.target }}'
+          docker run --rm --entrypoint /bin/bash \
+            -e SOURCE_COMMIT="$(git rev-parse HEAD)" \
+            -e SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            -v "$PWD/dist:/work/dist" \
+            -v "$PWD/dist/admin-static:/opt/admin-static:ro" \
+            nodectl-release-build deploy/scripts/release-package.sh '${{ matrix.target }}'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: release-${{ matrix.target }}
           path: dist/*.tar.gz
           if-no-files-found: error
   publish:
-    if: always() && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success' && needs.windows-source.result == 'success' && (needs.windows-adapter.result == 'success' || (needs.windows-adapter.result == 'skipped' && needs.windows-source.outputs.run != ''))
-    needs: [build, windows-source, windows-adapter]
+    if: always() && startsWith(github.ref, 'refs/tags/') && needs.build.result == 'success'
+    needs: [build]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -80,19 +54,9 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with: {fetch-depth: 0}
+        with: { fetch-depth: 0 }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with: {pattern: 'release-*', merge-multiple: true, path: dist}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: needs.windows-source.outputs.run == ''
-        with: {name: nodectl-verge-windows-x64, path: dist}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        if: needs.windows-source.outputs.run != ''
-        with:
-          name: nodectl-verge-windows-x64
-          path: dist
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: ${{ needs.windows-source.outputs.run }}
+        with: { pattern: 'release-*', merge-multiple: true, path: dist }
       - name: Install cosign 3.1.3 using its pinned official release digest
         run: |
           mkdir -p "$RUNNER_TEMP/nodectl-tools"
@@ -104,24 +68,24 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
         run: |
-          version=$(cargo run --quiet --locked --bin repo-tools -- version)
+          version=$(cargo run --manifest-path backend/Cargo.toml --quiet --locked -p xtask -- version)
           test "$TAG" = "v$version"
           test -f "docs/releases/$TAG.md"
           cp install.sh LICENSE THIRD_PARTY.md "docs/releases/$TAG.md" dist/
           cd dist
-          sha256sum ./*.tar.gz install.sh LICENSE THIRD_PARTY.md "$TAG.md" nodectl-verge-windows-x64.exe nodectl-verge-source.zip | sed 's#  ./#  #' > SHA256SUMS
+          sha256sum ./*.tar.gz install.sh LICENSE THIRD_PARTY.md "$TAG.md" | sed 's#  ./#  #' > SHA256SUMS
           cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
           cosign verify-blob --bundle SHA256SUMS.sigstore.json --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/tags/$TAG" --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
           sha256sum -c SHA256SUMS
       - uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
-        with: {subject-path: 'dist/*'}
+        with: { subject-path: 'dist/*' }
       - name: Publish only verified assets and verify uploaded provenance
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           gh release create "$TAG" dist/* --verify-tag --draft --title "nodectl $TAG" --notes-file "docs/releases/$TAG.md"
-          for archive in dist/*tar.gz dist/nodectl-verge-windows-x64.exe dist/nodectl-verge-source.zip; do
+          for archive in dist/*tar.gz; do
             gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY"
           done
           gh release edit "$TAG" --draft=false

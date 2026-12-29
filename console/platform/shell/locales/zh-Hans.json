@@ -1,0 +1,39 @@
+{
+  "shell": {
+    "navigation": "主导航",
+    "brandSubtitle": "裸金属节点引擎",
+    "toggleSidebar": "折叠或展开侧边栏",
+    "toggleTheme": "切换浅色/深色主题",
+    "searchPlaceholder": "搜索页面或指令...",
+    "clickToLock": "点击立即重新锁定高级保护",
+    "paletteLabel": "命令面板",
+    "paletteExecute": "执行",
+    "paletteClear": "清空",
+    "paletteSyntax": "快速跳转：rel:<id>、job:<id>、peer:<id>、preset:<id>",
+    "paletteEmpty": "未找到匹配的命令",
+    "group": {
+      "workspace": "总览",
+      "access": "接入与客户端",
+      "traffic": "流量与路由",
+      "operations": "运维与集群",
+      "config": "节点配置",
+      "system": "系统与透视"
+    },
+    "settings": {
+      "title": "控制台偏好设置",
+      "description": "本机外观、动效、语言与业务域注册诊断。",
+      "appearanceGroup": "外观与动效",
+      "themeMode": "配色模式",
+      "modeSystem": "跟随系统",
+      "modeLight": "浅色",
+      "modeDark": "深色",
+      "accentSeed": "Material 3 HCT 主题色",
+      "coloredSidebar": "主题色侧边栏",
+      "reducedMotion": "减弱动态效果",
+      "diagnosticsGroup": "业务域注册诊断",
+      "registryState": "内核状态",
+      "loadedDomains": "已挂载业务域",
+      "recentErrors": "最近 API 错误"
+    }
+  }
+}

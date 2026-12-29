@@ -1,0 +1,17 @@
+[package]
+name = "nodectl-preset-dmit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Built-in DMIT VPS optimal default preset implementing PresetProvider cleanly outside the generic nodectl kernel"
+
+[dependencies]
+nodectl-contracts.workspace = true
+nodectl-kernel.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

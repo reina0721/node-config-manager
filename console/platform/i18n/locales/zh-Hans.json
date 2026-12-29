@@ -1,0 +1,35 @@
+{
+  "i18n": {
+    "switchLanguage": "切换语言",
+    "error": {
+      "bad_request": "请求格式无效",
+      "invalid_input": "部分输入字段不符合规范",
+      "validation_failed": "配置校验未通过",
+      "unauthorized": "登录会话已失效或凭据无效",
+      "csrf_denied": "CSRF 令牌校验失败，请刷新后重试",
+      "origin_denied": "请求来源被控制台安全策略拒绝",
+      "forbidden": "操作被拒绝",
+      "step_up_required": "需要完成高级二次解锁后再继续",
+      "policy_violation": "修改违反当前 SafetyPolicy 安全策略，请调整策略或字段",
+      "protected_field": "修改了受保护字段，请先解锁 300 秒高级保护",
+      "immutable_boundary": "此核心边界不允许直接修改",
+      "reserved_port": "端口与受管服务或保留端口冲突",
+      "not_found": "未找到请求的资源",
+      "not_deployed": "节点尚未完成初始部署",
+      "conflict": "操作与当前节点状态冲突",
+      "stale_revision": "磁盘配置已被更新，请刷新后重新生成预览",
+      "busy": "当前有另一项事务或应用任务正在执行",
+      "interrupted_transaction": "检测到未完成事务，请先恢复或回滚",
+      "rate_limited": "请求过于频繁，请稍后重试",
+      "peer_unreachable": "无法通过 HTTPS 连接目标集群节点",
+      "peer_denied": "目标集群节点拒绝了配对令牌或权限范围",
+      "dependency_missing": "宿主缺少所需运行组件或版本不匹配",
+      "runtime_failed": "宿主运行命令执行失败",
+      "rollback_incomplete": "回滚完成但存在残留告警，请检查服务状态",
+      "downgrade_blocked": "目标版本低于当前已启用特性的最低安全降级底线",
+      "io_error": "宿主文件系统读写失败",
+      "internal": "服务内部错误",
+      "network_unreachable": "无法连接到 nodectl 管理守护进程"
+    }
+  }
+}

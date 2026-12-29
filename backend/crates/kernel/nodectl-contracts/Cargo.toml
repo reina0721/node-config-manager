@@ -1,0 +1,22 @@
+[package]
+name = "nodectl-contracts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure declarative configuration schema, ValidatedConfig typestate, configurable SafetyPolicy, narrow host/cross-leaf ports, extension SPI traits, and utoipa OpenAPI 3.1 DTOs"
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+nodectl-kernel.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+x25519-dalek.workspace = true
+
+[lints]
+workspace = true

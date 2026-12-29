@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 380" role="img" aria-label="node-config-manager / nodectl">
+  <defs>
+    <linearGradient id="bg-d" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="55%" stop-color="#111827"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="accent-d" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <pattern id="grid-d" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#334155" stroke-opacity="0.32" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="380" rx="20" fill="url(#bg-d)"/>
+  <rect width="1280" height="380" rx="20" fill="url(#grid-d)"/>
+  <rect x="64" y="62" width="118" height="28" rx="14" fill="#1e3a5f"/>
+  <text x="123" y="81" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#7dd3fc">v0.14.0</text>
+  <text x="64" y="154" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="54" font-weight="800" letter-spacing="-1.4" fill="#f8fafc">nodectl</text>
+  <text x="64" y="200" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="500" fill="#cbd5e1">Transactional Bare-Metal Node Engine &amp; Static Console</text>
+  <text x="64" y="240" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="15.5" fill="#94a3b8">21-Crate Rust Microkernel DAG · Built-in DMIT Preset · OpenAPI 3.1 Truth · Pure-Static Nuxt 4 /nc/ SPA</text>
+  <rect x="64" y="274" width="210" height="6" rx="3" fill="url(#accent-d)"/>
+
+  <g transform="translate(830, 56)">
+    <rect x="0" y="0" width="386" height="268" rx="16" fill="#0f172a" fill-opacity="0.92" stroke="#334155" stroke-width="1.5"/>
+    <text x="22" y="34" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#94a3b8">UNIDIRECTIONAL ARCHITECTURE</text>
+    <rect x="22" y="52" width="342" height="44" rx="10" fill="#172554" stroke="#3b82f6"/>
+    <text x="38" y="79" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700" fill="#bfdbfe">console/  Nuxt 4 + Reka UI (/nc/ Static)</text>
+    <rect x="22" y="108" width="342" height="44" rx="10" fill="#052e16" stroke="#22c55e"/>
+    <text x="38" y="135" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13.5" font-weight="700" fill="#bbf7d0">OpenAPI 3.1 (utoipa -&gt; openapi-ts)</text>
+    <rect x="22" y="164" width="164" height="44" rx="10" fill="#422006" stroke="#eab308"/>
+    <text x="38" y="191" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#fef08a">9 Domain Crates</text>
+    <rect x="200" y="164" width="164" height="44" rx="10" fill="#500724" stroke="#ec4899"/>
+    <text x="216" y="191" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" font-weight="700" fill="#fbcfe8">preset-dmit</text>
+    <rect x="22" y="218" width="342" height="34" rx="8" fill="#1e293b" stroke="#475569"/>
+    <text x="193" y="240" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12.5" font-weight="600" fill="#e2e8f0">nodectl-kernel + nodectl-contracts (Pure L0)</text>
+  </g>
+</svg>

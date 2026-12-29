@@ -1,0 +1,28 @@
+{
+  "system": {
+    "nav": {
+      "panel": "控制台与安全",
+      "xray": "Xray 运行快照",
+      "openapi": "OpenAPI 3.1 契约"
+    },
+    "panel": {
+      "title": "控制台安全与会话策略",
+      "description": "查看管理员令牌配置状态、HttpOnly SameSite=Strict 会话寿命与二次解锁参数。",
+      "configured": "管理员令牌已配置",
+      "sessionLifetime": "会话最长有效期",
+      "idleTimeout": "空闲超时",
+      "browserTtl": "浏览器领取有效期"
+    },
+    "xray": {
+      "title": "Xray 实时发布快照",
+      "description": "查看当前发布指针对应的不可变 xray.json 渲染产物。",
+      "release": "发布版本 ID",
+      "encrypted": "ML-KEM-768 VLESS 加密",
+      "managedRouting": "受管路由状态"
+    },
+    "openapi": {
+      "title": "OpenAPI 3.1 单一契约真相",
+      "description": "由 Rust 后端 utoipa 编译期派生并实时导出的 OpenAPI 3.1 规范文档。"
+    }
+  }
+}

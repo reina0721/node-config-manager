@@ -1,10 +1,11 @@
 #!/bin/sh
-# Default: verified nodectl installation followed by the Rust deployment wizard.
+# Default: verified direct deployment of nodectl + pure-static /nc/ console.
+# Initialize node data afterwards via Web /nc/setup or `nodectl setup --domain <domain> --execute`.
 set -eu
 umask 077
-VERSION= PREFIX=/usr/local EXECUTE=no MODE=wizard BUNDLE_DIR= CONFIG_DIR=/etc/dmit-node STATE_DIR=/var/lib/dmit-node TOKEN_FILE= WITH_ADMIN=no ADMIN_PORT=9443 EXPLICIT_ACTION=no
+VERSION= PREFIX=/usr/local EXECUTE=no MODE=direct BUNDLE_DIR= CONFIG_DIR=/etc/dmit-node STATE_DIR=/var/lib/dmit-node TOKEN_FILE= WITH_ADMIN=yes ADMIN_PORT=443 EXPLICIT_ACTION=no
 REPOSITORY=reina0721/node-config-manager
-usage() { printf '%s\n' 'Usage: bash install.sh [--version vX.Y.Z] [--install-only --execute | --dry-run] [--switch-admin --admin-port PORT --execute] [--with-admin] [--prefix /usr/local] [--bundle-dir PATH] [--config-dir PATH] [--state-dir PATH]' 'No action flag: install a verified stable release and run the complete interactive deployment wizard.' 'Legacy --execute/--dry-run explicitly select tool-only installation.' '--with-admin installs the signed static WebUI with separate HTTPS on 9443 after a valid node deployment (v0.6.0+).'; }
+usage() { printf '%s\n' 'Usage: bash install.sh [--version vX.Y.Z] [--install-only --execute | --dry-run] [--wizard] [--switch-admin --admin-port PORT --execute] [--with-admin] [--prefix /usr/local] [--bundle-dir PATH] [--config-dir PATH] [--state-dir PATH]' 'Default (no action flag): verify and directly deploy nodectl + pure-static /nc/ bootstrap console without interactive prompts.' 'After deployment, initialize domain and node data in /nc/setup or via `sudo nodectl setup --domain <domain> --execute`.' 'Legacy --install-only/--execute/--dry-run install only the CLI binary; --wizard opts into interactive terminal setup.'; }
 die() { printf 'install: %s\n' "$*" >&2; exit 1; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -12,7 +13,8 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || die "Missing value for $1"
       case "$1" in --version) VERSION=$2;; --prefix) PREFIX=$2;; --bundle-dir) BUNDLE_DIR=$2;; --config-dir) CONFIG_DIR=$2;; --state-dir) STATE_DIR=$2;; --token-file) TOKEN_FILE=$2;; --admin-port) ADMIN_PORT=$2;; esac
       shift 2;;
-    --install-only) MODE=install; shift;;
+    --install-only) MODE=install; WITH_ADMIN=no; shift;;
+    --wizard) MODE=wizard; shift;;
     --switch-admin) MODE=switch-admin; shift;;
     --execute) EXECUTE=yes; EXPLICIT_ACTION=yes; shift;;
     --dry-run) EXECUTE=no; EXPLICIT_ACTION=yes; shift;;
@@ -21,13 +23,17 @@ while [ "$#" -gt 0 ]; do
     *) die "Unknown option: $1";;
   esac
 done
-if [ "$MODE" = wizard ] && [ "$EXPLICIT_ACTION" = yes ]; then MODE=install; fi
+if [ "$MODE" = direct ] && [ "$EXPLICIT_ACTION" = yes ]; then MODE=install; fi
 if [ "$MODE" = wizard ]; then
-  [ -t 0 ] || die 'Interactive installation requires a terminal; use --install-only and explicit non-interactive nodectl approval'
+  [ -t 0 ] || die 'Interactive wizard requires a terminal; run without --wizard for direct deployment or use --install-only'
+fi
+if [ "$MODE" = direct ] || [ "$MODE" = wizard ]; then
   if [ "$(id -u)" != 0 ]; then
     command -v sudo >/dev/null 2>&1 || die 'Run this installer as root, or install sudo'
     [ -f "$0" ] && [ ! -L "$0" ] || die 'Download the installer to a regular file before elevation'
-    if [ "$WITH_ADMIN" = yes ]; then set -- --with-admin; else set --; fi
+    set --
+    if [ "$MODE" = wizard ]; then set -- "$@" --wizard; fi
+    if [ "$WITH_ADMIN" = yes ]; then set -- "$@" --with-admin; fi
     exec sudo --preserve-env=http_proxy,https_proxy,all_proxy,no_proxy,HTTP_PROXY,HTTPS_PROXY,ALL_PROXY,NO_PROXY,CURL_CA_BUNDLE,SSL_CERT_FILE /bin/sh "$0" --version "$VERSION" --prefix "$PREFIX" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" --bundle-dir "$BUNDLE_DIR" --token-file "$TOKEN_FILE" "$@"
   fi
   case "$(cat /etc/os-release)" in *'ID=debian'*|*'ID=ubuntu'*|*'ID="debian"'*|*'ID="ubuntu"'*) :;; *) die 'Automatic deployment requires Debian or Ubuntu';; esac
@@ -53,9 +59,6 @@ if [ "$MODE" = switch-admin ]; then
 fi
 if [ "$WITH_ADMIN" = yes ]; then
   printf '%s\n' "$VERSION" | awk -F '[v.]' '{exit !(($2+0)>0 || ($3+0)>=6)}' || die 'Static admin requires v0.6.0 or newer'
-fi
-if [ "$MODE" = wizard ]; then
-  printf '%s\n' "$VERSION" | awk -F '[v.]' '{exit !(($2+0)>0 || ($3+0)>3 || (($3+0)==3 && ($4+0)>=1))}' || die 'The complete wizard requires v0.3.1 or newer; no suitable stable release is available'
 fi
 [ "$(uname -s)" = Linux ] || die 'Linux is required'
 case "$(uname -m)" in x86_64|amd64) ARCH=x86_64;; aarch64|arm64) ARCH=aarch64;; *) die 'Unsupported CPU architecture';; esac
@@ -91,8 +94,6 @@ check_tree "$PREFIX/lib/nodectl/versions"
 mkdir -p "$PREFIX/bin" "$PREFIX/lib/nodectl/versions"
 exec 9>"$PREFIX/lib/nodectl/install.lock"
 flock -n 9 || die 'Another installation is running'
-# The verifier and candidate both execute here. The host's temporary
-# filesystem may be mounted noexec; the checked installation prefix is trusted.
 work=$(mktemp -d "$PREFIX/lib/nodectl/.install-XXXXXXXX")
 stage=
 switch_pending=no
@@ -163,7 +164,6 @@ verify_manifest() {
 attempt=1
 until verify_manifest; do
   [ "$MODE" = switch-admin ] && [ "$attempt" -lt 3 ] || die 'Release signature or workflow identity verification failed'
-  # The verifier may need to refresh the Sigstore TUF trust material.
   attempt=$((attempt+1))
   sleep 2
 done
@@ -212,7 +212,6 @@ restore_binary() {
 new_hash=$(sha256sum "$work/nodectl" | cut -d ' ' -f 1)
 if [ "$MODE" = switch-admin ]; then
   [ -n "$old_hash" ] || die 'Console switch requires an existing installed executable'
-  # The target must understand the actual applied and rollback snapshots.
   for pointer in current previous; do
     link=$(readlink "$STATE_DIR/$pointer" 2>/dev/null || true)
     if [ -n "$link" ]; then
@@ -220,7 +219,6 @@ if [ "$MODE" = switch-admin ]; then
         die "Target version cannot read the $pointer node snapshot"
     fi
   done
-  # Validate the matching archive and existing console before replacing the CLI.
   "$work/nodectl" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" admin install --archive "$work/$ASSET" --port "$ADMIN_PORT" >/dev/null
   if [ "$old_hash" != "$new_hash" ]; then
     if systemctl is-enabled --quiet nodectl-proxy-access; then restart_proxy=yes; fi
@@ -240,31 +238,39 @@ if [ "$MODE" = switch-admin ]; then
   "$dest" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" admin install --archive "$work/$ASSET" --port "$ADMIN_PORT" --execute
   switch_pending=no
 fi
-if [ "$MODE" = wizard ]; then
+if [ "$MODE" = direct ]; then
+  "$dest" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" admin install --archive "$work/$ASSET" --bootstrap --execute >/dev/null
+  if [ ! -f "$CONFIG_DIR/node.toml" ]; then
+    init_token=$("$dest" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" admin init)
+    printf '\n%s\n' 'Direct deployment complete. Initialize your domain in setup:'
+    printf '  Admin token : %s\n' "$init_token"
+    printf '  Web setup   : ssh -L 9080:127.0.0.1:9080 root@<VPS-IP>  ->  http://127.0.0.1:9080/nc/setup\n'
+    printf '  CLI setup   : sudo %s setup --domain <your-domain> --execute\n' "$dest"
+  else
+    if systemctl is-enabled --quiet nodectl-proxy-access; then systemctl restart nodectl-proxy-access; fi
+    if systemctl is-enabled --quiet nodectl-share; then systemctl restart nodectl-share; fi
+    printf '%s\n' 'Upgrade complete; existing node configuration and credentials preserved.'
+  fi
+elif [ "$MODE" = wizard ]; then
   run_wizard() {
     if [ -n "$TOKEN_FILE" ]; then
-      "$dest" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" deploy --wizard --token-file "$TOKEN_FILE"
+      "$dest" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" deploy --wizard --token-file "$TOKEN_FILE" --execute
     else
-      "$dest" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" deploy --wizard
+      "$dest" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" deploy --wizard --execute
     fi
   }
   if run_wizard; then
-    printf '%s\n' 'Installation and deployment completed. Client file locations are shown above.'
+    if [ "$WITH_ADMIN" = yes ]; then
+      "$dest" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" admin install --archive "$work/$ASSET" --bootstrap --execute >/dev/null
+    fi
+    printf '%s\n' 'Installation and setup completed.'
   else
     result=$?
-    if [ -e "$STATE_DIR/deployment.json" ] || [ -e "$STATE_DIR/transaction.json" ]; then
-      if [ -f "$CONFIG_DIR/credentials/cloudflare-token" ]; then
-        "$dest" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" recover --token-file "$CONFIG_DIR/credentials/cloudflare-token" || die 'Recovery incomplete; keep the new program and protected journals'
-      else
-        "$dest" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" recover || die 'Recovery incomplete; keep the new program and protected journals'
-      fi
-    fi
     [ "$(readlink "$STATE_DIR/current" 2>/dev/null || true)" = "$baseline" ] || die 'Deployment state changed; keep the compatible installed program and inspect recovery records'
     restore_binary || die 'Program changed or saved version could not be restored'
     printf '%s\n' 'Deployment cancelled or failed; original program and deployment preserved. Bootstrap packages may remain.' >&2
     exit "$result"
   fi
-fi
-if [ "$WITH_ADMIN" = yes ]; then
+elif [ "$WITH_ADMIN" = yes ]; then
   "$dest" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" admin install --archive "$work/$ASSET" --execute
 fi

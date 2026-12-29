@@ -1,0 +1,37 @@
+name: Backend Verification
+on:
+  push:
+    paths: ['backend/**', '.github/workflows/backend.yml']
+  pull_request:
+    paths: ['backend/**', '.github/workflows/backend.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { fetch-depth: 0 }
+      - name: Verify Rust toolchain
+        working-directory: backend
+        run: rustup show active-toolchain
+      - name: Run fmt, clippy, arch-check, schema/openapi/surface checks, unit & E2E tests, and cold-check
+        working-directory: backend
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
+          cargo run --locked -p xtask -- arch-check
+          cargo run --locked -p xtask -- schema-check
+          cargo run --locked -p xtask -- openapi-export
+          cargo run --locked -p xtask -- openapi-check
+          cargo run --locked -p xtask -- surface-check
+          cargo test --workspace --locked
+          RUSTFLAGS="-D warnings" cargo check --locked -p nodectl-assemble --no-default-features
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2
+        with:
+          manifest-path: backend/Cargo.toml
+          command: check advisories licenses sources

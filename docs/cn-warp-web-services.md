@@ -33,7 +33,7 @@ download_size_mib = 256
 
 `geosite:cn` 或 `geoip:cn` 命中走绑定 `warp-cn` 的 Freedom 出站，其余走原生 direct。CN 出站带专用 mark；direct 只设置 DNS 解析策略，不带 mark 或接口绑定。两者通过 Xray 的同一套带标签 DNS 解析，避免出站再次调用系统解析器。CN DNS 使用 223.5.5.5，禁止回退；非 CN 使用 1.1.1.1。
 
-GeoIP/GeoSite 的日期、来源与摘要固定在 [版本锁](../versions.lock.toml)，复制到不可变快照。旧快照验证使用快照自身的数据并核对锁定摘要及完整文件清单，不依赖缓存目录继续存在。
+GeoIP/GeoSite 的日期、来源与摘要固定在 [版本锁](../backend/versions.lock.toml)，复制到不可变快照。旧快照验证使用快照自身的数据并核对锁定摘要及完整文件清单，不依赖缓存目录继续存在。
 
 Xray 运行时读取 `/var/lib/nodectl-cn-assets/releases/` 下按摘要命名的公开数据副本，仅包含两份 geodata。发布和健康检查均核对摘要、文件清单、root 所有权及只读权限；私密快照权限不变。该目录不通过网站提供，卸载保留可重新生成的缓存。
 

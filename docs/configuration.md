@@ -2,7 +2,7 @@
 
 唯一普通输入是 `/etc/dmit-node/node.toml`，凭据为同目录 secrets.json；目录 0700，文件 0600，归操作用户所有。setup 创建新输入，init 幂等补齐字段。编辑后 validate，不手动维护生成文件。
 
-字段、默认值与规则见 [完整示例](../config/node.example.toml)、[JSON Schema](../schemas/node.schema.json)、[关联约束](../schemas/constraints.md)。node/ports 控制地址和三个独立端口，transport 控制随机路径与 UDS，vless/tls/website/runtime/clients/warp 控制证书、站点、运行身份、客户端比例与独立 TUN。
+字段、默认值与规则见 [完整示例](../backend/crates/presets/nodectl-preset-dmit/examples/node.example.toml)、[JSON Schema](../backend/schemas/node.schema.json)、[后端领域与策略说明](../backend/docs/specs/domain-catalog.md)。node/ports 控制地址和三个独立端口，transport 控制随机路径与 UDS，vless/tls/website/runtime/clients/warp 控制证书、站点、运行身份、客户端比例与独立 TUN。
 
 公开示例仅可离线生成，上线拒绝文档域名/IP。IPv6 为空表示关闭，DNS/证书/监听同时省略。关闭 H3 时 alt_svc_max_age 必须为 0。80/15/5 为客户端分配权重，服务端不会随机分流。
 

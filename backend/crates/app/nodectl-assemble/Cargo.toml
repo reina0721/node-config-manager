@@ -1,0 +1,66 @@
+[package]
+name = "nodectl-assemble"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Composition root: explicit static four-quadrant dependency wiring with Cargo feature flags proving physical leaf removability"
+
+[features]
+default = [
+    "preset-dmit",
+    "dom-catalogue",
+    "dom-egress",
+    "dom-proxy-access",
+    "dom-share",
+    "dom-cn-warp",
+    "dom-web-services",
+    "dom-fleet",
+    "dom-deploy",
+    "dom-admin",
+    "int-infra",
+    "int-proxy-adapters",
+]
+preset-dmit = ["dep:nodectl-preset-dmit"]
+dom-catalogue = ["dep:nodectl-dom-catalogue"]
+dom-egress = ["dep:nodectl-dom-egress"]
+dom-proxy-access = ["dep:nodectl-dom-proxy-access"]
+dom-share = ["dep:nodectl-dom-share"]
+dom-cn-warp = ["dep:nodectl-dom-cn-warp"]
+dom-web-services = ["dep:nodectl-dom-web-services"]
+dom-fleet = ["dep:nodectl-dom-fleet"]
+dom-deploy = ["dep:nodectl-dom-deploy"]
+dom-admin = ["dep:nodectl-dom-admin", "dep:axum"]
+int-infra = ["dep:nodectl-int-infra"]
+int-proxy-adapters = ["dep:nodectl-int-proxy-adapters"]
+
+[dependencies]
+axum = { workspace = true, optional = true }
+nodectl-contracts.workspace = true
+nodectl-kernel.workspace = true
+nodectl-render.workspace = true
+nodectl-sys-host.workspace = true
+nodectl-sys-store.workspace = true
+nodectl-tx.workspace = true
+serde_json.workspace = true
+
+nodectl-dom-admin = { path = "../../domains/nodectl-dom-admin", optional = true }
+nodectl-dom-catalogue = { path = "../../domains/nodectl-dom-catalogue", optional = true }
+nodectl-dom-cn-warp = { path = "../../domains/nodectl-dom-cn-warp", optional = true }
+nodectl-dom-deploy = { path = "../../domains/nodectl-dom-deploy", optional = true }
+nodectl-dom-egress = { path = "../../domains/nodectl-dom-egress", optional = true }
+nodectl-dom-fleet = { path = "../../domains/nodectl-dom-fleet", optional = true }
+nodectl-dom-proxy-access = { path = "../../domains/nodectl-dom-proxy-access", optional = true }
+nodectl-dom-share = { path = "../../domains/nodectl-dom-share", optional = true }
+nodectl-dom-web-services = { path = "../../domains/nodectl-dom-web-services", optional = true }
+nodectl-int-infra = { path = "../../integrations/nodectl-int-infra", optional = true }
+nodectl-int-proxy-adapters = { path = "../../integrations/nodectl-int-proxy-adapters", optional = true }
+nodectl-preset-dmit = { path = "../../presets/nodectl-preset-dmit", optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

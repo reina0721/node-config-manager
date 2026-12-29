@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "baseUrl": "../..",
+    "paths": {
+      "~/ui/boot-script": ["ui/boot-script.ts"],
+      "~/ui": ["ui/index.ts"],
+      "~/ui/*": ["ui/*"],
+      "~/sdk": ["sdk/index.ts"],
+      "~/sdk/*": ["sdk/*"],
+      "~/platform/*": ["platform/*"],
+      "~/domains/*": ["domains/*"],
+      "~/*": ["app/*"]
+    }
+  },
+  "include": [
+    "../../app/**/*",
+    "../../server/**/*",
+    "../../ui/**/*",
+    "../../sdk/**/*",
+    "../../platform/**/*",
+    "../../domains/**/*"
+  ]
+}

@@ -1,0 +1,71 @@
+name: ${NODECTL_DEV_PROJECT:-nodectl-dev}
+
+services:
+  backend:
+    build:
+      context: ..
+      dockerfile: dev-scaffold/toolchain.Dockerfile
+    working_dir: /workspace/backend
+    command:
+      - /bin/sh
+      - -lc
+      - |
+        mkdir -p /data/config /data/state
+        if [ ! -f /data/config/node.toml ]; then
+          cargo run --locked --bin nodectl -- --config-dir /data/config --state-dir /data/state setup --preset dmit --domain dev.example.com --execute || true
+        fi
+        exec cargo run --locked --bin nodectl -- --config-dir /data/config --state-dir /data/state admin serve --origin "http://127.0.0.1:${CONSOLE_PORT:-3100}" --development
+    ports:
+      - "${NODECTL_BIND_ADDR:-127.0.0.1}:${BACKEND_PORT:-9080}:9080"
+    volumes:
+      - ..:/workspace
+      - nodectl_cargo_registry:/root/.cargo/registry
+      - nodectl_cargo_git:/root/.cargo/git
+      - nodectl_target:/workspace/backend/target
+      - nodectl_dev_data:/data
+    networks:
+      - nodectl_net
+
+  console:
+    build:
+      context: ../console
+      dockerfile: ../dev-scaffold/console.Dockerfile
+    depends_on:
+      - backend
+    ports:
+      - "${NODECTL_BIND_ADDR:-127.0.0.1}:${CONSOLE_PORT:-3100}:3100"
+    environment:
+      NODECTL_CONSOLE_HOST: 0.0.0.0
+      NODECTL_CONSOLE_PORT: "3100"
+      NODECTL_BACKEND_ORIGIN: "http://backend:9080"
+      NODECTL_DEFAULT_LOCALE: "${NODECTL_DEFAULT_LOCALE:-zh-Hans}"
+    networks:
+      - nodectl_net
+    develop:
+      watch:
+        - action: sync
+          path: ../console
+          target: /workspace/console
+          initial_sync: true
+          ignore:
+            - "**/node_modules/"
+            - "**/.nuxt/"
+            - "**/.output/"
+            - "**/.nitro/"
+            - docs/
+            - tests/
+        - action: sync+restart
+          path: ../console/nuxt.config.ts
+          target: /workspace/console/nuxt.config.ts
+        - action: rebuild
+          path: ../console/package.json
+
+networks:
+  nodectl_net:
+    driver: bridge
+
+volumes:
+  nodectl_cargo_registry:
+  nodectl_cargo_git:
+  nodectl_target:
+  nodectl_dev_data:

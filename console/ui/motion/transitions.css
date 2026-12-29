@@ -1,0 +1,237 @@
+/* Layer 4: Bidirectional Spatial Continuity, Page/Stage/State Transitions & Refresh Settle Physics
+   All resting states return to transform: none so fixed/sticky descendants and popper anchors never shift. */
+
+/* 1. Bidirectional Cross-Route Page Transition (<NuxtPage> out-in) & Configurable Presets */
+.dk-page-transition-leave-active {
+  transition:
+    opacity var(--dk-duration-exit, 90ms) var(--dk-ease-exit),
+    transform var(--dk-duration-exit, 90ms) var(--dk-ease-exit);
+}
+.dk-page-transition-leave-to {
+  opacity: 0;
+  transform: translate3d(0, calc(-1 * var(--dk-motion-shift-xs, 3px)), 0);
+}
+.dk-page-transition-enter-active {
+  transition:
+    opacity var(--dk-duration-base, 185ms) var(--dk-ease-out-smooth),
+    transform var(--dk-duration-base, 185ms) var(--dk-ease-out-smooth);
+}
+.dk-page-transition-enter-from {
+  opacity: 0;
+  transform: translate3d(0, var(--dk-motion-shift-sm, 6px), 0);
+}
+
+/* 2. Bidirectional Directional Stage Transitions (DkStageTransition out-in)
+   Static transition name (.dk-stage-*) prevents mid-leave hook churn while outer [data-dk-stage-dir] controls axis. */
+.dk-stage-leave-active {
+  transition:
+    opacity var(--dk-duration-exit-fast, 75ms) var(--dk-ease-exit),
+    transform var(--dk-duration-exit-fast, 75ms) var(--dk-ease-exit);
+}
+.dk-stage-enter-active {
+  transition:
+    opacity var(--dk-duration-fast, 155ms) var(--dk-ease-out-smooth),
+    transform var(--dk-duration-fast, 155ms) var(--dk-ease-out-smooth);
+}
+
+.dk-stage[data-dk-stage-dir='forward'] .dk-stage-leave-to {
+  opacity: 0;
+  transform: translate3d(calc(-1 * var(--dk-motion-shift-sm, 6px)), 0, 0);
+}
+.dk-stage[data-dk-stage-dir='forward'] .dk-stage-enter-from {
+  opacity: 0;
+  transform: translate3d(var(--dk-motion-shift-sm, 6px), 0, 0);
+}
+
+.dk-stage[data-dk-stage-dir='backward'] .dk-stage-leave-to {
+  opacity: 0;
+  transform: translate3d(var(--dk-motion-shift-sm, 6px), 0, 0);
+}
+.dk-stage[data-dk-stage-dir='backward'] .dk-stage-enter-from {
+  opacity: 0;
+  transform: translate3d(calc(-1 * var(--dk-motion-shift-sm, 6px)), 0, 0);
+}
+
+.dk-stage[data-dk-stage-dir='neutral'] .dk-stage-leave-to,
+.dk-stage[data-dk-stage-dir='initial'] .dk-stage-leave-to {
+  opacity: 0;
+  transform: translate3d(0, calc(-1 * var(--dk-motion-shift-xs, 3px)), 0);
+}
+.dk-stage[data-dk-stage-dir='neutral'] .dk-stage-enter-from,
+.dk-stage[data-dk-stage-dir='initial'] .dk-stage-enter-from {
+  opacity: 0;
+  transform: translate3d(0, var(--dk-motion-shift-xs, 3px), 0);
+}
+
+/* Preset: Pure Cross-Fade (no spatial displacement; narrow transition-property to opacity so transitionend matches) */
+:root[data-page-transition='fade'] .dk-page-transition-leave-active {
+  transition: opacity var(--dk-duration-exit, 90ms) var(--dk-ease-exit);
+}
+:root[data-page-transition='fade'] .dk-page-transition-enter-active {
+  transition: opacity var(--dk-duration-base, 185ms) var(--dk-ease-out-smooth);
+}
+:root[data-page-transition='fade'] .dk-stage-leave-active {
+  transition: opacity var(--dk-duration-exit-fast, 75ms) var(--dk-ease-exit);
+}
+:root[data-page-transition='fade'] .dk-stage-enter-active {
+  transition: opacity var(--dk-duration-fast, 155ms) var(--dk-ease-out-smooth);
+}
+:root[data-page-transition='fade'] .dk-page-transition-leave-to,
+:root[data-page-transition='fade'] .dk-page-transition-enter-from,
+:root[data-page-transition='fade'] .dk-stage .dk-stage-leave-to,
+:root[data-page-transition='fade'] .dk-stage .dk-stage-enter-from {
+  transform: none;
+}
+
+/* Preset: Subtle Depth Scale */
+:root[data-page-transition='scale'] .dk-page-transition-leave-to,
+:root[data-page-transition='scale'] .dk-stage .dk-stage-leave-to {
+  opacity: 0;
+  transform: scale(0.988);
+}
+:root[data-page-transition='scale'] .dk-page-transition-enter-from,
+:root[data-page-transition='scale'] .dk-stage .dk-stage-enter-from {
+  opacity: 0;
+  transform: scale(0.982);
+}
+
+/* Preset: Instant (zero page/stage transition while keeping tactile control ripples if enabled) */
+:root[data-page-transition='none'] .dk-page-transition-leave-active,
+:root[data-page-transition='none'] .dk-page-transition-enter-active,
+:root[data-page-transition='none'] .dk-stage-leave-active,
+:root[data-page-transition='none'] .dk-stage-enter-active {
+  transition-duration: 0ms !important;
+}
+
+/* 3. Bidirectional Async State Cross-Dissolve (Skeleton <-> Data <-> Empty <-> Error, out-in) */
+.dk-state-fade-leave-active {
+  transition:
+    opacity var(--dk-duration-exit-fast, 75ms) var(--dk-ease-exit),
+    transform var(--dk-duration-exit-fast, 75ms) var(--dk-ease-exit);
+}
+.dk-state-fade-leave-to {
+  opacity: 0;
+  transform: translate3d(0, calc(-1 * var(--dk-motion-shift-xs, 3px)), 0);
+}
+.dk-state-fade-enter-active {
+  transition:
+    opacity var(--dk-duration-fast, 155ms) var(--dk-ease-out-smooth),
+    transform var(--dk-duration-fast, 155ms) var(--dk-ease-out-smooth);
+}
+.dk-state-fade-enter-from {
+  opacity: 0;
+  transform: translate3d(0, var(--dk-motion-shift-xs, 3px), 0);
+}
+
+/* 4. Dynamic Collection & Pill FLIP Choreography (DkAnimatedList) */
+.dk-list-motion-enter-active {
+  transition:
+    opacity var(--dk-duration-fast, 155ms) var(--dk-ease-out-smooth),
+    transform var(--dk-duration-fast, 155ms) var(--dk-ease-out-smooth);
+}
+.dk-list-motion-leave-active {
+  transition:
+    opacity var(--dk-duration-exit, 90ms) var(--dk-ease-exit),
+    transform var(--dk-duration-exit, 90ms) var(--dk-ease-exit);
+}
+.dk-list-motion-enter-from,
+.dk-list-motion-leave-to {
+  opacity: 0;
+  transform: scale(0.96);
+}
+.dk-list-motion-move {
+  transition: transform var(--dk-duration-fast, 155ms) var(--dk-ease-out-smooth);
+}
+
+/* 5. Keyframes for standalone arrival, subtle refresh luminosity pulse & skeleton shimmer */
+@keyframes dk-page-arrive {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--dk-motion-shift-sm, 6px), 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes dk-content-settle {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--dk-motion-shift-xs, 3px), 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes dk-refresh-settle {
+  0% {
+    background-color: var(--dk-surface-refresh-pulse, color-mix(in srgb, var(--md-sys-color-primary) 5%, transparent));
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes dk-refresh-crystallize {
+  0% {
+    opacity: 0.68;
+    transform: translate3d(0, 2px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes dk-shimmer-wave {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: -100% 50%;
+  }
+}
+
+@keyframes dk-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.44;
+  }
+}
+
+/* 6. KIRAKIRA-Cerasus Day/Night Circular View Transition Layering
+   Light is always the top circular aperture:
+   - 'spread' (dark -> light): ::view-transition-new(root) sits on top and radiates circle(0px -> endRadius)
+   - 'contract' (light -> dark): ::view-transition-old(root) sits on top and contracts circle(endRadius -> 0px) */
+:root[data-dk-theme-vt]::view-transition {
+  pointer-events: none;
+}
+:root[data-dk-theme-vt]::view-transition-group(root) {
+  animation: none;
+}
+:root[data-dk-theme-vt]::view-transition-image-pair(root) {
+  isolation: isolate;
+}
+:root[data-dk-theme-vt]::view-transition-old(root),
+:root[data-dk-theme-vt]::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+  display: block;
+}
+:root[data-dk-theme-vt='spread']::view-transition-old(root),
+:root[data-dk-theme-vt='contract']::view-transition-new(root) {
+  z-index: 1;
+}
+:root[data-dk-theme-vt='spread']::view-transition-new(root) {
+  z-index: 2147483647;
+  clip-path: circle(0px at var(--dk-vt-x, 50%) var(--dk-vt-y, 50%));
+}
+:root[data-dk-theme-vt='contract']::view-transition-old(root) {
+  z-index: 2147483647;
+}

@@ -1,0 +1,121 @@
+# No implicit downloads or upgrades. Cargo.lock pins all Rust dependencies.
+# check records SHA256 of installed executables. apply refuses changed files.
+[go]
+version = "1.27.2"
+metadata_url = "https://go.dev/dl/?mode=json&include=all"
+
+[device-geodata]
+version = "2026-11"
+city_url = "https://download.db-ip.com/free/dbip-city-lite-2026-11.mmdb.gz"
+city_sha256 = "b69c625515f636ac92112b71df26bb92a5748f648c79bad124ecd9ba1c97bf4a"
+
+[xray]
+repository = "https://github.com/XTLS/Xray-core"
+version = "26.12.22"
+ref = "v26.12.22"
+linux_amd64_url = "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip"
+linux_amd64_archive_sha256 = "70d9c5eaee8950b117c1a00ee118ae1e65d3bfd4217c7447a4b37b0cb9d7d34e"
+linux_arm64_url = "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-arm64-v8a.zip"
+linux_arm64_archive_sha256 = "8285bb6947cd549abdee391ec022860bdf1230a410b4fc57bd2ecbedbe9c4bd6"
+
+[nginx]
+repository = "https://github.com/nginx/nginx"
+required_features = ["TLSv1.3", "http_v2", "http_v3"]
+pin_policy = "installed-sha256-in-check-receipt"
+
+[mihomo]
+version = "1.19.36"
+linux_amd64_url = "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-amd64-compatible-v1.19.36.gz"
+linux_amd64_archive_sha256 = "fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69"
+linux_arm64_url = "https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-arm64-v1.19.36.gz"
+linux_arm64_archive_sha256 = "8ded8c0519e8c10cecdc0e41f1317e798c47947f7337c91a562600ab3ce60925"
+
+[usque]
+repository = "https://github.com/Diniboy1123/usque"
+version = "5.0.0"
+ref = "v5.0.0"
+source_commit = "671805cc9fd54748ace416710c886d556fb33bd0"
+required_mode = "nativetun"
+pin_policy = "installed-sha256-in-check-receipt"
+
+[acme]
+repository = "https://github.com/acmesh-official/acme.sh"
+version = "3.1.8"
+ref = "3.1.8"
+source_commit = "b97f768379c96213161ff2f8d2ae8a67dbf0411b"
+policy = "operator-provisioned; never executed by render/apply"
+
+[geodata]
+repository = "https://github.com/Loyalsoldier/v2ray-rules-dat"
+version = "202612290344"
+geoip_url = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/202612290344/geoip.dat"
+geoip_sha256 = "ee2eef2e340ee28729eb2a81929e20fc4662a98151f893f1a04bf4b275606ffc"
+geosite_url = "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/download/202612290344/geosite.dat"
+geosite_sha256 = "ec84273c9e8512618f0d0afd3b582034b35748b64d903990ba48eb7e9af694dd"
+
+[librespeed]
+repository = "https://github.com/librespeed/speedtest-go"
+version = "1.1.6"
+source_commit = "7bbfadeeed710500752496f952bbcfb66ab3bdb9"
+linux_amd64_url = "https://github.com/librespeed/speedtest-go/releases/download/v1.1.6/speedtest-go_1.1.6_linux_amd64.tar.gz"
+linux_amd64_archive_sha256 = "50b778d6ae582b1af9e8f8c4c8ce5f14878e645582691dbf54f659f093ac8cc5"
+linux_amd64_binary_sha256 = "b6f484aef51f9da526fa72877eb0bab773c0917a38f61b2a5699f75e5dd50d9c"
+linux_arm64_url = "https://github.com/librespeed/speedtest-go/releases/download/v1.1.6/speedtest-go_1.1.6_linux_arm64.tar.gz"
+linux_arm64_archive_sha256 = "10c9119eb164838b6738a8d6c75e69c7cc8f7c1fafa9d1a2127dd066971ab4e8"
+linux_arm64_binary_sha256 = "41649fb1404462a5b976791fec606a36d59d1f6d75168b878fdc7c8b22e597a0"
+archive_member = "speedtest-backend"
+
+[openlist]
+repository = "https://github.com/OpenListTeam/OpenList"
+version = "4.2.7"
+source_commit = "3b28270a4066ea52943a69ecddd850d83f7e8bdc"
+linux_amd64_url = "https://github.com/OpenListTeam/OpenList/releases/download/v4.2.7/openlist-linux-amd64.tar.gz"
+linux_amd64_archive_sha256 = "e9ab57a1572401836c9edfa92697d9c69f330c0172dd97b2698a9839a367ba7c"
+linux_amd64_binary_sha256 = "08db73b0563e50c4a6716554a08a11305bf6dd0c5d580e7ca53eb524b0b797a7"
+linux_arm64_url = "https://github.com/OpenListTeam/OpenList/releases/download/v4.2.7/openlist-linux-arm64.tar.gz"
+linux_arm64_archive_sha256 = "119e583bacc92339017364eb67029c2c506df334f4c78a1b3c1f89230f3db35f"
+linux_arm64_binary_sha256 = "de305086396a241069098918b79dfed363c52811f126a8376cf8fd56843e5ec5"
+archive_member = "openlist"
+
+[sing-box]
+repository = "https://github.com/SagerNet/sing-box"
+version = "1.14.12"
+source_commit = "68c269c0f816ab3740a29f8531ba44e56694506"
+linux_amd64_url = "https://github.com/SagerNet/sing-box/releases/download/v1.14.12/sing-box-1.14.12-linux-amd64.tar.gz"
+linux_amd64_archive_sha256 = "46c37c49897680f296d2af2b142ddc02fce6f9db139ffbf51b61389f6c22be2a"
+linux_amd64_binary_sha256 = "e65b2468a3da341e2e12f0497014d3ce8456d512483f512f4e629721e61ebe0c"
+linux_amd64_archive_member = "sing-box-1.14.12-linux-amd64/sing-box"
+linux_arm64_url = "https://github.com/SagerNet/sing-box/releases/download/v1.14.12/sing-box-1.14.12-linux-arm64.tar.gz"
+linux_arm64_archive_sha256 = "7dcf7445d816d8a0069255625a70836bb1ff5750c7422d8a13ce74c0a3a19ff6"
+linux_arm64_binary_sha256 = "25f3bfbd90da712229163f835ad8e786cf530453e6ea63bbeba838fd1a0cd586"
+linux_arm64_archive_member = "sing-box-1.14.12-linux-arm64/sing-box"
+
+[xray-masque]
+repository = "https://github.com/XTLS/Xray-core"
+version = "26.10.21"
+source_commit = "1b1647cd9ddf0abc34b981d4611fc03bcac1ca74"
+go_version = "1.27.2"
+patch_sha256 = "2547422a7509595e7b2bacb1bd39d33a2a1cc7285536608549494834329c77d8"
+linux_amd64_binary_sha256 = "1eb12cfbbb9bb704c67e5bfb8fe34d7cfcfc66c12e7f9d97d5d273c1a7895191"
+linux_arm64_binary_sha256 = "793b8c84539cbacef5ef14fb8f5d7a3e330776df07a6f52f6ce0aaa59592095d"
+
+[xray-amneziawg]
+repository = "https://github.com/XTLS/Xray-core"
+version = "26.10.21"
+source_commit = "1b1647cd9ddf0abc34b981d4611fc03bcac1ca74"
+go_version = "1.27.2"
+amneziawg_version = "3.1.20260828"
+amneziawg_source_commit = "b5928efb6ca19f0153958460c3d141f04abc5c2e"
+patch_sha256 = "05818b5bd743da21ed520b6ba7378c6a58c2d53901ab64a5dc1a2df37eaa0d5d"
+parameters_sha256 = "3c665f1c14ae9fe71c087b7bb75ac40ae88b0ca32e4b3c84700f592d7f1d61c5"
+linux_amd64_binary_sha256 = "8c263ee556dfa4e198be07a0912885a784d5c41c6792b08e37b7650fb7f85a92"
+linux_arm64_binary_sha256 = "f8384dc6b6e72ecd44d367813778f3bf6ceb3c1be53b4c48fe7aee77a59719dc"
+
+[mtg-multi]
+repository = "https://github.com/MHSanaei/mtg-multi"
+version = "1.16.1"
+source_commit = "a45ebefed80e16949426381ef53fb5f1c1e4958d"
+go_version = "1.27.3"
+patch_sha256 = "e511c2799f06acffdfcefc3b020a436ec61fd00ceef56c17da3e7f6dbd29e319"
+linux_amd64_binary_sha256 = "575f0f9380c37920f94f7d27561fdb1462ace391f537b6a0c0d530a4f23e2cd8"
+linux_arm64_binary_sha256 = "51f4d07842549b580f7727c757288c26ba7eb675d92f5b35c2dc3f2dca796f43"

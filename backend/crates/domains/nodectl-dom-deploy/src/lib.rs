@@ -1,0 +1,714 @@
+#![forbid(unsafe_code)]
+
+//! Quadrant 3 autonomous domain leaf: preset-driven setup/deploy orchestration, upgrade downgrade-floor
+//! aggregation, and read-only node diagnostics (`doctor` / `status` / `migrate`).
+//!
+//! Zero direct dependencies on `clap`, TTY syscalls, or concrete presets: consumes `PromptPort`,
+//! `PresetProvider`, `HostNetworkPort`, `KeyGeneratorPort`, and `DowngradeFloorContributor` via
+//! dependency injection.
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use nodectl_contracts::{
+    Config, DowngradeFloorContributor, PresetProvider, PresetSeed, Secrets, ValidatedConfig,
+    api_dto::{SetupInitRequest, SetupInitResponse, SetupStatusResponse},
+    config::domain as is_valid_domain,
+    ports::{HostNetworkPort, KeyGeneratorPort, PromptPort, SetupPort, UpgradeStatusPort},
+    spi::RenderContributor,
+};
+use nodectl_kernel::{
+    DomainError, ErrorCode, digest_bytes,
+    fs_atomic::{atomic_write, private_dir},
+};
+use nodectl_sys_store::ReleaseStore;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Arc};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeploymentPlan {
+    pub preset: String,
+    pub digest: String,
+    pub config: Config,
+}
+
+pub struct DeployDomain {
+    store: ReleaseStore,
+    presets: Vec<Arc<dyn PresetProvider>>,
+    downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>>,
+    render_contributors: Vec<Arc<dyn RenderContributor>>,
+    key_generator: Option<Arc<dyn KeyGeneratorPort>>,
+    network: Option<Arc<dyn HostNetworkPort>>,
+}
+
+impl DeployDomain {
+    pub fn new(
+        store: ReleaseStore,
+        presets: Vec<Arc<dyn PresetProvider>>,
+        downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>>,
+        render_contributors: Vec<Arc<dyn RenderContributor>>,
+        key_generator: Option<Arc<dyn KeyGeneratorPort>>,
+        network: Option<Arc<dyn HostNetworkPort>>,
+    ) -> Self {
+        Self {
+            store,
+            presets,
+            downgrade_floors,
+            render_contributors,
+            key_generator,
+            network,
+        }
+    }
+
+    pub fn preset(&self, id: &str) -> Result<Arc<dyn PresetProvider>, DomainError> {
+        self.presets
+            .iter()
+            .find(|p| p.descriptor().id == id)
+            .cloned()
+            .ok_or_else(|| DomainError::new(ErrorCode::NotFound, format!("unknown preset `{id}`")))
+    }
+
+    pub fn default_preset(&self) -> Result<Arc<dyn PresetProvider>, DomainError> {
+        self.presets
+            .iter()
+            .find(|p| p.descriptor().default_active)
+            .or_else(|| self.presets.first())
+            .cloned()
+            .ok_or_else(|| DomainError::new(ErrorCode::Internal, "no deployment preset registered"))
+    }
+
+    pub fn list_presets(&self) -> Vec<nodectl_contracts::PresetDescriptor> {
+        self.presets.iter().map(|p| p.descriptor()).collect()
+    }
+
+    /// Derive `(primary_domain, reality_domain)` from a minimal domain input.
+    ///
+    /// - A 2-label root domain like `example.com` derives `<primary_prefix>.example.com` and
+    ///   `<reality_prefix>.example.com`.
+    /// - A 3+ label FQDN like `node.example.com` is used directly as the primary domain and
+    ///   derives `<reality_prefix>.example.com` unless `reality_override` is supplied.
+    pub fn derive_domains(
+        provider: &dyn PresetProvider,
+        raw_domain: &str,
+        reality_override: Option<&str>,
+    ) -> Result<(String, String), DomainError> {
+        let normalized = raw_domain.trim().to_ascii_lowercase();
+        if !is_valid_domain(&normalized) {
+            return Err(DomainError::validation(
+                "domain must be a valid lowercase DNS hostname (e.g. example.com)",
+            ));
+        }
+        let defaults = provider.wizard_defaults();
+        let labels: Vec<&str> = normalized.split('.').collect();
+        let (primary, base_root) = if labels.len() == 2 {
+            (
+                format!("{}.{normalized}", defaults.primary_prefix),
+                normalized.clone(),
+            )
+        } else {
+            let root = labels[1..].join(".");
+            (normalized.clone(), root)
+        };
+        let reality = match reality_override.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit) => {
+                let lower = explicit.to_ascii_lowercase();
+                if !is_valid_domain(&lower) {
+                    return Err(DomainError::validation(
+                        "reality_domain must be a valid lowercase DNS hostname",
+                    ));
+                }
+                lower
+            }
+            None => {
+                let candidate = format!("{}.{base_root}", defaults.reality_prefix);
+                if candidate == primary {
+                    format!("edge.{base_root}")
+                } else {
+                    candidate
+                }
+            }
+        };
+        if primary == reality {
+            return Err(DomainError::validation(
+                "primary domain and REALITY domain must be distinct",
+            ));
+        }
+        Ok((primary, reality))
+    }
+
+    /// Generate fresh cryptographic secrets (UUIDs, x25519 REALITY keypair, short_id) + random transport paths.
+    pub fn initialize_from_preset(
+        &self,
+        preset_id: Option<&str>,
+        seed: &PresetSeed,
+        execute: bool,
+    ) -> Result<DeploymentPlan, DomainError> {
+        let provider = match preset_id {
+            Some(id) => self.preset(id)?,
+            None => self.default_preset()?,
+        };
+        let mut config = provider.materialize(seed);
+        config.canonicalize_ips();
+
+        // Replace placeholder paths with high-entropy non-identifying routes.
+        let rand_hex = || {
+            let mut b = [0u8; 8];
+            rand::rngs::OsRng.fill_bytes(&mut b);
+            hex::encode(b)
+        };
+        config.transport.xhttp.path = format!("/assets/modules/{}/stream/", rand_hex());
+        config.transport.ws.path = format!("/api/events/{}/channel", rand_hex());
+        config.transport.reality.path = format!("/assets/modules/{}/stream/", rand_hex());
+
+        let mut priv_bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut priv_bytes);
+        if priv_bytes == [0; 32] {
+            priv_bytes[0] = 1;
+        }
+        let mut short_bytes = [0u8; 8];
+        rand::rngs::OsRng.fill_bytes(&mut short_bytes);
+        let mut secrets = Secrets {
+            xhttp_uuid: Uuid::new_v4().to_string(),
+            ws_uuid: Uuid::new_v4().to_string(),
+            reality_uuid: Uuid::new_v4().to_string(),
+            reality_private_key: URL_SAFE_NO_PAD.encode(priv_bytes),
+            reality_short_id: hex::encode(short_bytes),
+            vless: None,
+            upstreams: BTreeMap::new(),
+        };
+
+        if config.encrypted() {
+            if let Some(keygen) = &self.key_generator
+                && keygen.is_available(&config)
+            {
+                secrets.vless = Some(keygen.generate_vless_encryption(&config)?);
+            } else {
+                // Allow pure structural setup when Xray binary is not yet installed on target.
+                config.vless = None;
+            }
+        }
+
+        let validated = ValidatedConfig::try_new(config.clone(), secrets)?;
+        let raw_plan = serde_json::to_vec(&config)
+            .map_err(|e| DomainError::new(ErrorCode::Internal, "encode plan").with_source(e))?;
+        let digest = digest_bytes(&raw_plan);
+
+        if execute {
+            self.store.save_inputs(&validated)?;
+        }
+
+        Ok(DeploymentPlan {
+            preset: provider.descriptor().id,
+            digest,
+            config,
+        })
+    }
+
+    /// Streamlined interactive prompt collecting only minimal domain (+ IP fallback if ambiguous).
+    pub fn wizard_seed(
+        &self,
+        preset_id: Option<&str>,
+        prompt: &dyn PromptPort,
+    ) -> Result<PresetSeed, DomainError> {
+        let provider = match preset_id {
+            Some(id) => self.preset(id)?,
+            None => self.default_preset()?,
+        };
+        let raw_domain = prompt.text("Domain (e.g. example.com)", None)?;
+        let (primary, reality) = Self::derive_domains(provider.as_ref(), &raw_domain, None)?;
+        let detected = self
+            .network
+            .as_ref()
+            .and_then(|net| net.detect_public_ips().ok())
+            .unwrap_or_default();
+        let ipv4 = if detected.ipv4.len() == 1 {
+            detected.ipv4[0].clone()
+        } else {
+            prompt.text("Public IPv4", detected.ipv4.first().map(String::as_str))?
+        };
+        let ipv6 = if detected.ipv6.len() == 1 {
+            detected.ipv6[0].clone()
+        } else {
+            String::new()
+        };
+        Ok(PresetSeed {
+            domain: primary,
+            reality_domain: reality,
+            ipv4,
+            ipv6,
+            enable_warp: false,
+            enable_cn_warp: false,
+            enable_web_services: false,
+            enable_shared_console: true,
+            enable_vless_encryption: false,
+        })
+    }
+
+    /// Aggregate minimum safe downgrade version across all registered `DowngradeFloorContributor`s.
+    pub fn minimum_downgrade_version(&self) -> Result<(u32, u32, u32), DomainError> {
+        let mut floor = (0u32, 6u32, 5u32);
+        for contributor in &self.downgrade_floors {
+            if let Some(candidate) = contributor.minimum_version(&self.store.state_dir)?
+                && candidate > floor
+            {
+                floor = candidate;
+            }
+        }
+        Ok(floor)
+    }
+
+    pub fn render_current(&self) -> Result<String, DomainError> {
+        nodectl_render::render_to_store(&self.store, &self.render_contributors)
+    }
+
+    pub fn status_report(&self) -> Value {
+        let configured = self.store.load_validated_inputs().is_ok();
+        let current = self.store.pointer_raw("current").ok().flatten();
+        let previous = self.store.pointer_raw("previous").ok().flatten();
+        let dirty: Vec<&str> = [
+            "transaction.json",
+            "deployment.json",
+            "uninstall.json",
+            "admin-input.json",
+        ]
+        .into_iter()
+        .filter(|name| self.store.state_dir.join(name).exists())
+        .collect();
+        json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "configured": configured,
+            "current_release": current,
+            "previous_release": previous,
+            "recovery_required": !dirty.is_empty(),
+            "dirty_journals": dirty,
+            "presets": self.list_presets().into_iter().map(|p| p.id).collect::<Vec<_>>(),
+        })
+    }
+}
+
+impl SetupPort for DeployDomain {
+    fn setup_status(&self) -> Result<SetupStatusResponse, DomainError> {
+        let existing = self.store.load_validated_inputs().ok();
+        let current_release = self.store.pointer_raw("current").ok().flatten();
+        let detected = self
+            .network
+            .as_ref()
+            .and_then(|net| net.detect_public_ips().ok())
+            .unwrap_or_default();
+        let default_preset = self
+            .default_preset()
+            .map(|p| p.descriptor().id)
+            .unwrap_or_else(|_| "generic".into());
+        Ok(SetupStatusResponse {
+            configured: existing.is_some(),
+            current_domain: existing.map(|v| v.config().node.domain.clone()),
+            current_release,
+            default_preset,
+            presets: self.list_presets(),
+            detected_ipv4: detected.ipv4,
+            detected_ipv6: detected.ipv6,
+        })
+    }
+
+    fn initialize_minimal(&self, req: &SetupInitRequest) -> Result<SetupInitResponse, DomainError> {
+        if self.store.load_raw_inputs().is_ok() {
+            return Err(DomainError::new(
+                ErrorCode::Conflict,
+                "node configuration already exists; edit via config center instead of re-initializing",
+            ));
+        }
+        let provider = match req.preset.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(id) => self.preset(id)?,
+            None => self.default_preset()?,
+        };
+        let (primary, reality) = Self::derive_domains(
+            provider.as_ref(),
+            &req.domain,
+            req.reality_domain.as_deref(),
+        )?;
+        let detected = self
+            .network
+            .as_ref()
+            .and_then(|net| net.detect_public_ips().ok())
+            .unwrap_or_default();
+        let ipv4 = match req.ipv4.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit) => explicit.to_owned(),
+            None if detected.ipv4.len() == 1 => detected.ipv4[0].clone(),
+            None if detected.ipv4.len() > 1 => {
+                return Err(DomainError::validation(
+                    "multiple public IPv4 addresses detected; specify ipv4 explicitly",
+                ));
+            }
+            None => {
+                return Err(DomainError::validation(
+                    "could not auto-detect public IPv4; specify ipv4 explicitly",
+                ));
+            }
+        };
+        let ipv6 = match req.ipv6.as_deref() {
+            Some(explicit) => explicit.trim().to_owned(),
+            None if detected.ipv6.len() == 1 => detected.ipv6[0].clone(),
+            None => String::new(),
+        };
+
+        let seed = PresetSeed {
+            domain: primary,
+            reality_domain: reality,
+            ipv4,
+            ipv6,
+            enable_warp: false,
+            enable_cn_warp: false,
+            enable_web_services: false,
+            enable_shared_console: true,
+            enable_vless_encryption: false,
+        };
+
+        if !req.execute {
+            let plan = self.initialize_from_preset(Some(&provider.descriptor().id), &seed, false)?;
+            return Ok(SetupInitResponse {
+                preset: plan.preset,
+                digest: plan.digest,
+                executed: false,
+                release_id: None,
+                config: plan.config,
+                dns_token_saved: false,
+            });
+        }
+
+        let _lock = self.store.lock()?;
+        if self.store.load_raw_inputs().is_ok() {
+            return Err(DomainError::new(
+                ErrorCode::Conflict,
+                "node configuration appeared concurrently",
+            ));
+        }
+
+        let plan = self.initialize_from_preset(Some(&provider.descriptor().id), &seed, true)?;
+
+        let mut dns_token_saved = false;
+        if let Some(token) = req
+            .cloudflare_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            if token.chars().any(char::is_control) {
+                return Err(DomainError::validation("invalid Cloudflare API token"));
+            }
+            let cred_dir = self.store.config_dir.join("credentials");
+            private_dir(&cred_dir)?;
+            atomic_write(&cred_dir.join("cloudflare-token"), token.as_bytes())?;
+            dns_token_saved = true;
+        }
+        if let Some(email) = req
+            .acme_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            let cred_dir = self.store.config_dir.join("credentials");
+            private_dir(&cred_dir)?;
+            atomic_write(&cred_dir.join("acme-email"), email.as_bytes())?;
+        }
+
+        let release_id = self.render_current()?;
+
+        Ok(SetupInitResponse {
+            preset: plan.preset,
+            digest: plan.digest,
+            executed: true,
+            release_id: Some(release_id),
+            config: plan.config,
+            dns_token_saved,
+        })
+    }
+}
+
+impl UpgradeStatusPort for DeployDomain {
+    fn upgrade_pending(&self) -> bool {
+        self.store
+            .state_dir
+            .join("admin/version-switch.json")
+            .exists()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodectl_contracts::{
+        PresetDescriptor, SafetyPolicy,
+        config::{
+            Clients, Config, EncryptionPair, EncryptionSecrets, Node, Ports, Reality, Runtime, Tls,
+            Transport, Vless, Warp, Website, Ws, Xhttp,
+        },
+        ports::DetectedHostIps,
+        spi::WizardDefaults,
+    };
+    use std::path::Path;
+
+    struct FakePreset;
+    impl PresetProvider for FakePreset {
+        fn descriptor(&self) -> PresetDescriptor {
+            PresetDescriptor {
+                id: "test".into(),
+                display_name: "Test Preset".into(),
+                summary: "Synthetic test preset".into(),
+                default_active: true,
+                policy: SafetyPolicy::standard(),
+            }
+        }
+        fn wizard_defaults(&self) -> WizardDefaults {
+            WizardDefaults {
+                primary_prefix: "speedtest".into(),
+                reality_prefix: "files".into(),
+                http_port: 80,
+                https_port: 443,
+                reality_port: 8443,
+                xhttp_weight: 60,
+                ws_weight: 20,
+                reality_weight: 20,
+            }
+        }
+        fn default_safety_policy(&self) -> SafetyPolicy {
+            SafetyPolicy::standard()
+        }
+        fn materialize(&self, seed: &PresetSeed) -> Config {
+            let mut fingerprint_weights = BTreeMap::new();
+            fingerprint_weights.insert("chrome".into(), 5);
+            Config {
+                schema_version: 1,
+                node: Node {
+                    domain: seed.domain.clone(),
+                    aliases: Vec::new(),
+                    reality_domain: seed.reality_domain.clone(),
+                    ipv4: seed.ipv4.clone(),
+                    ipv6: seed.ipv6.clone(),
+                },
+                ports: Ports {
+                    http: 80,
+                    https: 443,
+                    reality: 8443,
+                },
+                transport: Transport {
+                    xhttp: Xhttp {
+                        path: "/assets/modules/01/stream/".into(),
+                        mode: "stream-one".into(),
+                        socket: "/tmp/vless-xhttp.socket".into(),
+                    },
+                    ws: Ws {
+                        path: "/api/events/02/channel".into(),
+                        socket: "/tmp/vless-ws.socket".into(),
+                    },
+                    reality: Reality {
+                        path: "/assets/modules/03/stream/".into(),
+                        mode: "stream-one".into(),
+                    },
+                },
+                tls: Tls {
+                    protocols: vec!["TLSv1.3".into()],
+                    http2: true,
+                    http3: true,
+                    alt_svc_max_age: 86400,
+                    domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                    ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+                },
+                website: Website {
+                    root: "/var/www/html".into(),
+                    reserved_paths: vec!["/.well-known/".into()],
+                },
+                runtime: Runtime {
+                    xray_binary: "/usr/local/bin/xray".into(),
+                    nginx_binary: "/usr/sbin/nginx".into(),
+                    usque_binary: "/usr/local/bin/usque".into(),
+                    xray_user: "xray".into(),
+                    nginx_user: "www-data".into(),
+                    log_root: "/var/log".into(),
+                },
+                clients: Clients {
+                    xhttp_weight: 60,
+                    ws_weight: 20,
+                    reality_weight: 20,
+                    fingerprint_weights,
+                },
+                warp: Warp {
+                    enabled: false,
+                    config_file: "/etc/usque/config.json".into(),
+                    take_over_default_route: false,
+                },
+                vless: seed
+                    .enable_vless_encryption
+                    .then_some(Vless { encryption: true }),
+                distribution: None,
+                cn_warp: None,
+                web_services: None,
+                management: None,
+                auth_portal: None,
+                shared_console: seed.enable_shared_console,
+                preset: Some("test".into()),
+                policy: Some(SafetyPolicy::standard()),
+            }
+        }
+    }
+
+    struct FakeKeygen {
+        available: bool,
+    }
+    impl KeyGeneratorPort for FakeKeygen {
+        fn is_available(&self, _config: &Config) -> bool {
+            self.available
+        }
+        fn generate_vless_encryption(
+            &self,
+            _config: &Config,
+        ) -> Result<EncryptionSecrets, DomainError> {
+            let pair = |seed: u8| EncryptionPair {
+                decryption: format!(
+                    "mlkem768x25519plus.native.600s.{}",
+                    URL_SAFE_NO_PAD.encode([seed; 64])
+                ),
+                encryption: format!(
+                    "mlkem768x25519plus.native.0rtt.{}",
+                    URL_SAFE_NO_PAD.encode([seed; 1184])
+                ),
+            };
+            Ok(EncryptionSecrets {
+                xhttp: pair(1),
+                ws: pair(2),
+                reality: pair(3),
+            })
+        }
+    }
+
+    struct FakeNetwork(DetectedHostIps);
+    impl HostNetworkPort for FakeNetwork {
+        fn detect_public_ips(&self) -> Result<DetectedHostIps, DomainError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    struct FakeFloor((u32, u32, u32));
+    impl DowngradeFloorContributor for FakeFloor {
+        fn id(&self) -> &'static str {
+            "fake-floor"
+        }
+        fn minimum_version(
+            &self,
+            _state_dir: &Path,
+        ) -> Result<Option<(u32, u32, u32)>, DomainError> {
+            Ok(Some(self.0))
+        }
+    }
+
+    #[test]
+    fn keygen_available_populates_vless_secrets_and_unavailable_defers_cleanly() {
+        let seed = PresetSeed {
+            domain: "edge.example.com".into(),
+            reality_domain: "files.example.com".into(),
+            ipv4: "203.0.113.10".into(),
+            ipv6: String::new(),
+            enable_warp: false,
+            enable_cn_warp: false,
+            enable_web_services: false,
+            enable_shared_console: true,
+            enable_vless_encryption: true,
+        };
+
+        let tmp1 = tempfile::tempdir().unwrap();
+        let dom_available = DeployDomain::new(
+            ReleaseStore::new(tmp1.path().join("cfg"), tmp1.path().join("state")).unwrap(),
+            vec![Arc::new(FakePreset)],
+            vec![Arc::new(FakeFloor((0, 14, 0)))],
+            vec![],
+            Some(Arc::new(FakeKeygen { available: true })),
+            None,
+        );
+        let plan = dom_available
+            .initialize_from_preset(None, &seed, true)
+            .unwrap();
+        assert!(plan.config.encrypted());
+        assert_eq!(
+            dom_available.minimum_downgrade_version().unwrap(),
+            (0, 14, 0)
+        );
+
+        let tmp2 = tempfile::tempdir().unwrap();
+        let dom_unavailable = DeployDomain::new(
+            ReleaseStore::new(tmp2.path().join("cfg"), tmp2.path().join("state")).unwrap(),
+            vec![Arc::new(FakePreset)],
+            vec![],
+            vec![],
+            Some(Arc::new(FakeKeygen { available: false })),
+            None,
+        );
+        let deferred = dom_unavailable
+            .initialize_from_preset(None, &seed, true)
+            .unwrap();
+        assert!(!deferred.config.encrypted());
+        assert_eq!(
+            dom_unavailable.minimum_downgrade_version().unwrap(),
+            (0, 6, 5)
+        );
+    }
+
+    #[test]
+    fn minimal_setup_requires_only_domain_with_auto_detected_ip_and_blocks_overwrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let net = Arc::new(FakeNetwork(DetectedHostIps {
+            ipv4: vec!["203.0.113.42".into()],
+            ipv6: vec!["2001:db8::42".into()],
+        }));
+        let dom = DeployDomain::new(
+            ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap(),
+            vec![Arc::new(FakePreset)],
+            vec![],
+            vec![],
+            None,
+            Some(net),
+        );
+
+        let status = dom.setup_status().unwrap();
+        assert!(!status.configured);
+        assert_eq!(status.detected_ipv4, vec!["203.0.113.42"]);
+
+        let res = dom
+            .initialize_minimal(&SetupInitRequest {
+                domain: "example.com".into(),
+                preset: None,
+                reality_domain: None,
+                ipv4: None,
+                ipv6: None,
+                cloudflare_token: None,
+                acme_email: None,
+                execute: true,
+            })
+            .unwrap();
+        assert!(res.executed);
+        assert!(res.release_id.is_some());
+        assert_eq!(res.config.node.domain, "speedtest.example.com");
+        assert_eq!(res.config.node.reality_domain, "files.example.com");
+        assert_eq!(res.config.node.ipv4, "203.0.113.42");
+        assert_eq!(res.config.node.ipv6, "2001:db8::42");
+        assert!(!res.config.encrypted());
+
+        let after = dom.setup_status().unwrap();
+        assert!(after.configured);
+        assert_eq!(after.current_domain.as_deref(), Some("speedtest.example.com"));
+
+        // Second initialization must fail with Conflict.
+        let err = dom
+            .initialize_minimal(&SetupInitRequest {
+                domain: "other.com".into(),
+                preset: None,
+                reality_domain: None,
+                ipv4: None,
+                ipv6: None,
+                cloudflare_token: None,
+                acme_email: None,
+                execute: true,
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Conflict);
+    }
+}

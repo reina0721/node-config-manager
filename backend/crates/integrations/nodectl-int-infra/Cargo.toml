@@ -1,0 +1,19 @@
+[package]
+name = "nodectl-int-infra"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Quadrant 4 external infrastructure adapters: Cloudflare DNS v4, acme.sh certificate lifecycle, OS package/WARP provisioning, and Xray key generation"
+
+[dependencies]
+nodectl-contracts.workspace = true
+nodectl-kernel.workspace = true
+nodectl-sys-host.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

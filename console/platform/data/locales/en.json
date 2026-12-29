@@ -1,0 +1,9 @@
+{
+  "data": {
+    "localNode": "Local Node",
+    "peerSelector": "Target Node",
+    "jobRunning": "Running job {kind}",
+    "jobCompleted": "Job {kind} completed",
+    "jobFailed": "Job {kind} failed"
+  }
+}

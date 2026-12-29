@@ -1,0 +1,42 @@
+{
+  "access": {
+    "common": {
+      "refresh": "Refresh"
+    },
+    "nav": {
+      "inbounds": "Inbounds & Transports",
+      "clients": "Proxy Access Clients",
+      "share": "Subscription Share",
+      "export": "Client Profiles"
+    },
+    "inbounds": {
+      "title": "Inbounds & Transports",
+      "description": "Primary XHTTP/WS/REALITY transports, traffic weights, and optional runtime capabilities.",
+      "primaryDomain": "Primary Domain",
+      "realityDomain": "REALITY SNI Domain",
+      "xhttpPath": "XHTTP Path",
+      "wsPath": "WebSocket Path",
+      "realityPort": "REALITY Port"
+    },
+    "clients": {
+      "title": "Proxy Access Clients",
+      "description": "Manage client records, browser enrollment claims, revocations, and device profile links."
+    },
+    "share": {
+      "title": "Subscription Share (/nodes/)",
+      "description": "Loopback subscription distribution endpoint isolated under /nodes/.",
+      "endpoint": "Distribution Endpoint",
+      "enabled": "Distribution Enabled",
+      "active": "Active",
+      "inactive": "Disabled"
+    },
+    "export": {
+      "title": "Client Profile Export",
+      "description": "Deterministic profiles aligned with latest Clash (Mihomo v1.19.36) and Xray Core v26.12+.",
+      "download": "Download",
+      "formatWeighted": "Clash / Mihomo Full",
+      "formatMihomo": "Mihomo Provider",
+      "formatXray": "Xray v26.12+ JSON"
+    }
+  }
+}

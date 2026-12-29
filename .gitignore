@@ -1,10 +1,15 @@
 /target/
+/backend/target/
+/backend/.cache/
+/backend/*.cdx.json
+/console/node_modules/
+/console/.nuxt/
+/console/.output/
+/console/dist/
 /dist/
 /*.cdx.json
 /node.toml
 /secrets.json
-/config/node.toml
-/config/secrets.json
 /generated/
 /releases/
 /exports/
@@ -16,13 +21,5 @@
 **/cf-acme.env
 **/account.conf
 **/usque-config.json
-# Operator-provided reference script; audited locally, never shipped/executed.
-/tmp/usque_v0.2.0.sh.txt
-/tmp/console-web/
-/tmp/console-web-*
-/webui/node_modules/
-/webui/out/
-/webui/.next/
-/webui/test-results/
 tmp
 node_modules

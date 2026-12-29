@@ -1,0 +1,27 @@
+{
+  "overview": {
+    "nav": {
+      "title": "Node Overview",
+      "subtitle": "Live telemetry, active release & preset"
+    },
+    "page": {
+      "title": "Node Overview",
+      "description": "Real-time host telemetry, active preset, release pointer, and systemd unit health.",
+      "refresh": "Refresh"
+    },
+    "kpi": {
+      "status": "Deployment State",
+      "healthy": "Healthy",
+      "undeployed": "Not Deployed",
+      "preset": "Active Preset",
+      "cpu": "CPU Load",
+      "memory": "Memory"
+    },
+    "detail": {
+      "version": "Engine Version",
+      "release": "Current Release",
+      "disk": "Disk Usage",
+      "uptime": "Host Uptime"
+    }
+  }
+}

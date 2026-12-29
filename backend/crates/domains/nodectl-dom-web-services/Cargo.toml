@@ -1,0 +1,19 @@
+[package]
+name = "nodectl-dom-web-services"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Quadrant 3 autonomous domain: optional Landing Page, LibreSpeed, and OpenList lifecycle with colocated static assets and systemd templates"
+
+[dependencies]
+nodectl-contracts.workspace = true
+nodectl-kernel.workspace = true
+nodectl-render.workspace = true
+nodectl-sys-host.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

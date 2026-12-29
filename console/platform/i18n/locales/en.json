@@ -1,0 +1,35 @@
+{
+  "i18n": {
+    "switchLanguage": "Switch language",
+    "error": {
+      "bad_request": "Invalid request format",
+      "invalid_input": "One or more input fields are invalid",
+      "validation_failed": "Configuration validation failed",
+      "unauthorized": "Session expired or invalid credentials",
+      "csrf_denied": "CSRF token validation failed; reload and retry",
+      "origin_denied": "Origin header rejected by console security policy",
+      "forbidden": "Action forbidden",
+      "step_up_required": "Step-up unlock required before continuing",
+      "policy_violation": "Change violates active SafetyPolicy; relax policy or adjust fields",
+      "protected_field": "Protected field modified; unlock advanced mode (300s) to continue",
+      "immutable_boundary": "Immutable core boundary cannot be altered here",
+      "reserved_port": "Port conflicts with a reserved or managed service port",
+      "not_found": "Requested resource not found",
+      "not_deployed": "Node is not deployed yet; run initial setup first",
+      "conflict": "Operation conflicts with current node state",
+      "stale_revision": "Configuration changed on disk; refresh before re-previewing",
+      "busy": "Another transaction or apply job is currently running",
+      "interrupted_transaction": "Incomplete transaction detected; recover or rollback first",
+      "rate_limited": "Too many attempts; wait before retrying",
+      "peer_unreachable": "Target fleet peer is unreachable over HTTPS",
+      "peer_denied": "Target fleet peer denied the pairing token or scope",
+      "dependency_missing": "Required host runtime binary is missing or mismatched",
+      "runtime_failed": "Host runtime execution failed",
+      "rollback_incomplete": "Rollback completed with residual warnings; inspect services",
+      "downgrade_blocked": "Target version is below the minimum safe downgrade floor",
+      "io_error": "Host filesystem I/O error",
+      "internal": "Internal server error",
+      "network_unreachable": "Cannot reach nodectl admin daemon"
+    }
+  }
+}

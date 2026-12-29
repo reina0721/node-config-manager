@@ -1,0 +1,22 @@
+[package]
+name = "nodectl-sys-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Quadrant 1 host system adapter: safe subprocess/process-group execution, FD lease inheritance, systemd driver, /proc telemetry, locked artifact fetcher, and whitelisted public asset publisher"
+
+[dependencies]
+hex.workspace = true
+libc.workspace = true
+nodectl-contracts.workspace = true
+nodectl-kernel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

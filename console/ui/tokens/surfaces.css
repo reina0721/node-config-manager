@@ -1,0 +1,246 @@
+/* Layer 1B: Zero-Chroma Neutral Surface Ladder & OKLab Semantic Tokens (1:1 aligned with palette.ts) */
+
+:root {
+  --md-sys-color-primary: #f06e8e;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #fff0f2;
+  --md-sys-color-on-primary-container: #d05173;
+  --md-sys-color-secondary: #595959;
+  --md-sys-color-on-secondary: #ffffff;
+  --md-sys-color-secondary-container: #f0f0f0;
+  --md-sys-color-on-secondary-container: #262626;
+  --md-sys-color-tertiary: #f06e8e;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #fff0f2;
+  --md-sys-color-on-tertiary-container: #d05173;
+  --md-sys-color-error: #dc2626;
+  --md-sys-color-on-error: #ffffff;
+  --md-sys-color-error-container: #fef2f2;
+  --md-sys-color-on-error-container: #b91c1c;
+  --md-sys-color-background: #f6f6f6;
+  --md-sys-color-on-background: #1a1a1a;
+  --md-sys-color-surface: #f6f6f6;
+  --md-sys-color-on-surface: #1a1a1a;
+  --md-sys-color-surface-variant: #ededed;
+  --md-sys-color-on-surface-variant: #595959;
+  --md-sys-color-outline: #9e9e9e;
+  --md-sys-color-outline-variant: #e3e3e3;
+  --md-sys-color-shadow: #000000;
+  --md-sys-color-scrim: #000000;
+  --md-sys-color-inverse-surface: #212121;
+  --md-sys-color-inverse-on-surface: #fafafa;
+  --md-sys-color-inverse-primary: #f99caf;
+  --md-sys-color-surface-container-lowest: #ffffff;
+  --md-sys-color-surface-container-low: #f6f6f6;
+  --md-sys-color-surface-container: #f0f0f0;
+  --md-sys-color-surface-container-high: #e8e8e8;
+  --md-sys-color-surface-container-highest: #e0e0e0;
+
+  --dk-color-primary-hover: #f5849d;
+  --dk-color-primary-pressed: #d15f7b;
+  --dk-color-primary-strong: #d05173;
+  --dk-color-primary-soft: #fff0f2;
+
+  /* Semantic status accents */
+  --dk-security-container: #fef3c7;
+  --dk-on-security-container: #92400e;
+  --dk-maintenance-container: #eff6ff;
+  --dk-on-maintenance-container: #1e40af;
+  --dk-color-success: #059669;
+  --dk-color-on-success: #ffffff;
+  --dk-color-success-container: #ecfdf5;
+  --dk-color-warning: #b45309;
+  --dk-color-warning-container: #fffbeb;
+  --dk-color-info: #2563eb;
+  --dk-color-info-container: #eff6ff;
+
+  /* Distinct 5-plane semantic surfaces (clear tonal separation even in flat mode) */
+  --dk-surface-canvas: var(--md-sys-color-surface-container-low);
+  --dk-surface-card: var(--md-sys-color-surface-container-lowest);
+  --dk-surface-subtle: #f7f7f7;
+  --dk-surface-inset: var(--md-sys-color-surface-container);
+  --dk-surface-field: var(--md-sys-color-surface-container);
+  --dk-surface-overlay: var(--md-sys-color-surface-container-lowest);
+  --dk-surface-topbar-scrolled: color-mix(in srgb, var(--dk-surface-card) 84%, var(--dk-surface-canvas));
+  --dk-surface-refresh-pulse: color-mix(in srgb, var(--md-sys-color-primary) 5%, transparent);
+
+  --dk-skeleton-base: var(--md-sys-color-surface-container);
+  --dk-skeleton-highlight: var(--md-sys-color-surface-container-lowest);
+
+  --dk-scroll-thumb: color-mix(in srgb, var(--md-sys-color-on-surface) 22%, transparent);
+  --dk-tab-indicator-bg: #ffffff;
+  --dk-tab-indicator-shadow: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+
+  /* Sidebar tokens */
+  --dk-sidebar-surface: var(--md-sys-color-surface-container-lowest);
+  --dk-sidebar-on-surface: var(--md-sys-color-on-surface);
+  --dk-sidebar-muted: var(--md-sys-color-on-surface-variant);
+  --dk-sidebar-hover: rgba(15, 23, 42, 0.045);
+  --dk-sidebar-selected: var(--md-sys-color-primary-container);
+  --dk-sidebar-on-selected: var(--md-sys-color-on-primary-container);
+  --dk-sidebar-selected-icon: var(--md-sys-color-primary);
+  --dk-sidebar-operator-bg: #f6f6f6;
+  --dk-sidebar-logo-bg: var(--md-sys-color-primary);
+  --dk-sidebar-logo-fg: var(--md-sys-color-on-primary);
+  --dk-sidebar-brand-tag: var(--md-sys-color-primary);
+  --dk-sidebar-avatar-bg: var(--md-sys-color-primary-container);
+  --dk-sidebar-avatar-fg: var(--md-sys-color-on-primary-container);
+  --dk-sidebar-shadow: 1px 0 0 rgba(15, 23, 42, 0.05), 4px 0 18px rgba(15, 23, 42, 0.02);
+
+  /* Pure neutral surface shadows + KIRAKIRA-inspired primary accent micro-glow */
+  --dk-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.035), 0 3px 12px rgba(15, 23, 42, 0.035);
+  --dk-shadow-card-hover: 0 4px 10px rgba(15, 23, 42, 0.055), 0 10px 24px rgba(15, 23, 42, 0.07);
+  --dk-shadow-topbar: 0 1px 0 rgba(15, 23, 42, 0.05), 0 6px 18px rgba(15, 23, 42, 0.035);
+  --dk-shadow-overlay: 0 10px 30px rgba(15, 23, 42, 0.13), 0 1px 4px rgba(15, 23, 42, 0.06);
+  --dk-shadow-primary: 0 2px 8px color-mix(in srgb, var(--md-sys-color-primary) 26%, transparent);
+  --dk-shadow-primary-hover: 0 4px 14px color-mix(in srgb, var(--md-sys-color-primary) 34%, transparent);
+}
+
+:root[data-theme='dark'] {
+  --md-sys-color-primary: #f06e8e;
+  --md-sys-color-on-primary: #ffffff;
+  --md-sys-color-primary-container: #3c272b;
+  --md-sys-color-on-primary-container: #f896aa;
+  --md-sys-color-secondary: #a3a3a3;
+  --md-sys-color-on-secondary: #1a1a1a;
+  --md-sys-color-secondary-container: #2a2a2a;
+  --md-sys-color-on-secondary-container: #e5e5e5;
+  --md-sys-color-tertiary: #f06e8e;
+  --md-sys-color-on-tertiary: #ffffff;
+  --md-sys-color-tertiary-container: #3c272b;
+  --md-sys-color-on-tertiary-container: #f896aa;
+  --md-sys-color-error: #f87171;
+  --md-sys-color-on-error: #450a0a;
+  --md-sys-color-error-container: #3b1418;
+  --md-sys-color-on-error-container: #fca5a5;
+  --md-sys-color-background: #151515;
+  --md-sys-color-on-background: #f5f5f5;
+  --md-sys-color-surface: #151515;
+  --md-sys-color-on-surface: #f5f5f5;
+  --md-sys-color-surface-variant: #262626;
+  --md-sys-color-on-surface-variant: #a3a3a3;
+  --md-sys-color-outline: #737373;
+  --md-sys-color-outline-variant: #363636;
+  --md-sys-color-shadow: #000000;
+  --md-sys-color-scrim: #000000;
+  --md-sys-color-inverse-surface: #f5f5f5;
+  --md-sys-color-inverse-on-surface: #1a1a1a;
+  --md-sys-color-inverse-primary: #f06e8e;
+  --md-sys-color-surface-container-lowest: #101010;
+  --md-sys-color-surface-container-low: #151515;
+  --md-sys-color-surface-container: #1c1c1c;
+  --md-sys-color-surface-container-high: #222222;
+  --md-sys-color-surface-container-highest: #2b2b2b;
+
+  --dk-color-primary-hover: #f4819b;
+  --dk-color-primary-pressed: #ca5c77;
+  --dk-color-primary-strong: #f896aa;
+  --dk-color-primary-soft: #3c272b;
+
+  --dk-sidebar-surface: var(--md-sys-color-surface-container-lowest);
+  --dk-sidebar-hover: rgba(255, 255, 255, 0.055);
+  --dk-sidebar-operator-bg: #171717;
+  --dk-sidebar-shadow: 1px 0 0 rgba(255, 255, 255, 0.05);
+
+  --dk-surface-card: var(--md-sys-color-surface-container-high);
+  --dk-surface-subtle: #1b1b1b;
+  --dk-surface-inset: var(--md-sys-color-surface-container);
+  --dk-surface-field: var(--md-sys-color-surface-container-highest);
+  --dk-surface-overlay: var(--md-sys-color-surface-container-highest);
+  --dk-surface-topbar-scrolled: color-mix(in srgb, var(--dk-surface-card) 82%, var(--dk-surface-canvas));
+  --dk-surface-refresh-pulse: color-mix(in srgb, var(--md-sys-color-primary) 9%, transparent);
+
+  --dk-skeleton-base: var(--md-sys-color-surface-container);
+  --dk-skeleton-highlight: var(--md-sys-color-surface-container-highest);
+
+  --dk-tab-indicator-bg: #2f2f2f;
+  --dk-tab-indicator-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+
+  --dk-security-container: rgba(245, 158, 11, 0.18);
+  --dk-on-security-container: #fcd34d;
+  --dk-maintenance-container: rgba(59, 130, 246, 0.18);
+  --dk-on-maintenance-container: #93c5fd;
+  --dk-color-success: #34d399;
+  --dk-color-on-success: #062515;
+  --dk-color-success-container: rgba(16, 185, 129, 0.16);
+  --dk-color-warning: #fbbf24;
+  --dk-color-warning-container: rgba(245, 158, 11, 0.18);
+  --dk-color-info: #60a5fa;
+  --dk-color-info-container: rgba(59, 130, 246, 0.18);
+
+  --dk-shadow-card: 0 2px 6px rgba(0, 0, 0, 0.24), 0 6px 18px rgba(0, 0, 0, 0.2);
+  --dk-shadow-card-hover: 0 6px 14px rgba(0, 0, 0, 0.32), 0 12px 28px rgba(0, 0, 0, 0.26);
+  --dk-shadow-topbar: 0 1px 0 rgba(255, 255, 255, 0.05), 0 8px 22px rgba(0, 0, 0, 0.3);
+  --dk-shadow-overlay: 0 12px 36px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-sharp='true'] {
+  --dk-radius-scale: 0;
+}
+
+:root[data-colored-sidebar='true'] {
+  --dk-sidebar-surface: var(--md-sys-color-primary);
+  --dk-sidebar-on-surface: var(--md-sys-color-on-primary);
+  --dk-sidebar-muted: color-mix(in srgb, var(--md-sys-color-on-primary) 82%, transparent);
+  --dk-sidebar-hover: color-mix(in srgb, var(--md-sys-color-on-primary) 14%, transparent);
+  --dk-sidebar-selected: color-mix(in srgb, var(--md-sys-color-on-primary) 22%, transparent);
+  --dk-sidebar-on-selected: var(--md-sys-color-on-primary);
+  --dk-sidebar-selected-icon: var(--md-sys-color-on-primary);
+  --dk-sidebar-operator-bg: color-mix(in srgb, var(--md-sys-color-on-primary) 14%, transparent);
+  --dk-sidebar-logo-bg: var(--md-sys-color-on-primary);
+  --dk-sidebar-logo-fg: var(--md-sys-color-primary);
+  --dk-sidebar-brand-tag: color-mix(in srgb, var(--md-sys-color-on-primary) 88%, transparent);
+  --dk-sidebar-avatar-bg: var(--md-sys-color-on-primary);
+  --dk-sidebar-avatar-fg: var(--md-sys-color-primary);
+  --dk-sidebar-shadow: 0 0 24px color-mix(in srgb, var(--md-sys-color-primary) 30%, transparent);
+}
+
+:root[data-flat='true'] {
+  --dk-action-hover-offset: 0px;
+  --dk-shadow-overlay: none;
+  --dk-shadow-card: none;
+  --dk-shadow-card-hover: none;
+  --dk-shadow-topbar: none;
+  --dk-shadow-primary: none;
+  --dk-shadow-primary-hover: none;
+  --dk-sidebar-shadow: none;
+  --dk-tab-indicator-bg: var(--md-sys-color-primary-container);
+  --dk-tab-indicator-shadow: none;
+}
+
+/* Smooth transient surface interpolation exclusively during interactive theme/seed switches */
+:root[data-theme-transitioning='true'] :where(
+  body,
+  .dk-shell,
+  .dk-sidebar,
+  .dk-sidebar__operator,
+  .dk-topbar,
+  .dk-inset-canvas,
+  .dk-login-page,
+  .dk-setup-page,
+  .dk-elevated-card,
+  .dk-section,
+  .dk-banner,
+  .dk-code-block,
+  .dk-kbd,
+  .dk-table,
+  .dk-table__header,
+  .dk-table__footer,
+  .dk-tonal-row,
+  .dk-filter-bar,
+  .dk-field__surface,
+  .dk-select__trigger,
+  .dk-dialog,
+  .dk-dialog__actions,
+  .dk-drawer__panel,
+  .dk-drawer__header,
+  .dk-drawer__footer,
+  .dk-tabs-track,
+  .dk-tabs__indicator
+) {
+  transition:
+    background-color var(--dk-duration-base) var(--dk-ease-out-smooth),
+    color var(--dk-duration-base) var(--dk-ease-out-smooth),
+    border-color var(--dk-duration-base) var(--dk-ease-out-smooth),
+    box-shadow var(--dk-duration-base) var(--dk-ease-out-smooth);
+}

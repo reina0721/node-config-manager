@@ -1,0 +1,34 @@
+{
+  "traffic": {
+    "nav": {
+      "nodes": "上游出站节点",
+      "routing": "路由规则与模拟器",
+      "egress": "WARP 与出站网络",
+      "dns": "DNS 解析"
+    },
+    "nodes": {
+      "title": "上游出站与中转节点",
+      "description": "管理外部出站代理、链式出站配置与连通性探测。"
+    },
+    "routing": {
+      "title": "路由规则与实时匹配模拟",
+      "description": "在当前确定性路由引擎中实时演练入站流量的命中结果。",
+      "inbound": "入站标签",
+      "domain": "目标域名",
+      "ip": "目标 IP（可选）",
+      "port": "目标端口",
+      "simulate": "运行路由模拟",
+      "outbound": "命中出站",
+      "rule": "命中规则",
+      "defaultRule": "默认兜底"
+    },
+    "egress": {
+      "title": "WARP 与隔离出站网络",
+      "description": "非默认路由劫持的主 WARP、CN WARP 独立策略路由表与出站状态。"
+    },
+    "dns": {
+      "title": "DNS 解析配置",
+      "description": "受管上游 DNS 服务器、分流域名规则与查询策略。"
+    }
+  }
+}

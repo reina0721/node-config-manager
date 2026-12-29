@@ -1,0 +1,266 @@
+use nodectl_assemble::Assembly;
+use nodectl_contracts::PresetSeed;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+#[test]
+fn dmit_default_and_generic_preset_both_render_deterministically() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = Assembly::build(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+
+    // 1. Default DMIT preset initializes fully configured & renders clean snapshot.
+    let seed = PresetSeed {
+        domain: "speedtest.example.com".into(),
+        reality_domain: "files.example.com".into(),
+        ipv4: "203.0.113.10".into(),
+        ipv6: "2001:db8::10".into(),
+        enable_warp: true,
+        enable_cn_warp: true,
+        enable_web_services: true,
+        enable_shared_console: true,
+        enable_vless_encryption: false,
+    };
+    let plan = app
+        .deploy
+        .initialize_from_preset(None, &seed, true)
+        .unwrap();
+    assert_eq!(plan.preset, "dmit");
+    assert_eq!(plan.config.clients.xhttp_weight, 80);
+    assert!(plan.config.shared_console);
+
+    let release_id = app.deploy.render_current().unwrap();
+    assert_eq!(release_id.len(), 32);
+
+    // Verify rendered snapshot contains contributions from ALL autonomous domains!
+    let rel_dir = app.store.release_path(&release_id).unwrap();
+    let nginx = std::fs::read_to_string(rel_dir.join("nginx.conf")).unwrap();
+    let xray = std::fs::read_to_string(rel_dir.join("xray.json")).unwrap();
+    assert!(nginx.contains("/nodes/"), "dom-share contributed /nodes/");
+    assert!(
+        nginx.contains("/librespeed/"),
+        "dom-web-services contributed /librespeed/"
+    );
+    assert!(
+        nginx.contains("shared.d/*.conf"),
+        "shared console include present"
+    );
+    assert!(
+        xray.contains("cn-warp"),
+        "dom-cn-warp contributed cn-warp outbound"
+    );
+    assert!(rel_dir.join("systemd/usque-cn.service").exists());
+    assert!(rel_dir.join("systemd/nodectl-share.service").exists());
+    assert!(rel_dir.join("systemd/librespeed.service").exists());
+
+    // 2. Generic preset works identically without any DMIT coupling.
+    let tmp2 = tempfile::tempdir().unwrap();
+    let app2 = Assembly::build(tmp2.path().join("cfg"), tmp2.path().join("state")).unwrap();
+    let gplan = app2
+        .deploy
+        .initialize_from_preset(Some("generic"), &seed, true)
+        .unwrap();
+    assert_eq!(gplan.preset, "generic");
+    assert_eq!(gplan.config.clients.xhttp_weight, 60);
+    let grel = app2.deploy.render_current().unwrap();
+    assert_eq!(grel.len(), 32);
+}
+
+#[tokio::test]
+async fn live_admin_http_auth_step_up_presets_and_dual_prefix_contract() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = Assembly::build(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+    let seed = PresetSeed {
+        domain: "speedtest.example.com".into(),
+        reality_domain: "files.example.com".into(),
+        ipv4: "203.0.113.10".into(),
+        ipv6: String::new(),
+        enable_warp: false,
+        enable_cn_warp: false,
+        enable_web_services: false,
+        enable_shared_console: true,
+        enable_vless_encryption: false,
+    };
+    app.deploy
+        .initialize_from_preset(None, &seed, true)
+        .unwrap();
+    let admin_token = app.admin_reset_token(false).unwrap().unwrap();
+
+    let (router, _shutdown) = app.admin_router("http://127.0.0.1:3100".into(), true, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    // Helper using raw Tokio TCP HTTP/1.1 to avoid adding extra dev HTTP client deps.
+    async fn http_req(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> (u16, Vec<(String, String)>, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let payload = body.unwrap_or("");
+        let mut req =
+            format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if body.is_some() {
+            req.push_str("Content-Type: application/json\r\n");
+            req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+        }
+        req.push_str("\r\n");
+        req.push_str(payload);
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        let (head, body_str) = text.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.lines();
+        let status: u16 = lines
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let hdrs = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            .collect();
+        let json_val: Value = serde_json::from_str(body_str.trim()).unwrap_or(json!({}));
+        (status, hdrs, json_val)
+    }
+
+    // 1. Login at /nc/api/login
+    let login_body = serde_json::to_string(&json!({ "token": admin_token })).unwrap();
+    let (status, hdrs, body) = http_req(
+        addr,
+        "POST",
+        "/nc/api/login",
+        &[("Origin", "http://127.0.0.1:3100")],
+        Some(&login_body),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let csrf = body["csrf"].as_str().unwrap().to_owned();
+    let cookie = hdrs
+        .iter()
+        .find(|(k, _)| k == "set-cookie")
+        .unwrap()
+        .1
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // 2. Dual-prefix backward compatibility: /admin/api/session works with same session!
+    let (st_legacy, _, legacy_body) = http_req(
+        addr,
+        "GET",
+        "/admin/api/session",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_legacy, 200);
+    assert_eq!(legacy_body["csrf"], csrf);
+
+    // 3. GET /nc/api/presets returns dmit (default) & generic
+    let (st_presets, _, presets_body) =
+        http_req(addr, "GET", "/nc/api/presets", &[("Cookie", &cookie)], None).await;
+    assert_eq!(st_presets, 200);
+    assert_eq!(presets_body["default_preset"], "dmit");
+
+    // 4. Protected field preview requires step-up unlock, returning structured ErrorCode (zero Chinese prose!)
+    let (_, _, cfg_resp) =
+        http_req(addr, "GET", "/nc/api/config", &[("Cookie", &cookie)], None).await;
+    let mut edited = cfg_resp["config"].clone();
+    edited["ports"]["reality"] = json!(9444);
+    let preview_body = serde_json::to_string(&json!({ "config": edited })).unwrap();
+    let (st_blocked, _, err_body) = http_req(
+        addr,
+        "POST",
+        "/nc/api/config/preview",
+        &[
+            ("Origin", "http://127.0.0.1:3100"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&preview_body),
+    )
+    .await;
+    assert_eq!(st_blocked, 403);
+    assert_eq!(err_body["error"], "protected_field");
+
+    // 5. Step-up unlock -> protected mutation succeeds!
+    let unlock_body = serde_json::to_string(&json!({ "token": admin_token })).unwrap();
+    let (st_unlock, _, unlock_resp) = http_req(
+        addr,
+        "POST",
+        "/nc/api/unlock",
+        &[
+            ("Origin", "http://127.0.0.1:3100"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&unlock_body),
+    )
+    .await;
+    assert_eq!(st_unlock, 200);
+    let unlock_ticket = unlock_resp["unlock"].as_str().unwrap();
+
+    let unlocked_preview =
+        serde_json::to_string(&json!({ "config": edited, "unlock": unlock_ticket })).unwrap();
+    let (st_ok, _, preview_resp) = http_req(
+        addr,
+        "POST",
+        "/nc/api/config/preview",
+        &[
+            ("Origin", "http://127.0.0.1:3100"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&unlocked_preview),
+    )
+    .await;
+    assert_eq!(st_ok, 200);
+    assert!(!preview_resp["plan"].as_str().unwrap().is_empty());
+
+    // 6. GET /nc/api/openapi returns live 3.1 contract
+    let (st_oa, _, oa_body) =
+        http_req(addr, "GET", "/nc/api/openapi", &[("Cookie", &cookie)], None).await;
+    assert_eq!(st_oa, 200);
+    assert!(oa_body["paths"]["/presets"].is_object());
+    assert!(oa_body["paths"]["/setup/status"].is_object());
+    assert!(oa_body["paths"]["/setup/initialize"].is_object());
+
+    // 7. GET /nc/api/clients/mihomo-weighted returns complete Clash/Mihomo profile
+    let (st_mh, _, mh_body) = http_req(
+        addr,
+        "GET",
+        "/nc/api/clients/mihomo-weighted",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_mh, 200);
+    assert_eq!(mh_body["data"]["mode"], "rule");
+    assert!(mh_body["data"]["proxies"].as_array().unwrap().len() >= 3);
+
+    // 8. GET /nc/api/setup/status reports configured=true on initialized node
+    let (st_setup, _, setup_body) = http_req(
+        addr,
+        "GET",
+        "/nc/api/setup/status",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_setup, 200);
+    assert_eq!(setup_body["configured"], true);
+}

@@ -35,7 +35,7 @@
 - 静态安装：`ADMIN_STATIC_ARCHIVE_INSTALL_AND_FAILED_REINSTALL_RESTORE_PASS`。
 - Linux 原 CLI 全流程 INTEGRATION_PASS；LibreSpeed/OpenList 原生部署、维护隔离、中断恢复、提交后数据保留通过；官方原生与托管 HTTPS 的 64 MiB 上传/下载、Range、匿名/只读/沙箱验证通过；CN geosite/geoip 双栈 TCP/UDP、DNS 失败阻断、接口删除和无原生出口泄漏通过。
 
-可分享的 [测试摘要](../../webui/docs/changes/112-dmit-console/evidence/verification.txt) 汇总命令、结果与限制。原始完整运行日志保存在本地忽略目录 `dist/admin-*.log` 与 `dist/integration-debian-12-x86_64.log`；完整五项浏览器 JSON 在 `dist/admin-final-browser-full.json`，卸载中断恢复 JSON 在 `dist/admin-uninstall-api-recovery.json`；额外可访问性日志为 `dist/admin-final-accessibility.log`。可分享截图位于 [112 证据目录](../../webui/docs/changes/112-dmit-console/evidence)。可复现后台入口为 `scripts/test-admin.sh`，原 CLI 入口为 `scripts/test-integration.sh`。
+历史上 v0.6.0 隔离验收留存的原始测试摘要（原 `webui/docs/changes/112-dmit-console/evidence/verification.txt`）与截图归档目录（原 `webui/docs/changes/112-dmit-console/evidence`）已随 [ADR-0003](../decisions/0003-console-static-spa-and-openapi-truth.md) 在旧版 `webui/` 退场时一并清理。当前控制台已迁至 `console/` 并通过 `deploy/scripts/test-admin.sh` 复现验证，原 CLI 入口为 `deploy/scripts/test-integration.sh`。
 
 ## 边界与遗留验证
 

@@ -1,0 +1,32 @@
+{
+  "config": {
+    "nav": {
+      "node": "节点配置编辑",
+      "presets": "部署预设与策略"
+    },
+    "node": {
+      "title": "节点配置编辑器",
+      "description": "事务化预览与差异编排器。修改受保护字段时将原地弹出 300 秒二次解锁，绝不丢失草稿。",
+      "reset": "重置草稿",
+      "preview": "生成变更预览",
+      "preset": "当前预设",
+      "revision": "磁盘版本指纹",
+      "policyProfile": "安全策略",
+      "editorLabel": "通用 node.toml 配置（JSON 视图）",
+      "editorHint": "所有由预设生成的默认值均可自由编辑，提交前由通用 SafetyPolicy 校验。",
+      "planId": "暂存计划 ID",
+      "changeCount": "变更字段数",
+      "previewReady": "变更预览已暂存",
+      "previewFailed": "预览校验失败"
+    },
+    "presets": {
+      "title": "内置部署预设与安全策略",
+      "description": "默认内置 DMIT 最佳实践预设（开箱即用），所有字段物化为标准通用配置且完全支持覆盖与扩展。",
+      "defaultBadge": "内置默认",
+      "policyProfile": "策略档案",
+      "requireHttp3": "强制 HTTP/3",
+      "requireTls13": "仅允许 TLS 1.3",
+      "protectDefaultRoute": "禁止劫持默认路由"
+    }
+  }
+}

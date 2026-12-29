@@ -1,0 +1,27 @@
+{
+  "overview": {
+    "nav": {
+      "title": "节点总览",
+      "subtitle": "实时遥测、当前发布版本与预设"
+    },
+    "page": {
+      "title": "节点总览",
+      "description": "宿主机实时遥测、当前激活预设、原子发布指针与 systemd 服务健康状态。",
+      "refresh": "刷新"
+    },
+    "kpi": {
+      "status": "部署状态",
+      "healthy": "运行正常",
+      "undeployed": "尚未部署",
+      "preset": "当前预设",
+      "cpu": "CPU 负载",
+      "memory": "内存占用"
+    },
+    "detail": {
+      "version": "引擎版本",
+      "release": "当前发布版本",
+      "disk": "磁盘使用",
+      "uptime": "宿主机运行时长"
+    }
+  }
+}

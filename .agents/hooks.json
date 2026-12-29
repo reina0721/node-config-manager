@@ -1,0 +1,48 @@
+{
+  "nodectl-session-context": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./.agents/hooks/session-start.mjs || node.exe ./.agents/hooks/session-start.mjs",
+        "timeout": 5
+      }
+    ]
+  },
+  "nodectl-toolchain-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./.agents/hooks/pre-tool-use.mjs || node.exe ./.agents/hooks/pre-tool-use.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "nodectl-doc-and-slop-fastcheck": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./.agents/hooks/post-tool-use.mjs || node.exe ./.agents/hooks/post-tool-use.mjs",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "nodectl-stop-verification-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./.agents/hooks/stop.mjs || node.exe ./.agents/hooks/stop.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

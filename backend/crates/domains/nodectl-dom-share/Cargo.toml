@@ -1,0 +1,24 @@
+[package]
+name = "nodectl-dom-share"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Quadrant 3 autonomous domain: secure node distribution credentials, bounded UDS HTTP portal (/nodes/*, /nodes/claim/*), and colocated static share assets"
+
+[dependencies]
+hex.workspace = true
+nodectl-contracts.workspace = true
+nodectl-kernel.workspace = true
+nodectl-sys-store.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

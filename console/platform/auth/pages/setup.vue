@@ -1,0 +1,305 @@
+<script setup lang="ts">
+import { reportApiErrorToast } from '~/platform/data'
+import { useConsoleI18n } from '~/platform/i18n'
+import {
+  DkBadge,
+  DkButton,
+  DkElevatedCard,
+  DkField,
+  DkIcon,
+  DkKeyValue,
+  DkSelect,
+  useToast,
+} from '~/ui'
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import {
+  useAuth,
+  type SetupInitResponse,
+  type SetupStatusResponse,
+} from '../composables/useAuth.ts'
+
+definePageMeta({ layout: false })
+
+const auth = useAuth()
+const router = useRouter()
+const toast = useToast()
+const { t } = useConsoleI18n()
+
+const status = ref<SetupStatusResponse | null>(null)
+const loadingStatus = ref(true)
+const busy = ref(false)
+const showOptional = ref(false)
+
+const domain = ref('')
+const preset = ref('dmit')
+const ipv4 = ref('')
+const ipv6 = ref('')
+const realityDomain = ref('')
+const cloudflareToken = ref('')
+const acmeEmail = ref('')
+const previewResult = ref<SetupInitResponse | null>(null)
+
+const presetOptions = computed(() =>
+  (status.value?.presets ?? []).map(p => ({
+    value: p.id,
+    label: p.default_active ? `${p.display_name} (${t('auth.setup.defaultTag')})` : p.display_name,
+  })),
+)
+
+const derivedDomains = computed(() => {
+  const clean = domain.value.trim().toLowerCase()
+  if (!clean || !clean.includes('.')) return null
+  const labels = clean.split('.').filter(Boolean)
+  if (labels.length < 2) return null
+  const primaryPrefix = preset.value === 'generic' ? 'node' : 'speedtest'
+  const realityPrefix = preset.value === 'generic' ? 'edge' : 'files'
+  const primary = labels.length === 2 ? `${primaryPrefix}.${clean}` : clean
+  const baseRoot = labels.length === 2 ? clean : labels.slice(1).join('.')
+  const reality = realityDomain.value.trim().toLowerCase() || `${realityPrefix}.${baseRoot}`
+  return { primary, reality }
+})
+
+onMounted(async () => {
+  loadingStatus.value = true
+  try {
+    const res = await auth.fetchSetupStatus(true)
+    status.value = res
+    if (res) {
+      preset.value = res.default_preset || 'dmit'
+      if (res.detected_ipv4.length === 1 && res.detected_ipv4[0]) {
+        ipv4.value = res.detected_ipv4[0]
+      }
+      if (res.detected_ipv6.length === 1 && res.detected_ipv6[0]) {
+        ipv6.value = res.detected_ipv6[0]
+      }
+      if (res.configured) {
+        await router.replace('/')
+      }
+    }
+  } catch (err) {
+    reportApiErrorToast(err, t('auth.setup.loadFailed'))
+  } finally {
+    loadingStatus.value = false
+  }
+})
+
+async function submit(execute: boolean) {
+  if (!domain.value.trim()) {
+    toast.warning(t('auth.setup.domainRequired'))
+    return
+  }
+  busy.value = true
+  try {
+    const res = await auth.initializeNodeSetup({
+      domain: domain.value.trim(),
+      preset: preset.value || null,
+      reality_domain: realityDomain.value.trim() || null,
+      ipv4: ipv4.value.trim() || null,
+      ipv6: ipv6.value.trim() || null,
+      cloudflare_token: cloudflareToken.value.trim() || null,
+      acme_email: acmeEmail.value.trim() || null,
+      execute,
+    })
+    previewResult.value = res
+    if (execute) {
+      toast.success(t('auth.setup.initializedSuccess'))
+      await router.replace('/')
+    } else {
+      toast.success(t('auth.setup.previewReady'))
+    }
+  } catch (err) {
+    reportApiErrorToast(err, t('auth.setup.initFailed'))
+  } finally {
+    busy.value = false
+  }
+}
+</script>
+
+<template>
+  <main class="nc-setup-page">
+    <DkElevatedCard class="nc-setup-card">
+      <div class="nc-setup-card__header">
+        <span class="nc-setup-card__logo">
+          <DkIcon name="sparkles" :size="22" />
+        </span>
+        <div>
+          <h1 class="nc-setup-card__title">{{ t('auth.setup.title') }}</h1>
+          <p class="nc-setup-card__sub">{{ t('auth.setup.subtitle') }}</p>
+        </div>
+      </div>
+
+      <form class="nc-setup-card__form" @submit.prevent="submit(true)">
+        <DkField
+          v-model="domain"
+          :label="t('auth.setup.domainLabel')"
+          :placeholder="t('auth.setup.domainPlaceholder')"
+          :supporting-text="t('auth.setup.domainHint')"
+          autocomplete="off"
+        />
+
+        <div v-if="derivedDomains" class="nc-setup-derived">
+          <DkKeyValue
+            :items="[
+              { key: 'primary', label: t('auth.setup.derivedPrimary'), value: derivedDomains.primary },
+              { key: 'reality', label: t('auth.setup.derivedReality'), value: derivedDomains.reality },
+            ]"
+          />
+        </div>
+
+        <DkSelect
+          v-if="presetOptions.length > 0"
+          v-model="preset"
+          :label="t('auth.setup.presetLabel')"
+          :options="presetOptions"
+        />
+
+        <DkField
+          v-model="ipv4"
+          :label="t('auth.setup.ipv4Label')"
+          :placeholder="t('auth.setup.ipv4Placeholder')"
+          :supporting-text="status && status.detected_ipv4.length === 1 ? t('auth.setup.ipAutoDetected') : t('auth.setup.ipManualHint')"
+          autocomplete="off"
+        />
+
+        <div class="nc-setup-optional-toggle">
+          <DkButton
+            variant="text"
+            type="button"
+            @click="showOptional = !showOptional"
+          >
+            {{ showOptional ? t('auth.setup.hideOptional') : t('auth.setup.showOptional') }}
+          </DkButton>
+          <DkBadge tone="info">{{ t('auth.setup.minimalBadge') }}</DkBadge>
+        </div>
+
+        <div v-if="showOptional" class="nc-setup-optional-fields">
+          <DkField
+            v-model="ipv6"
+            :label="t('auth.setup.ipv6Label')"
+            :placeholder="t('auth.setup.ipv6Placeholder')"
+            autocomplete="off"
+          />
+          <DkField
+            v-model="realityDomain"
+            :label="t('auth.setup.realityDomainLabel')"
+            :placeholder="t('auth.setup.realityDomainPlaceholder')"
+            autocomplete="off"
+          />
+          <DkField
+            v-model="cloudflareToken"
+            type="password"
+            :label="t('auth.setup.cfTokenLabel')"
+            :supporting-text="t('auth.setup.cfTokenHint')"
+            autocomplete="off"
+          />
+          <DkField
+            v-model="acmeEmail"
+            :label="t('auth.setup.acmeEmailLabel')"
+            :placeholder="t('auth.setup.acmeEmailPlaceholder')"
+            autocomplete="off"
+          />
+        </div>
+
+        <div v-if="previewResult && !previewResult.executed" class="nc-setup-preview">
+          <DkKeyValue
+            :items="[
+              { key: 'preset', label: t('auth.setup.presetLabel'), value: previewResult.preset },
+              { key: 'digest', label: t('auth.setup.planDigest'), value: previewResult.digest.slice(0, 16) },
+              { key: 'domain', label: t('auth.setup.derivedPrimary'), value: previewResult.config.node.domain },
+              { key: 'ipv4', label: t('auth.setup.ipv4Label'), value: previewResult.config.node.ipv4 },
+            ]"
+          />
+        </div>
+
+        <div class="nc-setup-actions">
+          <DkButton
+            variant="tonal"
+            type="button"
+            :disabled="loadingStatus || busy"
+            @click="submit(false)"
+          >
+            {{ t('auth.setup.previewAction') }}
+          </DkButton>
+          <DkButton
+            variant="filled"
+            type="submit"
+            :loading="busy"
+            :disabled="loadingStatus"
+          >
+            {{ t('auth.setup.initializeAction') }}
+          </DkButton>
+        </div>
+      </form>
+    </DkElevatedCard>
+  </main>
+</template>
+
+<style scoped>
+.nc-setup-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--dk-surface-canvas);
+}
+.nc-setup-card {
+  width: min(560px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.nc-setup-card__header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.nc-setup-card__logo {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--dk-radius-md);
+  display: grid;
+  place-items: center;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+.nc-setup-card__title {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+.nc-setup-card__sub {
+  margin: 2px 0 0;
+  font-size: var(--dk-text-sm);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.nc-setup-card__form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.nc-setup-derived,
+.nc-setup-preview {
+  padding: 12px 14px;
+  border-radius: var(--dk-radius-md);
+  background: var(--md-sys-color-surface-container-low);
+}
+.nc-setup-optional-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nc-setup-optional-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 4px;
+}
+.nc-setup-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
+</style>

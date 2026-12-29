@@ -1,0 +1,739 @@
+use nodectl_contracts::{
+    Config, Secrets, ValidatedConfig,
+    spi::{NginxFragments, RenderContext, RenderContributor},
+};
+use nodectl_kernel::{DomainError, ErrorCode};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
+
+pub const TEMPLATE_VERSION: &str = "5";
+
+pub fn trusted_transport_origin(template_version: &str) -> bool {
+    template_version == "5"
+}
+
+pub fn render_template(source: &str, vars: &BTreeMap<&str, String>) -> Result<String, DomainError> {
+    let mut env = minijinja::Environment::new();
+    env.set_undefined_behavior(minijinja::UndefinedBehavior::Strict);
+    let tpl = env
+        .template_from_str(source)
+        .map_err(|e| DomainError::new(ErrorCode::Internal, "parse template").with_source(e))?;
+    let rendered = tpl
+        .render(vars)
+        .map_err(|e| DomainError::new(ErrorCode::Internal, "render template").with_source(e))?;
+    if rendered.contains("@@") {
+        return Err(DomainError::new(
+            ErrorCode::Internal,
+            "unresolved template variable marker",
+        ));
+    }
+    Ok(rendered)
+}
+
+fn vless_inbound(tag: &str, id: &str, stream: Value) -> Value {
+    json!({
+        "tag": tag,
+        "protocol": "vless",
+        "settings": { "clients": [{ "id": id }], "decryption": "none" },
+        "streamSettings": stream
+    })
+}
+
+pub fn render_xray(
+    validated: &ValidatedConfig,
+    contributors: &[Arc<dyn RenderContributor>],
+    template_version: &str,
+) -> Result<Value, DomainError> {
+    let c = validated.config();
+    let s = validated.secrets();
+
+    let mut xhttp = vless_inbound(
+        "vless-xhttp",
+        &s.xhttp_uuid,
+        json!({
+            "network": "xhttp",
+            "xhttpSettings": { "path": c.transport.xhttp.path, "mode": c.transport.xhttp.mode }
+        }),
+    );
+    xhttp["listen"] = json!(format!("{},0660", c.transport.xhttp.socket));
+
+    let mut ws = vless_inbound(
+        "vless-ws",
+        &s.ws_uuid,
+        json!({
+            "network": "ws",
+            "wsSettings": { "path": c.transport.ws.path }
+        }),
+    );
+    ws["listen"] = json!(format!("{},0660", c.transport.ws.socket));
+
+    let mut reality = vless_inbound(
+        "vless-reality",
+        &s.reality_uuid,
+        json!({
+            "network": "xhttp",
+            "security": "reality",
+            "xhttpSettings": { "path": c.transport.reality.path, "mode": c.transport.reality.mode },
+            "realitySettings": {
+                "show": false,
+                "target": format!("127.0.0.1:{}", c.ports.https),
+                "xver": 0,
+                "serverNames": c.sans(),
+                "privateKey": s.reality_private_key,
+                "shortIds": [s.reality_short_id],
+                "minClientVer": ""
+            }
+        }),
+    );
+    reality["listen"] = json!("0.0.0.0");
+    reality["port"] = json!(c.ports.reality);
+
+    let mut inbounds = vec![xhttp, ws, reality.clone()];
+    if !c.node.ipv6.is_empty() {
+        reality["tag"] = json!("vless-reality-ipv6");
+        reality["listen"] = json!("::");
+        reality["streamSettings"]["sockopt"] = json!({ "v6only": true });
+        inbounds.push(reality);
+    }
+
+    if c.encrypted() {
+        let keys = s.vless.as_ref().ok_or_else(|| {
+            DomainError::validation("validated config missing VLESS encryption keys")
+        })?;
+        for inbound in &mut inbounds {
+            let kind = if inbound["tag"] == "vless-xhttp" {
+                "xhttp"
+            } else if inbound["tag"] == "vless-ws" {
+                "ws"
+            } else {
+                "reality"
+            };
+            if let Some(pair) = keys.pair(kind) {
+                inbound["settings"]["decryption"] = json!(pair.decryption);
+                inbound["settings"]["clients"][0]["flow"] = json!("xtls-rprx-vision");
+            }
+        }
+    }
+
+    #[cfg(feature = "integration-test")]
+    let direct = json!({
+        "tag": "direct",
+        "protocol": "freedom",
+        "settings": {
+            "finalRules": [
+                { "action": "allow", "ip": ["127.0.0.1/32"], "port": "9443" },
+                { "action": "allow", "ip": ["198.18.0.2/32"], "port": "53,443,14444" }
+            ]
+        }
+    });
+    #[cfg(not(feature = "integration-test"))]
+    let direct = json!({ "tag": "direct", "protocol": "freedom" });
+
+    let mut rendered = json!({
+        "log": {
+            "loglevel": "warning",
+            "access": format!("{}/xray/access.log", c.runtime.log_root),
+            "error": format!("{}/xray/error.log", c.runtime.log_root)
+        },
+        "inbounds": inbounds,
+        "outbounds": [direct, { "tag": "block", "protocol": "blackhole" }]
+    });
+
+    let ctx = RenderContext {
+        validated,
+        template_version,
+    };
+    for contributor in contributors {
+        contributor.contribute_xray(&ctx, &mut rendered)?;
+    }
+
+    Ok(rendered)
+}
+
+pub fn render_outbound(
+    c: &Config,
+    s: &Secrets,
+    kind: &str,
+    fingerprint: &str,
+) -> Result<Value, DomainError> {
+    let (id, port, path, security, sni, network) = match kind {
+        "xhttp" => (
+            &s.xhttp_uuid,
+            c.ports.https,
+            &c.transport.xhttp.path,
+            "tls",
+            &c.node.domain,
+            "xhttp",
+        ),
+        "ws" => (
+            &s.ws_uuid,
+            c.ports.https,
+            &c.transport.ws.path,
+            "tls",
+            &c.node.domain,
+            "ws",
+        ),
+        "reality" => (
+            &s.reality_uuid,
+            c.ports.reality,
+            &c.transport.reality.path,
+            "reality",
+            &c.node.reality_domain,
+            "xhttp",
+        ),
+        _ => {
+            return Err(DomainError::new(
+                ErrorCode::InvalidInput,
+                format!("unknown core outbound kind: {kind}"),
+            ));
+        }
+    };
+
+    let mut stream = json!({ "network": network, "security": security });
+    if network == "ws" {
+        stream["wsSettings"] = json!({ "path": path, "headers": { "Host": c.node.domain } });
+    } else {
+        stream["xhttpSettings"] = json!({ "path": path, "mode": "stream-one", "host": sni });
+    }
+
+    if security == "tls" {
+        stream["tlsSettings"] = json!({
+            "serverName": sni,
+            "fingerprint": fingerprint,
+            "allowInsecure": false,
+            "alpn": if network == "ws" { vec!["http/1.1"] } else { vec!["h2", "http/1.1"] },
+            "minVersion": "1.3"
+        });
+    } else {
+        stream["realitySettings"] = json!({
+            "serverName": sni,
+            "fingerprint": fingerprint,
+            "password": s.public_key()?,
+            "shortId": s.reality_short_id
+        });
+    }
+
+    // Xray-core v26.12.22+ removed legacy nested `settings.vnext`; emit flat VLESS outbound settings.
+    let mut settings = json!({
+        "address": c.node.domain,
+        "port": port,
+        "id": id,
+        "encryption": "none"
+    });
+
+    if c.encrypted()
+        && let Some(pair) = s.vless.as_ref().and_then(|v| v.pair(kind))
+    {
+        settings["encryption"] = json!(pair.encryption);
+        settings["flow"] = json!("xtls-rprx-vision-udp443");
+    }
+
+    Ok(json!({
+        "tag": format!("{kind}-{fingerprint}"),
+        "protocol": "vless",
+        "settings": settings,
+        "streamSettings": stream
+    }))
+}
+
+pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
+    let mut list = Vec::new();
+    let weights = [
+        ("xhttp", c.clients.xhttp_weight),
+        ("ws", c.clients.ws_weight),
+        ("reality", c.clients.reality_weight),
+    ];
+    let fp_total: u32 = c.clients.fingerprint_weights.values().copied().sum();
+    for (kind, transport_w) in weights {
+        if transport_w == 0 {
+            continue;
+        }
+        if kind == "xhttp" {
+            for (fp, &fp_w) in &c.clients.fingerprint_weights {
+                if fp_w == 0 {
+                    continue;
+                }
+                list.push(json!({
+                    "name": format!("{kind}-{fp}"),
+                    "transport": kind,
+                    "fingerprint": fp,
+                    "weight": transport_w * fp_w,
+                    "outbound": render_outbound(c, s, kind, fp)?
+                }));
+            }
+        } else {
+            // WS and REALITY use `chrome` fingerprint so Mihomo uTLS always advertises
+            // the X25519MLKEM768 hybrid key share required by modern Xray REALITY servers.
+            list.push(json!({
+                "name": kind,
+                "transport": kind,
+                "fingerprint": "chrome",
+                "weight": transport_w * fp_total.max(1),
+                "outbound": render_outbound(c, s, kind, "chrome")?
+            }));
+        }
+    }
+    Ok(json!({
+        "schema_version": 2,
+        "node": c.node.domain,
+        "profiles": list
+    }))
+}
+
+pub fn render_operations(c: &Config, template_version: &str) -> Value {
+    let p = &c.ports;
+    let mut domain_issue = vec![
+        "--issue".to_owned(),
+        "--server".into(),
+        "letsencrypt".into(),
+        "--dns".into(),
+        "DNS_PROVIDER".into(),
+        "--keylength".into(),
+        "ec-384".into(),
+    ];
+    domain_issue.extend(["-d".into(), c.node.domain.clone()]);
+    for d in c.domains().into_iter().filter(|d| d != &c.node.domain) {
+        domain_issue.extend(["-d".into(), d]);
+    }
+    let mut ip_issue = vec![
+        "--issue".to_owned(),
+        "--server".into(),
+        "letsencrypt".into(),
+        "--webroot".into(),
+        "/var/www/acme".into(),
+        "--certificate-profile".into(),
+        "shortlived".into(),
+        "--days".into(),
+        "3".into(),
+        "--keylength".into(),
+        "ec-256".into(),
+    ];
+    for ip in c.ips() {
+        ip_issue.extend(["-d".into(), ip]);
+    }
+    let install = |domain: &str, dir: &str| {
+        vec![
+            "--install-cert".to_owned(),
+            "--ecc".into(),
+            "-d".into(),
+            domain.into(),
+            "--key-file".into(),
+            format!("{dir}/privkey.pem"),
+            "--fullchain-file".into(),
+            format!("{dir}/fullchain.pem"),
+            "--reloadcmd".into(),
+            "/usr/local/bin/nodectl renew-hook".into(),
+        ]
+    };
+    json!({
+        "schema_version": 1,
+        "template_version": template_version,
+        "dns": c.domains().iter().flat_map(|d| c.ips().iter().map(|ip| json!({
+            "name": d,
+            "type": if ip.contains(':') { "AAAA" } else { "A" },
+            "value": ip
+        })).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        "certificates": {
+            "domain": {
+                "sans": c.domains(),
+                "keylength": "ec-384",
+                "directory": c.tls.domain_cert_dir,
+                "acme_issue_args": domain_issue,
+                "acme_install_args": install(&c.node.domain, &c.tls.domain_cert_dir)
+            },
+            "ip": {
+                "sans": c.ips(),
+                "profile": "shortlived",
+                "directory": c.tls.ip_cert_dir,
+                "acme_issue_args": ip_issue,
+                "acme_install_args": install(&c.node.ipv4, &c.tls.ip_cert_dir)
+            }
+        },
+        "listeners": {
+            "tcp": [p.http, p.https, p.reality],
+            "udp": if c.tls.http3 { vec![p.https] } else { vec![] }
+        },
+        "uds": [c.transport.xhttp.socket, c.transport.ws.socket],
+        "reality_target": format!("127.0.0.1:{}", p.https),
+        "addresses": c.ips(),
+        "warp": {
+            "enabled": c.warp.enabled,
+            "config_file": c.warp.config_file,
+            "take_over_default_route": c.warp.take_over_default_route,
+            "registration_command": [c.runtime.usque_binary, "-c", c.warp.config_file, "register"]
+        },
+        "client_transport_weights": {
+            "xhttp": c.clients.xhttp_weight,
+            "ws": c.clients.ws_weight,
+            "reality": c.clients.reality_weight
+        }
+    })
+}
+
+/// Pure deterministic snapshot synthesis aggregating registered `RenderContributor` leaves.
+pub fn render_files(
+    validated: &ValidatedConfig,
+    contributors: &[Arc<dyn RenderContributor>],
+    template_version: &str,
+) -> Result<BTreeMap<String, Vec<u8>>, DomainError> {
+    let c = validated.config();
+    let s = validated.secrets();
+    let p = &c.ports;
+    let addresses = if c.node.ipv6.is_empty() {
+        vec!["".to_owned()]
+    } else {
+        vec!["".to_owned(), "[::]:".to_owned()]
+    };
+    let listeners = |default: bool| {
+        let mut lines = Vec::new();
+        for addr in &addresses {
+            let suffix = if default { " default_server" } else { "" };
+            lines.push(format!("        listen {addr}{} ssl{suffix};", p.https));
+            if c.tls.http3 {
+                lines.push(format!(
+                    "        listen {addr}{} quic{}{suffix};",
+                    p.https,
+                    if default { " reuseport" } else { "" }
+                ));
+            }
+        }
+        lines.join("\n")
+    };
+
+    let ctx = RenderContext {
+        validated,
+        template_version,
+    };
+    let mut fragments = NginxFragments::default();
+    for contributor in contributors {
+        contributor.contribute_nginx(&ctx, &mut fragments)?;
+    }
+
+    let base_transports = render_template(
+        include_str!("../templates/nginx-transports.conf.tpl"),
+        &BTreeMap::from([
+            ("XHTTP_PATH", c.transport.xhttp.path.clone()),
+            ("WS_PATH", c.transport.ws.path.clone()),
+            ("XHTTP_SOCKET", c.transport.xhttp.socket.clone()),
+            ("WS_SOCKET", c.transport.ws.socket.clone()),
+            (
+                "TRUSTED_ORIGIN",
+                if trusted_transport_origin(template_version) {
+                    "proxy_set_header X-Forwarded-For $remote_addr;".into()
+                } else {
+                    String::new()
+                },
+            ),
+        ]),
+    )
+    .unwrap_or_else(|_| {
+        format!(
+            "        location ^~ {} {{ grpc_pass grpc://unix:{}; }}\n        location = {} {{ proxy_pass http://unix:{}; }}",
+            c.transport.xhttp.path,
+            c.transport.xhttp.socket,
+            c.transport.ws.path,
+            c.transport.ws.socket
+        )
+    });
+
+    let mut transport_blocks = vec![base_transports];
+    transport_blocks.extend(fragments.transport_routes);
+
+    let mut share_limit = if c.distributes() {
+        "limit_req_zone $binary_remote_addr zone=node_distribution:1m rate=5r/s;\n    limit_conn_zone $binary_remote_addr zone=node_distribution_connections:1m;".to_owned()
+    } else {
+        String::new()
+    };
+    if c.shared_console {
+        share_limit.push_str(
+            "\n    limit_req_zone $binary_remote_addr zone=nc_requests:1m rate=2r/s;\n    limit_req_zone $binary_remote_addr zone=nc_login:1m rate=10r/m;",
+        );
+        fragments
+            .server_locations
+            .push("include /etc/nodectl-admin/shared.d/*.conf;".into());
+    }
+    if let Some(host) = c.auth_domain() {
+        fragments.extra_servers.push(format!(
+            "    server {{\n{}\n        server_name {host};\n        ssl_reject_handshake on;\n        return 421;\n    }}",
+            listeners(false)
+        ));
+    }
+
+    let share_route = fragments.share_route.unwrap_or_else(|| {
+        if c.distribution.is_some() {
+            "location ^~ /nodes/ { access_log off; return 404; }".into()
+        } else {
+            String::new()
+        }
+    });
+
+    let warp_dir = Path::new(&c.warp.config_file)
+        .parent()
+        .map(|d| d.display().to_string())
+        .unwrap_or_else(|| "/etc/usque".into());
+
+    let vars = BTreeMap::from([
+        ("NGINX_USER", c.runtime.nginx_user.clone()),
+        ("XRAY_USER", c.runtime.xray_user.clone()),
+        ("LOG_ROOT", c.runtime.log_root.clone()),
+        ("HTTP3", if c.tls.http3 { "http3 on;" } else { "" }.into()),
+        (
+            "HTTP_LISTEN",
+            addresses
+                .iter()
+                .map(|a| format!("        listen {a}{} default_server;", p.http))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        ("DEFAULT_LISTEN", listeners(true)),
+        ("DOMAIN_LISTEN", listeners(false)),
+        (
+            "REDIRECT_PORT",
+            if p.https == 443 {
+                String::new()
+            } else {
+                format!(":{}", p.https)
+            },
+        ),
+        ("IP_CERT", c.tls.ip_cert_dir.clone()),
+        ("DOMAIN_CERT", c.tls.domain_cert_dir.clone()),
+        (
+            "ALT_SVC",
+            if c.tls.http3 {
+                format!(
+                    "add_header Alt-Svc 'h3=\":{}\"; ma={}' always;",
+                    p.https, c.tls.alt_svc_max_age
+                )
+            } else {
+                String::new()
+            },
+        ),
+        ("WEB_ROOT", c.website.root.clone()),
+        ("DOMAINS", c.domains().join(" ")),
+        ("XHTTP_PATH", c.transport.xhttp.path.clone()),
+        ("WS_PATH", c.transport.ws.path.clone()),
+        ("XHTTP_SOCKET", c.transport.xhttp.socket.clone()),
+        ("WS_SOCKET", c.transport.ws.socket.clone()),
+        (
+            "SHARE_LOG_FORMAT",
+            if c.distribution.is_some() {
+                "log_format node_safe '$remote_addr [$time_local] \"$request_method $uri\" $status $body_bytes_sent';".into()
+            } else {
+                String::new()
+            },
+        ),
+        (
+            "SHARE_LOG_TYPE",
+            if c.distribution.is_some() {
+                "node_safe".into()
+            } else {
+                String::new()
+            },
+        ),
+        (
+            "SHARE_HTTP",
+            if c.distribution.is_some() {
+                "error_log /dev/null;\n        location ^~ /nodes/ { access_log off; return 404; }"
+                    .into()
+            } else {
+                String::new()
+            },
+        ),
+        (
+            "SHARE_ERROR",
+            if c.distribution.is_some() {
+                "error_log /dev/null;".into()
+            } else {
+                String::new()
+            },
+        ),
+        ("SHARE_LIMIT", share_limit),
+        ("SHARE_ROUTE", share_route),
+        (
+            "SHARE_IP",
+            if c.distribution.is_some() {
+                "location ^~ /nodes/ { access_log off; return 404; }".into()
+            } else {
+                String::new()
+            },
+        ),
+        ("WEB_LIMITS", fragments.http_limits.join("\n    ")),
+        ("WEB_ROUTES", fragments.server_locations.join("\n        ")),
+        ("TRANSPORT_ROUTES", transport_blocks.join("\n")),
+        ("FILES_SERVER", fragments.extra_servers.join("\n")),
+        ("XRAY_BINARY", c.runtime.xray_binary.clone()),
+        ("NGINX_BINARY", c.runtime.nginx_binary.clone()),
+        ("USQUE_BINARY", c.runtime.usque_binary.clone()),
+        ("WARP_CONFIG", c.warp.config_file.clone()),
+        ("WARP_DIR", warp_dir),
+        ("CN_UNIT", fragments.xray_unit_deps.join("\n")),
+        ("CN_ASSETS", fragments.xray_unit_env.join("\n")),
+    ]);
+
+    let xray_json = render_xray(validated, contributors, template_version)?;
+    let profiles_json = render_profiles(c, s)?;
+    let operations_json = render_operations(c, template_version);
+
+    let mut files = BTreeMap::from([
+        (
+            "xray.json".into(),
+            serde_json::to_vec_pretty(&xray_json).map_err(|e| {
+                DomainError::new(ErrorCode::Internal, "encode xray.json").with_source(e)
+            })?,
+        ),
+        (
+            "clients/profiles.json".into(),
+            serde_json::to_vec_pretty(&profiles_json).map_err(|e| {
+                DomainError::new(ErrorCode::Internal, "encode profiles.json").with_source(e)
+            })?,
+        ),
+        (
+            "operations.json".into(),
+            serde_json::to_vec_pretty(&operations_json).map_err(|e| {
+                DomainError::new(ErrorCode::Internal, "encode operations.json").with_source(e)
+            })?,
+        ),
+        (
+            "source/node.toml".into(),
+            toml::to_string_pretty(c)
+                .map_err(|e| {
+                    DomainError::new(ErrorCode::Internal, "encode node.toml").with_source(e)
+                })?
+                .into_bytes(),
+        ),
+        (
+            "source/secrets.json".into(),
+            serde_json::to_vec_pretty(s).map_err(|e| {
+                DomainError::new(ErrorCode::Internal, "encode secrets.json").with_source(e)
+            })?,
+        ),
+    ]);
+
+    for (name, tpl) in [
+        ("nginx.conf", include_str!("../templates/nginx.conf.tpl")),
+        (
+            "systemd/xray.service",
+            include_str!("../templates/xray.v4.service.tpl"),
+        ),
+        (
+            "systemd/nginx.service",
+            include_str!("../templates/nginx.service.tpl"),
+        ),
+        (
+            "systemd/usque-warp.service",
+            include_str!("../templates/usque-warp.service.tpl"),
+        ),
+    ] {
+        files.insert(name.into(), render_template(tpl, &vars)?.into_bytes());
+    }
+
+    for contributor in contributors {
+        contributor.contribute_files(&ctx, &mut files)?;
+    }
+
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodectl_contracts::config::{
+        Clients, Node, Ports, Reality, Runtime, Tls, Transport, Warp, Website, Ws, Xhttp,
+    };
+
+    fn sample_generic_config() -> Config {
+        let mut fp = BTreeMap::new();
+        fp.insert("chrome".into(), 5);
+        Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: "2001:db8::10".into(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: Transport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec!["/.well-known/".into()],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: fp,
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: None,
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+        }
+    }
+
+    #[test]
+    fn renders_deterministic_snapshot_with_zero_contributors() {
+        let cfg = sample_generic_config();
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: Default::default(),
+        };
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let a = render_files(&validated, &[], TEMPLATE_VERSION).unwrap();
+        let b = render_files(&validated, &[], TEMPLATE_VERSION).unwrap();
+        assert_eq!(a, b);
+        assert!(a.contains_key("nginx.conf"));
+        assert!(a.contains_key("xray.json"));
+        assert!(a.contains_key("clients/profiles.json"));
+    }
+}

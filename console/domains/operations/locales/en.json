@@ -1,0 +1,38 @@
+{
+  "operations": {
+    "common": {
+      "refresh": "Refresh"
+    },
+    "nav": {
+      "services": "Systemd Services",
+      "jobs": "Async Jobs & Logs",
+      "fleet": "Multi-Node Fleet",
+      "versions": "Releases & Upgrades",
+      "backups": "Backups & Restore"
+    },
+    "services": {
+      "title": "Systemd Services",
+      "description": "Inspect live unit states for nginx, xray, usque, nodectl-share, and optional companions.",
+      "emptyTitle": "No managed systemd units reported",
+      "emptyDescription": "Units appear once the node has completed deployment on Linux."
+    },
+    "jobs": {
+      "title": "Async Operations & Jobs",
+      "description": "Track transactional applies, health checks, upgrades, and background job progress."
+    },
+    "fleet": {
+      "title": "Multi-Node Fleet",
+      "description": "Manage HTTPS peer registrations, scoped access grants, and cross-node catalogue copying."
+    },
+    "versions": {
+      "title": "Releases & Version Switching",
+      "description": "Atomic release snapshots, downgrade floor checks, and signed binary upgrades."
+    },
+    "backups": {
+      "title": "Backups & Snapshots",
+      "description": "Inspect state backups and preview atomic restore diffs before applying.",
+      "emptyTitle": "Backups Ready",
+      "emptyDescription": "Snapshots created automatically before apply/upgrade transactions appear here."
+    }
+  }
+}

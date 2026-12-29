@@ -1,0 +1,23 @@
+[package]
+name = "nodectl-dom-fleet"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Quadrant 3 autonomous domain: multi-node fleet grants, pinned-address peer registry, route ACL, and HTTPS forwarding"
+
+[dependencies]
+hex.workspace = true
+nodectl-contracts.workspace = true
+nodectl-kernel.workspace = true
+nodectl-sys-host.workspace = true
+nodectl-sys-store.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
