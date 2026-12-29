@@ -17,14 +17,18 @@ binary="${CARGO_TARGET_DIR:-backend/target}/$target/release/nodectl"
 "$binary" --help >/dev/null
 "$binary" schema > /tmp/nodectl-release-schema.json
 diff -u backend/schemas/node.schema.json /tmp/nodectl-release-schema.json
-(cd backend && cargo cyclonedx --format json --spec-version 1.5 --target "$target")
+cargo cyclonedx --manifest-path backend/crates/app/nodectl/Cargo.toml --format json --spec-version 1.5 --target "$target"
 
 out="dist/nodectl-v$version-$target.tar.gz"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 install -m 0755 "$binary" "$work/nodectl"
 cp LICENSE THIRD_PARTY.md "$work/"
-cp backend/nodectl.cdx.json "$work/sbom.cdx.json"
+if [ -f backend/crates/app/nodectl/nodectl.cdx.json ]; then
+  cp backend/crates/app/nodectl/nodectl.cdx.json "$work/sbom.cdx.json"
+else
+  cp backend/nodectl.cdx.json "$work/sbom.cdx.json"
+fi
 test -s /opt/admin-static/webui-manifest.json
 cp -R /opt/admin-static/webui "$work/webui"
 cp /opt/admin-static/webui-manifest.json "$work/"
