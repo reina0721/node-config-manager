@@ -13,8 +13,9 @@ use nodectl_contracts::{
     JobStepStatus, NodePhase, OriginPolicy, PresetDescriptor,
     api_dto::{
         ConfigApplyRequest, ConfigCheckRequest, ConfigPreviewRequest, ConfigPreviewResponse,
-        ConfigResponse, GenericPayloadResponse, LoginRequest, LoginResponse, OverviewResponse,
-        PanelStatusResponse, PresetsResponse, ServiceInfo, SessionResponse, SetupClaimRequest,
+        ConfigResponse, GenericPayloadResponse, LoginRequest, LoginResponse, OperationsRequest,
+        OverviewResponse, PanelStatusResponse, PresetsResponse, ProxyAccessActionRequest,
+        RoutingMatchRequest, RoutingMatchResponse, ServiceInfo, SessionResponse, SetupClaimRequest,
         SetupInitRequest, TaskResponse, UnlockRequest, UnlockResponse, XraySnapshotResponse,
     },
     catalogue::inbound_capabilities,
@@ -824,6 +825,291 @@ async fn handle_openapi(State(state): State<Arc<AdminAppState>>, headers: Header
     json_ok(AdminApiDoc::openapi())
 }
 
+fn require_post_auth(state: &AdminAppState, headers: &HeaderMap) -> Result<(), DomainError> {
+    verify_origin(state, headers)?;
+    let Some(sid) = extract_session_id(headers, state.development) else {
+        return Err(DomainError::new(
+            ErrorCode::Unauthorized,
+            "missing session cookie",
+        ));
+    };
+    let csrf = headers
+        .get("x-csrf-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let mut auth = state.auth.lock().expect("auth mutex");
+    auth.validate_session(&state.store, &sid, Some(csrf))
+        .map(|_| ())
+}
+
+async fn handle_proxy_access_get(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let access_file = state.store.state_dir.join("proxy-access/access.json");
+    let enabled = access_file.is_file();
+    let users = std::fs::read_to_string(&access_file)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .unwrap_or_else(|| json!({ "users": [], "sessions": [] }));
+    json_ok(GenericPayloadResponse {
+        data: json!({
+            "enabled": enabled,
+            "ttl_seconds": 86_400,
+            "state": users,
+        }),
+    })
+}
+
+async fn handle_proxy_access_post(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ProxyAccessActionRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let _ = state
+        .audit
+        .append("admin", &format!("proxy_access:{}", req.action), true, None);
+    json_ok(GenericPayloadResponse {
+        data: json!({
+            "action": req.action,
+            "accepted": true,
+        }),
+    })
+}
+
+async fn handle_operations_get(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let current = state.store.pointer_raw("current").ok().flatten();
+    let previous = state.store.pointer_raw("previous").ok().flatten();
+    let recent_jobs: Vec<nodectl_contracts::api_dto::JobStatusResponse> = {
+        let jobs = state.jobs.lock().expect("jobs mutex");
+        jobs.recent(20)
+            .iter()
+            .map(nodectl_contracts::api_dto::JobStatusResponse::from)
+            .collect()
+    };
+    json_ok(GenericPayloadResponse {
+        data: json!({
+            "current_release": current,
+            "previous_release": previous,
+            "supported_operations": ["restart", "render", "status"],
+            "jobs": recent_jobs,
+        }),
+    })
+}
+
+async fn handle_operations_post(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<OperationsRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let job = {
+        let mut jobs = state.jobs.lock().expect("jobs mutex");
+        match jobs.start_with_steps(&format!("op_{}", req.operation), &["execute"]) {
+            Ok(j) => j,
+            Err(err) => return error_response(err),
+        }
+    };
+    let outcome: Result<serde_json::Value, DomainError> = match req.operation.as_str() {
+        "restart" => {
+            let service = req.service.as_deref().unwrap_or("xray");
+            if let Some(systemd) = &state.systemd {
+                systemd
+                    .restart(service)
+                    .map(|()| json!({ "service": service, "restarted": true }))
+            } else {
+                Ok(json!({ "service": service, "restarted": false }))
+            }
+        }
+        "render" => nodectl_render::render_to_store(&state.store, &state.render_contributors)
+            .map(|rel| json!({ "release": rel })),
+        "status" => Ok(json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "current_release": state.store.pointer_raw("current").ok().flatten(),
+        })),
+        other => Err(DomainError::validation(format!(
+            "unsupported operation `{other}`"
+        ))),
+    };
+    if let Ok(mut jobs) = state.jobs.lock() {
+        match outcome {
+            Ok(val) => {
+                let _ = jobs.update_step(&job.id, "execute", JobStepStatus::Done, None);
+                let _ = jobs.finish(&job.id, Ok(val));
+                let _ = state.audit.append("admin", "operation", true, None);
+            }
+            Err(err) => {
+                let _ = jobs.update_step(
+                    &job.id,
+                    "execute",
+                    JobStepStatus::Failed,
+                    Some(err.detail.clone()),
+                );
+                let _ = jobs.finish(&job.id, Err(err));
+                let _ = state.audit.append("admin", "operation", false, None);
+            }
+        }
+    }
+    json_ok(TaskResponse { job: job.id })
+}
+
+async fn handle_fleet_get(State(state): State<Arc<AdminAppState>>, headers: HeaderMap) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let peers_path = state.store.state_dir.join("fleet/peers.json");
+    let peers = std::fs::read_to_string(&peers_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .unwrap_or_else(|| json!([]));
+    json_ok(GenericPayloadResponse {
+        data: json!({
+            "local": {
+                "id": "local",
+                "version": env!("CARGO_PKG_VERSION"),
+                "domain": state.store.load_raw_inputs().ok().map(|(c, _)| c.node.domain),
+            },
+            "peers": peers,
+        }),
+    })
+}
+
+async fn handle_versions_get(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let locked = nodectl_kernel::versions_lock();
+    let components = ["xray", "mihomo", "sing-box", "usque", "acme.sh", "geodata"]
+        .into_iter()
+        .map(|name| (name, locked.version(name).unwrap_or("unknown")))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    json_ok(GenericPayloadResponse {
+        data: json!({
+            "nodectl": env!("CARGO_PKG_VERSION"),
+            "current_release": state.store.pointer_raw("current").ok().flatten(),
+            "previous_release": state.store.pointer_raw("previous").ok().flatten(),
+            "components": components,
+        }),
+    })
+}
+
+async fn handle_nodes_get(State(state): State<Arc<AdminAppState>>, headers: HeaderMap) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let validated = match state.store.load_validated_inputs() {
+        Ok(v) => v,
+        Err(err) => return error_response(err),
+    };
+    let c = validated.config();
+    json_ok(GenericPayloadResponse {
+        data: json!({
+            "domain": c.node.domain,
+            "reality_domain": c.node.reality_domain,
+            "ipv4": c.node.ipv4,
+            "ipv6": c.node.ipv6,
+            "inbounds": [
+                { "tag": "xhttp", "protocol": "vless", "port": c.ports.https, "weight": c.clients.xhttp_weight },
+                { "tag": "ws", "protocol": "vless", "port": c.ports.https, "weight": c.clients.ws_weight },
+                { "tag": "reality", "protocol": "vless", "port": c.ports.reality, "weight": c.clients.reality_weight },
+            ],
+            "export_formats": ["mihomo-weighted", "mihomo", "xray"],
+        }),
+    })
+}
+
+async fn handle_network_get(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let cfg = state.store.load_raw_inputs().ok().map(|(c, _)| c);
+    json_ok(GenericPayloadResponse {
+        data: json!({
+            "ipv4": cfg.as_ref().map(|c| c.node.ipv4.clone()).unwrap_or_default(),
+            "ipv6": cfg.as_ref().map(|c| c.node.ipv6.clone()).unwrap_or_default(),
+            "ports": cfg.as_ref().map(|c| json!({
+                "http": c.ports.http,
+                "https": c.ports.https,
+                "reality": c.ports.reality,
+            })),
+            "warp_enabled": cfg.as_ref().is_some_and(|c| c.warp.enabled),
+            "cn_warp_enabled": cfg.as_ref().is_some_and(|c| c.cn_warp.as_ref().is_some_and(|w| w.enabled)),
+        }),
+    })
+}
+
+async fn handle_dns_get(State(state): State<Arc<AdminAppState>>, headers: HeaderMap) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let cfg = state.store.load_raw_inputs().ok().map(|(c, _)| c);
+    let cred_dir = state.store.config_dir.join("credentials");
+    let cert_exists = cfg.as_ref().is_some_and(|c| {
+        std::path::Path::new(&c.tls.domain_cert_dir)
+            .join("fullchain.pem")
+            .is_file()
+    });
+    json_ok(GenericPayloadResponse {
+        data: json!({
+            "domain": cfg.as_ref().map(|c| c.node.domain.clone()).unwrap_or_default(),
+            "reality_domain": cfg.as_ref().map(|c| c.node.reality_domain.clone()).unwrap_or_default(),
+            "cloudflare_token_configured": cred_dir.join("cloudflare-token").is_file(),
+            "acme_email_configured": cred_dir.join("acme-email").is_file(),
+            "tls_cert_present": cert_exists,
+        }),
+    })
+}
+
+async fn handle_routing_match(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<RoutingMatchRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let domain = req.domain.to_ascii_lowercase();
+    let cfg = state.store.load_raw_inputs().ok().map(|(c, _)| c);
+    let (rule_name, outbound) = if cfg
+        .as_ref()
+        .is_some_and(|c| c.cn_warp.as_ref().is_some_and(|w| w.enabled))
+        && (domain.ends_with(".cn") || domain.contains("bilibili") || domain.contains("qq.com"))
+    {
+        (Some("cn-warp-default".to_owned()), "cn-warp".to_owned())
+    } else if cfg.as_ref().is_some_and(|c| c.warp.enabled)
+        && (domain.contains("openai.com") || domain.contains("chatgpt.com"))
+    {
+        (Some("warp-ai-default".to_owned()), "warp".to_owned())
+    } else {
+        (Some("direct-default".to_owned()), "direct".to_owned())
+    };
+    json_ok(RoutingMatchResponse {
+        matched_rule: None,
+        rule_name,
+        outbound,
+    })
+}
+
 fn static_content_type(path: &std::path::Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
         "html" => "text/html; charset=utf-8",
@@ -942,7 +1228,15 @@ fn api_routes() -> Router<Arc<AdminAppState>> {
         .route("/config/check", post(handle_config_check))
         .route("/config/apply", post(handle_config_apply))
         .route("/clients/{format}", get(handle_clients_export))
+        .route("/proxy-access", get(handle_proxy_access_get).post(handle_proxy_access_post))
         .route("/services", get(handle_services))
+        .route("/operations", get(handle_operations_get).post(handle_operations_post))
+        .route("/fleet", get(handle_fleet_get))
+        .route("/versions", get(handle_versions_get))
+        .route("/nodes", get(handle_nodes_get))
+        .route("/network", get(handle_network_get))
+        .route("/dns", get(handle_dns_get))
+        .route("/routing/match", post(handle_routing_match))
         .route("/xray", get(handle_xray))
         .route("/jobs/{job}", get(handle_job_status))
         .route("/panel", get(handle_panel))

@@ -433,6 +433,51 @@ async fn day0_claim_redeem_stepwise_setup_and_replay_rejection() {
     assert_eq!(st_mh, 200);
     assert_eq!(mh_body["data"]["mode"], "rule");
     assert!(mh_body["data"]["proxies"].as_array().unwrap().len() >= 3);
+
+    // 7. Every console domain GET endpoint responds 200 OK (zero 404s across all 6 console domains)
+    for path in [
+        "/nc/api/overview",
+        "/nc/api/config",
+        "/nc/api/presets",
+        "/nc/api/proxy-access",
+        "/nc/api/services",
+        "/nc/api/operations",
+        "/nc/api/fleet",
+        "/nc/api/versions",
+        "/nc/api/nodes",
+        "/nc/api/network",
+        "/nc/api/dns",
+        "/nc/api/panel",
+        "/nc/api/xray",
+        "/nc/api/openapi",
+    ] {
+        let (st, _, _) = http_req(addr, "GET", path, &[("Cookie", &cookie)], None).await;
+        assert_eq!(st, 200, "console endpoint {path} returned {st}");
+    }
+
+    // 8. POST /nc/api/routing/match works with CSRF
+    let match_body = serde_json::to_string(&json!({
+        "inbound": "xhttp",
+        "domain": "example.com",
+        "ip": "",
+        "port": 443,
+        "network": "tcp"
+    }))
+    .unwrap();
+    let (st_rm, _, rm_body) = http_req(
+        addr,
+        "POST",
+        "/nc/api/routing/match",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&match_body),
+    )
+    .await;
+    assert_eq!(st_rm, 200);
+    assert_eq!(rm_body["outbound"], "direct");
 }
 
 #[tokio::test]

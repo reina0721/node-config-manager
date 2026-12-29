@@ -29,7 +29,7 @@ export default defineNuxtRouteMiddleware(async (to) => {
     await auth.hydrateSession()
   }
   if (!auth.authenticated.value) {
-    return navigateTo({ path: '/login', query: { redirect: to.fullPath } })
+    return navigateTo({ path: '/login', query: { redirect: to.path } })
   }
   if (!auth.setupChecked.value) {
     await auth.fetchSetupStatus()

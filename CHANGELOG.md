@@ -3,6 +3,8 @@
 ## 0.16.4 — 2026-12-29
 
 - 修复 HTTPS/HTTP2 请求因缺少 HTTP/1.1 `Host` 头（改用 `:authority`）导致 `OriginPolicy::SameHost` 误返 `origin_denied` 拦截 `#claim=` 免密登录与令牌登录的问题。
+- 补齐并挂载控制台前端调用的全部 10 个后端 API 路由（`/proxy-access`、`/operations`、`/fleet`、`/versions`、`/nodes`、`/network`、`/dns`、`/routing/match`），消除控制台内页 404。
+- 净化 `auth.global.ts` 跳转 `/login` 的 `redirect` 参数避免携带 `#claim=`；Setup 渲染完成后自动更新 `current` 指针并在未签发正式证书时安全跳过 `nginx -t`。
 
 ## 0.16.3 — 2026-12-29
 

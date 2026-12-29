@@ -555,29 +555,36 @@ impl SetupPort for DeployDomain {
                 return Err(err);
             }
         };
+        let cert_dir = Path::new(&plan.config.tls.domain_cert_dir);
+        let tls_cert_ready =
+            cert_dir.join("fullchain.pem").is_file() && cert_dir.join("privkey.pem").is_file();
         if req.tls_mode != TlsBootstrapMode::ConfigOnly
             && let Some(prov) = &self.provisioner
             && let Ok(rel_dir) = self.store.release_path(&release_id)
-            && let Err(err) = prov
-                .test_xray_config(
-                    Path::new(&plan.config.runtime.xray_binary),
-                    &rel_dir.join("xray.json"),
-                )
-                .and_then(|()| {
-                    prov.test_nginx_config(
-                        Path::new(&plan.config.runtime.nginx_binary),
-                        &rel_dir.join("nginx.conf"),
-                    )
-                })
         {
-            self.rollback_fresh_inputs();
-            on_step("render_verify", JobStepStatus::Failed, Some(&err.detail));
-            return Err(err);
+            if let Err(err) = prov.test_xray_config(
+                Path::new(&plan.config.runtime.xray_binary),
+                &rel_dir.join("xray.json"),
+            ) {
+                self.rollback_fresh_inputs();
+                on_step("render_verify", JobStepStatus::Failed, Some(&err.detail));
+                return Err(err);
+            }
+            if tls_cert_ready
+                && let Err(err) = prov.test_nginx_config(
+                    Path::new(&plan.config.runtime.nginx_binary),
+                    &rel_dir.join("nginx.conf"),
+                )
+            {
+                self.rollback_fresh_inputs();
+                on_step("render_verify", JobStepStatus::Failed, Some(&err.detail));
+                return Err(err);
+            }
         }
         on_step("render_verify", JobStepStatus::Done, Some(&release_id));
 
         // Step 5: Activate services & mark cutover
-        let cutover_required = req.tls_mode != TlsBootstrapMode::ConfigOnly;
+        let cutover_required = req.tls_mode != TlsBootstrapMode::ConfigOnly && tls_cert_ready;
         if cutover_required {
             on_step("cutover", JobStepStatus::Running, None);
             if let (Some(prov), Some(systemd), Ok(rel_dir)) = (
@@ -606,7 +613,13 @@ impl SetupPort for DeployDomain {
                 Some(&format!("https://{}/nc/", plan.config.node.domain)),
             );
         } else {
-            on_step("cutover", JobStepStatus::Skipped, Some("config_only mode"));
+            let _ = self.store.set_pointer("current", Some(&release_id));
+            let reason = if req.tls_mode == TlsBootstrapMode::ConfigOnly {
+                "config_only mode"
+            } else {
+                "TLS certificate not yet present; snapshot staged"
+            };
+            on_step("cutover", JobStepStatus::Skipped, Some(reason));
         }
 
         let console_url = Some(format!("https://{}/nc/", plan.config.node.domain));
