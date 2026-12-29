@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/reina0721/node-config-manager/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.16.1-2563eb?style=flat-square" /></a>
+  <a href="https://github.com/reina0721/node-config-manager/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.16.2-2563eb?style=flat-square" /></a>
   <img alt="Rust 1.99.1" src="https://img.shields.io/badge/Rust-1.99.1%20(21%20crates)-0f172a?style=flat-square" />
   <img alt="Nuxt 4 Static" src="https://img.shields.io/badge/Console-Nuxt%204%20Pure--Static-16a34a?style=flat-square" />
   <img alt="OpenAPI 3.1" src="https://img.shields.io/badge/Contract-OpenAPI%203.1%20(utoipa)-7c3aed?style=flat-square" />

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.2 — 2026-12-29
+
+- 修复 `nodectl-dom-admin` 直出静态 `/nc/` 控制台误用 API 专用 `Content-Security-Policy: default-src 'none'` 导致 `/nc/setup` 白屏的问题，改为基于 HTML 内联 `<script>` SHA-256 哈希生成严格的 SPA CSP。
+
 ## 0.16.1 — 2026-12-29
 
 - 修复 `nodectl-dom-admin` 与 `nodectl-sys-host` 中朴素 `contains("..")` 误拒 Nuxt 4 静态资源 `_nuxt/_...slug_-*.js` 的问题，改为基于 `std::path::Component::Normal` 的严格路径段校验。

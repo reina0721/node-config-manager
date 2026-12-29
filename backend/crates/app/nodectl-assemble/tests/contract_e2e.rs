@@ -434,3 +434,42 @@ async fn day0_claim_redeem_stepwise_setup_and_replay_rejection() {
     assert_eq!(mh_body["data"]["mode"], "rule");
     assert!(mh_body["data"]["proxies"].as_array().unwrap().len() >= 3);
 }
+
+#[tokio::test]
+async fn static_console_serves_spa_csp_with_inline_script_hashes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let static_dir = tmp.path().join("webui");
+    std::fs::create_dir_all(&static_dir).unwrap();
+    std::fs::write(
+        static_dir.join("200.html"),
+        "<!doctype html><html><head><script>window.__NUXT__={};</script></head><body></body></html>",
+    )
+    .unwrap();
+
+    let app = Assembly::build(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+    let (router, _shutdown) = app.admin_router("auto".into(), true, Some(static_dir));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(b"GET /nc/setup HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = Vec::new();
+    stream.read_to_end(&mut buf).await.unwrap();
+    let text = String::from_utf8_lossy(&buf);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"));
+    assert!(body.contains("window.__NUXT__"));
+    let csp = head
+        .lines()
+        .find(|l| l.to_ascii_lowercase().starts_with("content-security-policy:"))
+        .expect("CSP header present");
+    assert!(csp.contains("script-src 'self' 'sha256-"), "unexpected CSP: {csp}");
+    assert!(csp.contains("style-src 'self' 'unsafe-inline'"), "unexpected CSP: {csp}");
+}

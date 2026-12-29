@@ -48,6 +48,7 @@ pub struct AdminAppState {
     pub setup: Option<Arc<dyn SetupPort>>,
     pub systemd: Option<Arc<dyn SystemdPort>>,
     pub static_dir: Option<PathBuf>,
+    pub static_csp: Option<HeaderValue>,
     pub shutdown: ShutdownCoordinator,
     pub auth: Mutex<AdminAuth>,
     pub meter: Mutex<HostMeter>,
@@ -78,6 +79,7 @@ impl AdminAppState {
             setup: None,
             systemd: None,
             static_dir: None,
+            static_csp: None,
             shutdown: ShutdownCoordinator::new(),
             auth: Mutex::new(AdminAuth::default()),
             meter: Mutex::new(HostMeter::default()),
@@ -96,6 +98,7 @@ impl AdminAppState {
     }
 
     pub fn with_static_dir(mut self, static_dir: Option<PathBuf>) -> Self {
+        self.static_csp = static_dir.as_deref().and_then(build_static_csp_header);
         self.static_dir = static_dir;
         self
     }
@@ -835,6 +838,48 @@ fn static_content_type(path: &std::path::Path) -> &'static str {
     }
 }
 
+fn build_static_csp_header(root: &std::path::Path) -> Option<HeaderValue> {
+    let mut html_files = std::collections::BTreeMap::new();
+    for name in ["index.html", "200.html", "404.html"] {
+        if let Ok(bytes) = std::fs::read(root.join(name)) {
+            html_files.insert(name.to_owned(), bytes);
+        }
+    }
+    let hashes = crate::install::compute_html_script_csp_hashes(&html_files).unwrap_or_default();
+    let script_src = if hashes.is_empty() {
+        "'self'".to_owned()
+    } else {
+        format!("'self' {}", hashes.join(" "))
+    };
+    let csp = format!(
+        "default-src 'none'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    );
+    HeaderValue::from_str(&csp).ok()
+}
+
+fn static_security_headers(headers: &mut HeaderMap, csp: Option<&HeaderValue>, is_html: bool) {
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(if is_html {
+            "no-store"
+        } else {
+            "public, max-age=31536000, immutable"
+        }),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    );
+    if let Some(csp_val) = csp {
+        headers.insert(header::CONTENT_SECURITY_POLICY, csp_val.clone());
+    }
+}
+
 async fn handle_static_console(
     State(state): State<Arc<AdminAppState>>,
     uri: axum::http::Uri,
@@ -872,13 +917,12 @@ async fn handle_static_console(
     let Ok(bytes) = std::fs::read(&target) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let content_type = static_content_type(&target);
+    let is_html = content_type.starts_with("text/html");
     let mut resp = (StatusCode::OK, bytes).into_response();
     let headers = resp.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(static_content_type(&target)),
-    );
-    security_headers(headers);
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    static_security_headers(headers, state.static_csp.as_ref(), is_html);
     resp
 }
 
