@@ -2,6 +2,7 @@ use crate::{
     catalogue::CatalogueEdit,
     config::Config,
     egress::Network,
+    lifecycle::{JobStep, NodePhase, TlsBootstrapMode},
     policy::{FieldDiff, SafetyPolicy},
     spi::{HealthCheck, PresetDescriptor},
 };
@@ -184,6 +185,8 @@ pub struct JobStatusResponse {
     pub error: Option<String>,
     pub message: Option<String>,
     pub result: Option<Value>,
+    #[serde(default)]
+    pub steps: Vec<JobStep>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -284,7 +287,13 @@ pub struct GenericPayloadResponse {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SetupClaimRequest {
+    pub claim: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct SetupStatusResponse {
+    pub phase: NodePhase,
     pub configured: bool,
     pub current_domain: Option<String>,
     pub current_release: Option<String>,
@@ -310,6 +319,8 @@ pub struct SetupInitRequest {
     #[serde(default)]
     pub acme_email: Option<String>,
     #[serde(default)]
+    pub tls_mode: TlsBootstrapMode,
+    #[serde(default)]
     pub execute: bool,
 }
 
@@ -321,4 +332,10 @@ pub struct SetupInitResponse {
     pub release_id: Option<String>,
     pub config: Config,
     pub dns_token_saved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console_url: Option<String>,
+    #[serde(default)]
+    pub cutover_required: bool,
 }

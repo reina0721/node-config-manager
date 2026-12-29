@@ -125,9 +125,10 @@ pub struct PresetDescriptor {
     pub summary: String,
     pub default_active: bool,
     pub policy: SafetyPolicy,
+    pub wizard_defaults: WizardDefaults,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct WizardDefaults {
     pub primary_prefix: String,
     pub reality_prefix: String,

@@ -322,6 +322,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "fnv"
+version = "1.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
+
+[[package]]
 name = "form_urlencoded"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -341,10 +347,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures-channel"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
+dependencies = [
+ "futures-core",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92d699e522242e69e3003b94ecc1f960f3a5e015aa7c5d7486e65ad01dd94f5e"
+
+[[package]]
+name = "futures-sink"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1944426bf7d03f1d14f708785e4b33efd750b36d48a157b836b3efc15ede8e1d"
 
 [[package]]
 name = "futures-task"
@@ -394,6 +415,25 @@ dependencies = [
  "cfg-if",
  "libc",
  "r-efi",
+]
+
+[[package]]
+name = "h2"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "fnv",
+ "futures-core",
+ "futures-sink",
+ "http",
+ "indexmap",
+ "slab",
+ "tokio",
+ "tokio-util",
+ "tracing",
 ]
 
 [[package]]
@@ -467,7 +507,9 @@ checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
 dependencies = [
  "atomic-waker",
  "bytes",
+ "futures-channel",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "httparse",
@@ -603,10 +645,9 @@ dependencies = [
 
 [[package]]
 name = "nodectl"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
- "axum",
  "clap",
  "nodectl-assemble",
  "nodectl-contracts",
@@ -620,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-assemble"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "axum",
  "nodectl-contracts",
@@ -648,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-contracts"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64",
  "hex",
@@ -663,11 +704,13 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-admin"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "axum",
  "base64",
  "hex",
+ "hyper",
+ "hyper-util",
  "nodectl-contracts",
  "nodectl-kernel",
  "nodectl-render",
@@ -676,12 +719,14 @@ dependencies = [
  "nodectl-tx",
  "rand",
  "regex",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
  "subtle",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "toml",
  "utoipa",
  "uuid",
@@ -689,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-catalogue"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64",
  "hex",
@@ -704,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-cn-warp"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -716,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-deploy"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64",
  "hex",
@@ -737,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-egress"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -748,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-fleet"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "hex",
  "nodectl-contracts",
@@ -764,7 +809,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-proxy-access"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "hex",
  "nodectl-contracts",
@@ -781,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-share"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "hex",
  "nodectl-contracts",
@@ -796,7 +841,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-web-services"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -808,7 +853,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-int-infra"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -820,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-int-proxy-adapters"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -832,7 +877,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-kernel"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "fs2",
  "hex",
@@ -847,7 +892,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-preset-dmit"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -857,7 +902,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-render"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "base64",
  "minijinja",
@@ -875,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-sys-host"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "hex",
  "libc",
@@ -890,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-sys-store"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -903,7 +948,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-tx"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "axum",
  "nodectl-contracts",
@@ -1095,6 +1140,40 @@ dependencies = [
  "libc",
  "linux-raw-sys",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "rustls"
+version = "0.23.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
+dependencies = [
+ "once_cell",
+ "ring",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "rustls-pki-types"
+version = "1.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "102f35f7de7b06d8c61f1cff6592f5253e0dea431c74867aad5dfd70f44663fb"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
+name = "rustls-webpki"
+version = "0.103.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
+dependencies = [
+ "ring",
+ "rustls-pki-types",
+ "untrusted",
 ]
 
 [[package]]
@@ -1379,6 +1458,30 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.12",
+]
+
+[[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
+dependencies = [
+ "rustls",
+ "tokio",
+]
+
+[[package]]
+name = "tokio-util"
+version = "0.7.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
+dependencies = [
+ "bytes",
+ "futures-core",
+ "futures-sink",
+ "libc",
+ "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
@@ -1737,7 +1840,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "hex",

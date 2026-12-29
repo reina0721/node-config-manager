@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/reina0721/node-config-manager/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.15.0-2563eb?style=flat-square" /></a>
+  <a href="https://github.com/reina0721/node-config-manager/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.16.0-2563eb?style=flat-square" /></a>
   <img alt="Rust 1.99.1" src="https://img.shields.io/badge/Rust-1.99.1%20(21%20crates)-0f172a?style=flat-square" />
   <img alt="Nuxt 4 Static" src="https://img.shields.io/badge/Console-Nuxt%204%20Pure--Static-16a34a?style=flat-square" />
   <img alt="OpenAPI 3.1" src="https://img.shields.io/badge/Contract-OpenAPI%203.1%20(utoipa)-7c3aed?style=flat-square" />
@@ -76,7 +76,7 @@ graph LR
     classDef kernel fill:#e2e8f0,stroke:#475569,color:#0f172a
 
     Console["console/ (Nuxt 4 Pure-Static /nc/)<br/>ui &lt;- sdk &lt;- platform &lt;- 6 domains"]:::fe
-    OpenAPI["OpenAPI 3.1 (utoipa -&gt; openapi-ts)<br/>38 Routes · 27 Machine ErrorCodes"]:::contract
+    OpenAPI["OpenAPI 3.1 (utoipa -&gt; openapi-ts)<br/>41 Routes · 27 Machine ErrorCodes"]:::contract
     Domains["backend/crates/domains/*<br/>9 Isolated Domain Crates"]:::domain
     Preset["backend/crates/presets/nodectl-preset-dmit<br/>Default DMIT + Generic PresetProvider"]:::preset
     Core["nodectl-kernel + nodectl-contracts<br/>Pure Layer 0 (Zero OS / Tokio / Axum)"]:::kernel
@@ -105,7 +105,7 @@ bash node-config-manager-setup.sh
 ```
 
 > [!TIP]
-> 脚本默认**直接验签部署** `nodectl` 与纯静态 `/nc/` 引导控制台（无冗长终端问答）。部署完成后打开 `/nc/setup`（或运行 `sudo nodectl setup --domain <你的域名> --execute`），仅填写域名等最少配置即可完成数据初始化；其余功能（WARP / CN WARP / 伴生站点 / 权重 / 协议目录）均可在控制台随时调整。已有节点更新直接重跑同一命令，自动保留身份密钥与有效配置。
+> 脚本默认**直接验签部署**并交给 `nodectl bootstrap` 编排：全新主机自动选择 `443`（占用时回退 `9443`）启动 HTTPS 引导控制台，并打印一条带一次性免密链接的 URL（`https://<VPS_IP>/nc/setup#claim=...`）。浏览器点击即可自动登录，仅填域名并选择 TLS 模式（Cloudflare 自动 / 手动 HTTP-01 / 仅配置）即可完成 5 步初始化；已有节点重跑同一命令自动执行原地升级并保留全部配置与密钥。
 
 <details>
 <summary>本地研发与全量验证门禁</summary>

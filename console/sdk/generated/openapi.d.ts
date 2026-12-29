@@ -566,6 +566,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/setup/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["doc_setup_claim"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/setup/initialize": {
         parameters: {
             query?: never;
@@ -926,7 +942,19 @@ export interface components {
             result?: unknown;
             /** Format: int64 */
             started: number;
+            steps?: components["schemas"]["JobStep"][];
         };
+        /** @description Structured progress step exposed by `JobStatusResponse` for real-time console feedback. */
+        JobStep: {
+            detail?: string | null;
+            id: string;
+            status: components["schemas"]["JobStepStatus"];
+        };
+        /**
+         * @description Status of an individual step inside a multi-step provisioning or apply job.
+         * @enum {string}
+         */
+        JobStepStatus: "pending" | "running" | "done" | "failed" | "skipped";
         /** @enum {string} */
         Listener: "shared-https" | "dedicated" | "fallback" | "namespace";
         LoginRequest: {
@@ -948,6 +976,11 @@ export interface components {
             ipv6: string;
             reality_domain: string;
         };
+        /**
+         * @description Authoritative node lifecycle phase derived deterministically from store & transaction state.
+         * @enum {string}
+         */
+        NodePhase: "uninitialized" | "provisioning" | "active" | "recovery_required";
         OperationsRequest: {
             confirm: string;
             operation: string;
@@ -994,6 +1027,7 @@ export interface components {
             id: string;
             policy: components["schemas"]["SafetyPolicy"];
             summary: string;
+            wizard_defaults: components["schemas"]["WizardDefaults"];
         };
         PresetsResponse: {
             default_preset: string;
@@ -1083,6 +1117,9 @@ export interface components {
             unlock_expires_in?: number | null;
             unlocked: boolean;
         };
+        SetupClaimRequest: {
+            claim: string;
+        };
         SetupInitRequest: {
             acme_email?: string | null;
             cloudflare_token?: string | null;
@@ -1092,12 +1129,16 @@ export interface components {
             ipv6?: string | null;
             preset?: string | null;
             reality_domain?: string | null;
+            tls_mode?: components["schemas"]["TlsBootstrapMode"];
         };
         SetupInitResponse: {
             config: components["schemas"]["Config"];
+            console_url?: string | null;
+            cutover_required?: boolean;
             digest: string;
             dns_token_saved: boolean;
             executed: boolean;
+            job_id?: string | null;
             preset: string;
             release_id?: string | null;
         };
@@ -1108,6 +1149,7 @@ export interface components {
             default_preset: string;
             detected_ipv4: string[];
             detected_ipv6: string[];
+            phase: components["schemas"]["NodePhase"];
             presets: components["schemas"]["PresetDescriptor"][];
         };
         TaskResponse: {
@@ -1140,6 +1182,11 @@ export interface components {
             ip_cert_dir: string;
             protocols: string[];
         };
+        /**
+         * @description DNS & TLS provisioning strategy chosen during initial node setup.
+         * @enum {string}
+         */
+        TlsBootstrapMode: "cloudflare_auto" | "manual_http01" | "config_only";
         Transport: {
             reality: components["schemas"]["Reality"];
             ws: components["schemas"]["Ws"];
@@ -1206,6 +1253,22 @@ export interface components {
         Website: {
             reserved_paths?: string[];
             root: string;
+        };
+        WizardDefaults: {
+            /** Format: int32 */
+            http_port: number;
+            /** Format: int32 */
+            https_port: number;
+            primary_prefix: string;
+            /** Format: int32 */
+            reality_port: number;
+            reality_prefix: string;
+            /** Format: int32 */
+            reality_weight: number;
+            /** Format: int32 */
+            ws_weight: number;
+            /** Format: int32 */
+            xhttp_weight: number;
         };
         Ws: {
             path: string;
@@ -2120,6 +2183,45 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    doc_setup_claim: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetupClaimRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

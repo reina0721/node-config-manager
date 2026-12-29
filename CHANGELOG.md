@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.16.0 — 2026-12-29
+
+- 建立强类型 `NodePhase` / `OriginPolicy` / `TlsBootstrapMode` / `AdminUnitSpec` 生命周期契约；`install.sh` 精简为纯 Cosign OIDC 验签安装器并直接移交 `nodectl bootstrap`。
+- 新增 30 分钟一次性 `#claim=` 令牌（`POST /nc/api/setup/claim`），全新部署打印一条可点击的 `/nc/setup#claim=...` URL，浏览器自动兑换会话并清除 hash，免去手动复制管理员令牌。
+- 新增 5 步 Setup 流水线（`config -> dependencies -> dns_tls -> render_verify -> cutover`）与结构化 `JobStep` 进度回显；`/nc/setup` 动态读取预设 `wizard_defaults` 并支持 Cloudflare 自动 / 手动 HTTP-01 / 仅配置三种 TLS 模式。
+- 将 HTTP/TLS 监听与优雅排空收口至 `nodectl-dom-admin::server`，将宿主机自签名证书与端口探测收口至 Q1 `nodectl-sys-host::provision`，`nodectl` 回归极薄 CLI。
+
+## 0.15.0 — 2026-12-29
+
+- 后端演进为 Rust 21-crate 四象限微内核，默认 DMIT 预设解耦至 `nodectl-preset-dmit`，OpenAPI 3.1 单一契约真源驱动 Nuxt 4 纯静态 `/nc/` 控制台。
+- 更新依赖至 Xray Core v26.12.22、Mihomo v1.19.36、sing-box v1.14.12、usque v5.0.0、acme.sh v3.1.8；对齐最新 Clash/Xray 导出格式并退役 `clients/clash-verge/` Windows 客户端生产。
+
 ## 0.10.0
 
 - 补齐 WireGuard、TUIC v5、AmneziaWG、MASQUE、MTProto、Tunnel 和 TUN 入口。

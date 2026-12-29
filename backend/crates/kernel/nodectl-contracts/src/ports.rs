@@ -137,11 +137,53 @@ pub trait HostNetworkPort: Send + Sync {
     fn detect_public_ips(&self) -> Result<DetectedHostIps, DomainError>;
 }
 
-/// Narrow cross-leaf port decoupling `dom-admin` from `dom-deploy` minimal setup initialization.
+/// Narrow OS provisioning port implemented by `nodectl-sys-host`.
+///
+/// Isolates privileged host actions (bootstrap TLS cert, port availability, locked Xray/Nginx
+/// installation, pre-cutover config validation, and systemd unit writes) cleanly in Q1.
+pub trait HostProvisionerPort: Send + Sync {
+    fn is_port_available(&self, port: u16) -> bool;
+
+    fn ensure_bootstrap_tls_cert(
+        &self,
+        state_dir: &std::path::Path,
+        san_ip: Option<&str>,
+    ) -> Result<(PathBuf, PathBuf), DomainError>;
+
+    fn ensure_xray_binary(&self, target_path: &std::path::Path) -> Result<(), DomainError>;
+
+    fn ensure_nginx_with_h3(&self, nginx_binary: &std::path::Path) -> Result<(), DomainError>;
+
+    fn test_nginx_config(
+        &self,
+        nginx_binary: &std::path::Path,
+        conf_path: &std::path::Path,
+    ) -> Result<(), DomainError>;
+
+    fn test_xray_config(
+        &self,
+        xray_binary: &std::path::Path,
+        conf_path: &std::path::Path,
+    ) -> Result<(), DomainError>;
+
+    fn write_systemd_unit(&self, unit_name: &str, content: &str) -> Result<(), DomainError>;
+}
+
+/// Progress callback invoked by multi-step setup/apply pipelines.
+pub type StepObserver<'a> =
+    dyn Fn(&str, crate::lifecycle::JobStepStatus, Option<&str>) + Send + Sync + 'a;
+
+/// Narrow cross-leaf port decoupling `dom-admin` from `dom-deploy` lifecycle & minimal setup.
 pub trait SetupPort: Send + Sync {
+    fn node_phase(&self) -> crate::lifecycle::NodePhase;
     fn setup_status(&self) -> Result<crate::api_dto::SetupStatusResponse, DomainError>;
     fn initialize_minimal(
         &self,
         req: &crate::api_dto::SetupInitRequest,
+    ) -> Result<crate::api_dto::SetupInitResponse, DomainError>;
+    fn execute_setup_stepwise(
+        &self,
+        req: &crate::api_dto::SetupInitRequest,
+        on_step: &StepObserver<'_>,
     ) -> Result<crate::api_dto::SetupInitResponse, DomainError>;
 }

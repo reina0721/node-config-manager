@@ -17,6 +17,7 @@ use subtle::ConstantTimeEq;
 pub const SESSION_LIFETIME: u64 = 28_800;
 pub const SESSION_IDLE_TIMEOUT: u64 = 900;
 pub const STEP_UP_LIFETIME: u64 = 300;
+pub const SETUP_CLAIM_TTL: u64 = 1800;
 const MAX_SESSIONS: usize = 5;
 const MAX_ATTEMPTS_PER_MINUTE: usize = 10;
 
@@ -40,8 +41,68 @@ struct CredentialFile {
     generation: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetupClaimFile {
+    digest: String,
+    expires_at: u64,
+}
+
 fn admin_dir(store: &ReleaseStore) -> PathBuf {
     store.state_dir.join("admin")
+}
+
+/// Issue a short-lived (30m), single-use setup claim token stored strictly as SHA-256 on disk.
+pub fn issue_setup_claim(store: &ReleaseStore) -> Result<String, DomainError> {
+    private_dir(&store.state_dir)?;
+    let dir = admin_dir(store);
+    private_dir(&dir)?;
+    let _lock = FileLockGuard::acquire(&dir.join("credential.lock"), None)?;
+    let mut raw = [0u8; 24];
+    rand::rngs::OsRng.fill_bytes(&mut raw);
+    let claim = hex::encode(raw);
+    let record = SetupClaimFile {
+        digest: digest_bytes(claim.as_bytes()),
+        expires_at: now_secs().saturating_add(SETUP_CLAIM_TTL),
+    };
+    let bytes = serde_json::to_vec(&record)
+        .map_err(|e| DomainError::new(ErrorCode::Internal, "encode setup-claim.json").with_source(e))?;
+    atomic_write(&dir.join("setup-claim.json"), &bytes)?;
+    Ok(claim)
+}
+
+/// Validate and atomically consume the one-time setup claim token.
+pub fn consume_setup_claim(store: &ReleaseStore, claim: &str) -> Result<(), DomainError> {
+    let dir = admin_dir(store);
+    let path = dir.join("setup-claim.json");
+    if !path.is_file() {
+        return Err(DomainError::new(
+            ErrorCode::Unauthorized,
+            "setup claim missing or already used",
+        ));
+    }
+    let _lock = FileLockGuard::acquire(&dir.join("credential.lock"), None)?;
+    check_private(&path, false)?;
+    let raw = fs::read(&path).map_err(|e| DomainError::io("read setup-claim.json", e))?;
+    let record: SetupClaimFile = serde_json::from_slice(&raw).map_err(|e| {
+        DomainError::new(ErrorCode::ValidationFailed, "corrupt setup-claim.json").with_source(e)
+    })?;
+    if now_secs() > record.expires_at {
+        let _ = fs::remove_file(&path);
+        return Err(DomainError::new(
+            ErrorCode::Unauthorized,
+            "setup claim expired; re-run `nodectl bootstrap` to issue a fresh link",
+        ));
+    }
+    let candidate = digest_bytes(claim.trim().as_bytes());
+    if !bool::from(record.digest.as_bytes().ct_eq(candidate.as_bytes())) {
+        return Err(DomainError::new(
+            ErrorCode::Unauthorized,
+            "invalid setup claim",
+        ));
+    }
+    fs::remove_file(&path).map_err(|e| DomainError::io("consume setup-claim.json", e))?;
+    Ok(())
 }
 
 /// Initialize or rotate the 256-bit administrator token using an independent credential lock
@@ -134,6 +195,21 @@ impl AdminAuth {
                 "invalid administrator token",
             ));
         }
+        self.create_session(store)
+    }
+
+    pub fn redeem_claim(
+        &mut self,
+        store: &ReleaseStore,
+        claim: &str,
+    ) -> Result<(String, String), DomainError> {
+        self.record_attempt()?;
+        consume_setup_claim(store, claim)?;
+        let _ = reset_token(store, false)?;
+        self.create_session(store)
+    }
+
+    fn create_session(&mut self, store: &ReleaseStore) -> Result<(String, String), DomainError> {
         let now = now_secs();
         self.sessions.retain(|_, v| {
             now.saturating_sub(v.born) < SESSION_LIFETIME
@@ -268,5 +344,17 @@ mod tests {
         let rotated = reset_token(&store, true).unwrap().unwrap();
         assert_ne!(rotated, token);
         assert!(auth.validate_session(&store, &sid, None).is_err());
+    }
+
+    #[test]
+    fn setup_claim_is_single_use_and_rejects_replay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let claim = issue_setup_claim(&store).unwrap();
+        let mut auth = AdminAuth::default();
+        let (sid, csrf) = auth.redeem_claim(&store, &claim).unwrap();
+        assert!(auth.validate_session(&store, &sid, Some(&csrf)).is_ok());
+        // Replay MUST fail.
+        assert!(auth.redeem_claim(&store, &claim).is_err());
     }
 }

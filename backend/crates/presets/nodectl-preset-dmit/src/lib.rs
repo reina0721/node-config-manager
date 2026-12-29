@@ -69,6 +69,7 @@ impl PresetProvider for DmitPreset {
             summary: "Default out-of-the-box TLS 1.3 + H2/H3 + dual-UDS XHTTP/WS + 8443 REALITY + non-hijacking WARP + optional CN WARP & web services (all fields remain customizable)".into(),
             default_active: true,
             policy: Self::safety_policy(),
+            wizard_defaults: self.wizard_defaults(),
         }
     }
 
@@ -185,6 +186,7 @@ impl PresetProvider for GenericPreset {
                     .into(),
             default_active: false,
             policy: SafetyPolicy::standard(),
+            wizard_defaults: self.wizard_defaults(),
         }
     }
 

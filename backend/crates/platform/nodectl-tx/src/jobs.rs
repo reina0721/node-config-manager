@@ -1,4 +1,6 @@
-use nodectl_contracts::{Config, Secrets, api_dto::JobStatusResponse, policy::FieldDiff};
+use nodectl_contracts::{
+    Config, JobStep, JobStepStatus, Secrets, api_dto::JobStatusResponse, policy::FieldDiff,
+};
 use nodectl_kernel::{
     DomainError, ErrorCode, digest_bytes,
     fs_atomic::{atomic_write, private_dir},
@@ -92,6 +94,8 @@ pub struct JobRecord {
     pub error: Option<String>,
     pub message: Option<String>,
     pub result: Option<Value>,
+    #[serde(default)]
+    pub steps: Vec<JobStep>,
 }
 
 impl From<&JobRecord> for JobStatusResponse {
@@ -105,6 +109,7 @@ impl From<&JobRecord> for JobStatusResponse {
             error: value.error.clone(),
             message: value.message.clone(),
             result: value.result.clone(),
+            steps: value.steps.clone(),
         }
     }
 }
@@ -133,6 +138,14 @@ impl JobRunner {
     }
 
     pub fn start(&mut self, kind: &str) -> Result<JobRecord, DomainError> {
+        self.start_with_steps(kind, &[])
+    }
+
+    pub fn start_with_steps(
+        &mut self,
+        kind: &str,
+        step_ids: &[&str],
+    ) -> Result<JobRecord, DomainError> {
         if self.is_busy() {
             return Err(DomainError::new(
                 ErrorCode::Busy,
@@ -140,6 +153,14 @@ impl JobRunner {
             ));
         }
         let seed = format!("{}:{}:{}", kind, now_secs(), uuid::Uuid::new_v4());
+        let steps = step_ids
+            .iter()
+            .map(|id| JobStep {
+                id: (*id).to_owned(),
+                status: JobStepStatus::Pending,
+                detail: None,
+            })
+            .collect();
         let record = JobRecord {
             id: digest_bytes(seed.as_bytes()),
             kind: kind.to_owned(),
@@ -149,6 +170,7 @@ impl JobRunner {
             error: None,
             message: None,
             result: None,
+            steps,
         };
         self.jobs.push(record.clone());
         if self.jobs.len() > MAX_JOBS {
@@ -157,6 +179,29 @@ impl JobRunner {
         }
         self.persist()?;
         Ok(record)
+    }
+
+    pub fn update_step(
+        &mut self,
+        job_id: &str,
+        step_id: &str,
+        status: JobStepStatus,
+        detail: Option<String>,
+    ) -> Result<(), DomainError> {
+        let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id) else {
+            return Err(DomainError::new(ErrorCode::NotFound, "job not found"));
+        };
+        if let Some(step) = job.steps.iter_mut().find(|s| s.id == step_id) {
+            step.status = status;
+            step.detail = detail;
+        } else {
+            job.steps.push(JobStep {
+                id: step_id.to_owned(),
+                status,
+                detail,
+            });
+        }
+        self.persist()
     }
 
     pub fn finish(

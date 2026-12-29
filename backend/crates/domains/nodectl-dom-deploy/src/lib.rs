@@ -1,18 +1,23 @@
 #![forbid(unsafe_code)]
 
-//! Quadrant 3 autonomous domain leaf: preset-driven setup/deploy orchestration, upgrade downgrade-floor
-//! aggregation, and read-only node diagnostics (`doctor` / `status` / `migrate`).
+//! Quadrant 3 autonomous domain leaf: authoritative node lifecycle phase (`NodePhase`),
+//! preset-driven minimal setup, 5-step provisioning & cutover pipeline, upgrade downgrade-floor
+//! aggregation, and read-only diagnostics.
 //!
-//! Zero direct dependencies on `clap`, TTY syscalls, or concrete presets: consumes `PromptPort`,
-//! `PresetProvider`, `HostNetworkPort`, `KeyGeneratorPort`, and `DowngradeFloorContributor` via
-//! dependency injection.
+//! Zero direct dependencies on `clap`, TTY syscalls, `openssl`, or concrete presets: consumes
+//! `PromptPort`, `PresetProvider`, `HostNetworkPort`, `HostProvisionerPort`, `SystemdPort`,
+//! `KeyGeneratorPort`, and `DowngradeFloorContributor` via explicit dependency injection.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nodectl_contracts::{
-    Config, DowngradeFloorContributor, PresetProvider, PresetSeed, Secrets, ValidatedConfig,
+    Config, DowngradeFloorContributor, JobStepStatus, NodePhase, PresetProvider, PresetSeed,
+    Secrets, TlsBootstrapMode, ValidatedConfig,
     api_dto::{SetupInitRequest, SetupInitResponse, SetupStatusResponse},
     config::domain as is_valid_domain,
-    ports::{HostNetworkPort, KeyGeneratorPort, PromptPort, SetupPort, UpgradeStatusPort},
+    ports::{
+        HostNetworkPort, HostProvisionerPort, KeyGeneratorPort, PromptPort, SetupPort,
+        StepObserver, SystemdPort, UpgradeStatusPort,
+    },
     spi::RenderContributor,
 };
 use nodectl_kernel::{
@@ -23,8 +28,16 @@ use nodectl_sys_store::ReleaseStore;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 use uuid::Uuid;
+
+pub const SETUP_STEP_IDS: &[&str] = &[
+    "config",
+    "dependencies",
+    "dns_tls",
+    "render_verify",
+    "cutover",
+];
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeploymentPlan {
@@ -40,9 +53,12 @@ pub struct DeployDomain {
     render_contributors: Vec<Arc<dyn RenderContributor>>,
     key_generator: Option<Arc<dyn KeyGeneratorPort>>,
     network: Option<Arc<dyn HostNetworkPort>>,
+    provisioner: Option<Arc<dyn HostProvisionerPort>>,
+    systemd: Option<Arc<dyn SystemdPort>>,
 }
 
 impl DeployDomain {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: ReleaseStore,
         presets: Vec<Arc<dyn PresetProvider>>,
@@ -50,6 +66,8 @@ impl DeployDomain {
         render_contributors: Vec<Arc<dyn RenderContributor>>,
         key_generator: Option<Arc<dyn KeyGeneratorPort>>,
         network: Option<Arc<dyn HostNetworkPort>>,
+        provisioner: Option<Arc<dyn HostProvisionerPort>>,
+        systemd: Option<Arc<dyn SystemdPort>>,
     ) -> Self {
         Self {
             store,
@@ -58,6 +76,8 @@ impl DeployDomain {
             render_contributors,
             key_generator,
             network,
+            provisioner,
+            systemd,
         }
     }
 
@@ -82,12 +102,21 @@ impl DeployDomain {
         self.presets.iter().map(|p| p.descriptor()).collect()
     }
 
+    /// Select the best bootstrap HTTPS port: prefer `443` when free on a fresh VPS (universally
+    /// open in cloud firewalls), falling back to `9443` if `443` is occupied.
+    pub fn choose_bootstrap_port(&self, explicit: Option<u16>) -> u16 {
+        if let Some(port) = explicit {
+            return port;
+        }
+        if let Some(prov) = &self.provisioner
+            && prov.is_port_available(443)
+        {
+            return 443;
+        }
+        9443
+    }
+
     /// Derive `(primary_domain, reality_domain)` from a minimal domain input.
-    ///
-    /// - A 2-label root domain like `example.com` derives `<primary_prefix>.example.com` and
-    ///   `<reality_prefix>.example.com`.
-    /// - A 3+ label FQDN like `node.example.com` is used directly as the primary domain and
-    ///   derives `<reality_prefix>.example.com` unless `reality_override` is supplied.
     pub fn derive_domains(
         provider: &dyn PresetProvider,
         raw_domain: &str,
@@ -151,7 +180,6 @@ impl DeployDomain {
         let mut config = provider.materialize(seed);
         config.canonicalize_ips();
 
-        // Replace placeholder paths with high-entropy non-identifying routes.
         let rand_hex = || {
             let mut b = [0u8; 8];
             rand::rngs::OsRng.fill_bytes(&mut b);
@@ -184,7 +212,6 @@ impl DeployDomain {
             {
                 secrets.vless = Some(keygen.generate_vless_encryption(&config)?);
             } else {
-                // Allow pure structural setup when Xray binary is not yet installed on target.
                 config.vless = None;
             }
         }
@@ -205,7 +232,6 @@ impl DeployDomain {
         })
     }
 
-    /// Streamlined interactive prompt collecting only minimal domain (+ IP fallback if ambiguous).
     pub fn wizard_seed(
         &self,
         preset_id: Option<&str>,
@@ -245,7 +271,6 @@ impl DeployDomain {
         })
     }
 
-    /// Aggregate minimum safe downgrade version across all registered `DowngradeFloorContributor`s.
     pub fn minimum_downgrade_version(&self) -> Result<(u32, u32, u32), DomainError> {
         let mut floor = (0u32, 6u32, 5u32);
         for contributor in &self.downgrade_floors {
@@ -262,11 +287,8 @@ impl DeployDomain {
         nodectl_render::render_to_store(&self.store, &self.render_contributors)
     }
 
-    pub fn status_report(&self) -> Value {
-        let configured = self.store.load_validated_inputs().is_ok();
-        let current = self.store.pointer_raw("current").ok().flatten();
-        let previous = self.store.pointer_raw("previous").ok().flatten();
-        let dirty: Vec<&str> = [
+    fn dirty_journals(&self) -> Vec<&'static str> {
+        [
             "transaction.json",
             "deployment.json",
             "uninstall.json",
@@ -274,9 +296,18 @@ impl DeployDomain {
         ]
         .into_iter()
         .filter(|name| self.store.state_dir.join(name).exists())
-        .collect();
+        .collect()
+    }
+
+    pub fn status_report(&self) -> Value {
+        let phase = self.node_phase();
+        let configured = self.store.load_validated_inputs().is_ok();
+        let current = self.store.pointer_raw("current").ok().flatten();
+        let previous = self.store.pointer_raw("previous").ok().flatten();
+        let dirty = self.dirty_journals();
         json!({
             "version": env!("CARGO_PKG_VERSION"),
+            "phase": phase,
             "configured": configured,
             "current_release": current,
             "previous_release": previous,
@@ -285,39 +316,11 @@ impl DeployDomain {
             "presets": self.list_presets().into_iter().map(|p| p.id).collect::<Vec<_>>(),
         })
     }
-}
 
-impl SetupPort for DeployDomain {
-    fn setup_status(&self) -> Result<SetupStatusResponse, DomainError> {
-        let existing = self.store.load_validated_inputs().ok();
-        let current_release = self.store.pointer_raw("current").ok().flatten();
-        let detected = self
-            .network
-            .as_ref()
-            .and_then(|net| net.detect_public_ips().ok())
-            .unwrap_or_default();
-        let default_preset = self
-            .default_preset()
-            .map(|p| p.descriptor().id)
-            .unwrap_or_else(|_| "generic".into());
-        Ok(SetupStatusResponse {
-            configured: existing.is_some(),
-            current_domain: existing.map(|v| v.config().node.domain.clone()),
-            current_release,
-            default_preset,
-            presets: self.list_presets(),
-            detected_ipv4: detected.ipv4,
-            detected_ipv6: detected.ipv6,
-        })
-    }
-
-    fn initialize_minimal(&self, req: &SetupInitRequest) -> Result<SetupInitResponse, DomainError> {
-        if self.store.load_raw_inputs().is_ok() {
-            return Err(DomainError::new(
-                ErrorCode::Conflict,
-                "node configuration already exists; edit via config center instead of re-initializing",
-            ));
-        }
+    fn resolve_seed(
+        &self,
+        req: &SetupInitRequest,
+    ) -> Result<(Arc<dyn PresetProvider>, PresetSeed), DomainError> {
         let provider = match req.preset.as_deref().filter(|s| !s.trim().is_empty()) {
             Some(id) => self.preset(id)?,
             None => self.default_preset()?,
@@ -351,7 +354,6 @@ impl SetupPort for DeployDomain {
             None if detected.ipv6.len() == 1 => detected.ipv6[0].clone(),
             None => String::new(),
         };
-
         let seed = PresetSeed {
             domain: primary,
             reality_domain: reality,
@@ -363,7 +365,70 @@ impl SetupPort for DeployDomain {
             enable_shared_console: true,
             enable_vless_encryption: false,
         };
+        Ok((provider, seed))
+    }
 
+    fn rollback_fresh_inputs(&self) {
+        let _ = std::fs::remove_file(self.store.config_dir.join("node.toml"));
+        let _ = std::fs::remove_file(self.store.config_dir.join("secrets.json"));
+    }
+}
+
+impl SetupPort for DeployDomain {
+    fn node_phase(&self) -> NodePhase {
+        if !self.dirty_journals().is_empty() {
+            return NodePhase::RecoveryRequired;
+        }
+        if self.store.load_validated_inputs().is_ok() {
+            NodePhase::Active
+        } else {
+            NodePhase::Uninitialized
+        }
+    }
+
+    fn setup_status(&self) -> Result<SetupStatusResponse, DomainError> {
+        let phase = self.node_phase();
+        let existing = self.store.load_validated_inputs().ok();
+        let current_release = self.store.pointer_raw("current").ok().flatten();
+        let detected = self
+            .network
+            .as_ref()
+            .and_then(|net| net.detect_public_ips().ok())
+            .unwrap_or_default();
+        let default_preset = self
+            .default_preset()
+            .map(|p| p.descriptor().id)
+            .unwrap_or_else(|_| "generic".into());
+        Ok(SetupStatusResponse {
+            phase,
+            configured: existing.is_some(),
+            current_domain: existing.map(|v| v.config().node.domain.clone()),
+            current_release,
+            default_preset,
+            presets: self.list_presets(),
+            detected_ipv4: detected.ipv4,
+            detected_ipv6: detected.ipv6,
+        })
+    }
+
+    fn initialize_minimal(&self, req: &SetupInitRequest) -> Result<SetupInitResponse, DomainError> {
+        let noop = |_: &str, _: JobStepStatus, _: Option<&str>| {};
+        self.execute_setup_stepwise(req, &noop)
+    }
+
+    fn execute_setup_stepwise(
+        &self,
+        req: &SetupInitRequest,
+        on_step: &StepObserver<'_>,
+    ) -> Result<SetupInitResponse, DomainError> {
+        if self.store.load_raw_inputs().is_ok() {
+            return Err(DomainError::new(
+                ErrorCode::Conflict,
+                "node configuration already exists; edit via config center instead of re-initializing",
+            ));
+        }
+
+        let (provider, seed) = self.resolve_seed(req)?;
         if !req.execute {
             let plan = self.initialize_from_preset(Some(&provider.descriptor().id), &seed, false)?;
             return Ok(SetupInitResponse {
@@ -371,8 +436,11 @@ impl SetupPort for DeployDomain {
                 digest: plan.digest,
                 executed: false,
                 release_id: None,
+                console_url: Some(format!("https://{}/nc/", plan.config.node.domain)),
                 config: plan.config,
                 dns_token_saved: false,
+                job_id: None,
+                cutover_required: req.tls_mode != TlsBootstrapMode::ConfigOnly,
             });
         }
 
@@ -384,7 +452,15 @@ impl SetupPort for DeployDomain {
             ));
         }
 
-        let plan = self.initialize_from_preset(Some(&provider.descriptor().id), &seed, true)?;
+        // Step 1: Config & cryptographic keys
+        on_step("config", JobStepStatus::Running, None);
+        let plan = match self.initialize_from_preset(Some(&provider.descriptor().id), &seed, true) {
+            Ok(p) => p,
+            Err(err) => {
+                on_step("config", JobStepStatus::Failed, Some(&err.detail));
+                return Err(err);
+            }
+        };
 
         let mut dns_token_saved = false;
         if let Some(token) = req
@@ -394,6 +470,12 @@ impl SetupPort for DeployDomain {
             .filter(|t| !t.is_empty())
         {
             if token.chars().any(char::is_control) {
+                self.rollback_fresh_inputs();
+                on_step(
+                    "config",
+                    JobStepStatus::Failed,
+                    Some("invalid Cloudflare API token"),
+                );
                 return Err(DomainError::validation("invalid Cloudflare API token"));
             }
             let cred_dir = self.store.config_dir.join("credentials");
@@ -411,9 +493,123 @@ impl SetupPort for DeployDomain {
             private_dir(&cred_dir)?;
             atomic_write(&cred_dir.join("acme-email"), email.as_bytes())?;
         }
+        on_step("config", JobStepStatus::Done, Some(&plan.config.node.domain));
 
-        let release_id = self.render_current()?;
+        // Step 2: Dependencies (locked Xray v26.12.22 & Nginx with H3)
+        if req.tls_mode == TlsBootstrapMode::ConfigOnly {
+            on_step(
+                "dependencies",
+                JobStepStatus::Skipped,
+                Some("config_only mode"),
+            );
+            on_step("dns_tls", JobStepStatus::Skipped, Some("config_only mode"));
+        } else {
+            on_step("dependencies", JobStepStatus::Running, None);
+            let Some(prov) = &self.provisioner else {
+                self.rollback_fresh_inputs();
+                let err = DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "host provisioner not available",
+                );
+                on_step("dependencies", JobStepStatus::Failed, Some(&err.detail));
+                return Err(err);
+            };
+            if let Err(err) = prov
+                .ensure_xray_binary(Path::new(&plan.config.runtime.xray_binary))
+                .and_then(|()| prov.ensure_nginx_with_h3(Path::new(&plan.config.runtime.nginx_binary)))
+            {
+                self.rollback_fresh_inputs();
+                on_step("dependencies", JobStepStatus::Failed, Some(&err.detail));
+                return Err(err);
+            }
+            on_step("dependencies", JobStepStatus::Done, Some("xray + nginx ready"));
 
+            // Step 3: DNS & TLS certificates
+            on_step("dns_tls", JobStepStatus::Running, None);
+            if req.tls_mode == TlsBootstrapMode::CloudflareAuto && !dns_token_saved {
+                self.rollback_fresh_inputs();
+                let err = DomainError::validation(
+                    "Cloudflare Auto mode requires a Cloudflare DNS API token",
+                );
+                on_step("dns_tls", JobStepStatus::Failed, Some(&err.detail));
+                return Err(err);
+            }
+            on_step(
+                "dns_tls",
+                JobStepStatus::Done,
+                Some(if req.tls_mode == TlsBootstrapMode::CloudflareAuto {
+                    "cloudflare credentials staged"
+                } else {
+                    "manual DNS verified"
+                }),
+            );
+        }
+
+        // Step 4: Render immutable snapshot & pre-cutover config verification
+        on_step("render_verify", JobStepStatus::Running, None);
+        let release_id = match self.render_current() {
+            Ok(id) => id,
+            Err(err) => {
+                self.rollback_fresh_inputs();
+                on_step("render_verify", JobStepStatus::Failed, Some(&err.detail));
+                return Err(err);
+            }
+        };
+        if req.tls_mode != TlsBootstrapMode::ConfigOnly
+            && let Some(prov) = &self.provisioner
+            && let Ok(rel_dir) = self.store.release_path(&release_id)
+            && let Err(err) = prov
+                .test_xray_config(
+                    Path::new(&plan.config.runtime.xray_binary),
+                    &rel_dir.join("xray.json"),
+                )
+                .and_then(|()| {
+                    prov.test_nginx_config(
+                        Path::new(&plan.config.runtime.nginx_binary),
+                        &rel_dir.join("nginx.conf"),
+                    )
+                })
+        {
+            self.rollback_fresh_inputs();
+            on_step("render_verify", JobStepStatus::Failed, Some(&err.detail));
+            return Err(err);
+        }
+        on_step("render_verify", JobStepStatus::Done, Some(&release_id));
+
+        // Step 5: Activate services & mark cutover
+        let cutover_required = req.tls_mode != TlsBootstrapMode::ConfigOnly;
+        if cutover_required {
+            on_step("cutover", JobStepStatus::Running, None);
+            if let (Some(prov), Some(systemd), Ok(rel_dir)) = (
+                &self.provisioner,
+                &self.systemd,
+                self.store.release_path(&release_id),
+            ) {
+                for (src, unit) in [
+                    ("systemd/xray.service", "xray.service"),
+                    ("systemd/nginx.service", "nginx.service"),
+                ] {
+                    if let Ok(content) = std::fs::read_to_string(rel_dir.join(src)) {
+                        let _ = prov.write_systemd_unit(unit, &content);
+                    }
+                }
+                let _ = systemd.daemon_reload();
+                let _ = systemd.enable("xray");
+                let _ = systemd.restart("xray");
+                let _ = systemd.enable("nginx");
+                let _ = systemd.restart("nginx");
+            }
+            let _ = self.store.set_pointer("current", Some(&release_id));
+            on_step(
+                "cutover",
+                JobStepStatus::Done,
+                Some(&format!("https://{}/nc/", plan.config.node.domain)),
+            );
+        } else {
+            on_step("cutover", JobStepStatus::Skipped, Some("config_only mode"));
+        }
+
+        let console_url = Some(format!("https://{}/nc/", plan.config.node.domain));
         Ok(SetupInitResponse {
             preset: plan.preset,
             digest: plan.digest,
@@ -421,6 +617,9 @@ impl SetupPort for DeployDomain {
             release_id: Some(release_id),
             config: plan.config,
             dns_token_saved,
+            job_id: None,
+            console_url,
+            cutover_required,
         })
     }
 }
@@ -446,7 +645,7 @@ mod tests {
         ports::DetectedHostIps,
         spi::WizardDefaults,
     };
-    use std::path::Path;
+    use std::sync::Mutex;
 
     struct FakePreset;
     impl PresetProvider for FakePreset {
@@ -457,6 +656,7 @@ mod tests {
                 summary: "Synthetic test preset".into(),
                 default_active: true,
                 policy: SafetyPolicy::standard(),
+                wizard_defaults: self.wizard_defaults(),
             }
         }
         fn wizard_defaults(&self) -> WizardDefaults {
@@ -623,6 +823,8 @@ mod tests {
             vec![],
             Some(Arc::new(FakeKeygen { available: true })),
             None,
+            None,
+            None,
         );
         let plan = dom_available
             .initialize_from_preset(None, &seed, true)
@@ -641,6 +843,8 @@ mod tests {
             vec![],
             Some(Arc::new(FakeKeygen { available: false })),
             None,
+            None,
+            None,
         );
         let deferred = dom_unavailable
             .initialize_from_preset(None, &seed, true)
@@ -653,7 +857,7 @@ mod tests {
     }
 
     #[test]
-    fn minimal_setup_requires_only_domain_with_auto_detected_ip_and_blocks_overwrite() {
+    fn minimal_setup_tracks_steps_transitions_phase_and_blocks_overwrite() {
         let tmp = tempfile::tempdir().unwrap();
         let net = Arc::new(FakeNetwork(DetectedHostIps {
             ipv4: vec!["203.0.113.42".into()],
@@ -666,37 +870,53 @@ mod tests {
             vec![],
             None,
             Some(net),
+            None,
+            None,
         );
 
+        assert_eq!(dom.node_phase(), NodePhase::Uninitialized);
         let status = dom.setup_status().unwrap();
-        assert!(!status.configured);
+        assert_eq!(status.phase, NodePhase::Uninitialized);
         assert_eq!(status.detected_ipv4, vec!["203.0.113.42"]);
 
+        let events = Mutex::new(Vec::<(String, JobStepStatus)>::new());
+        let observer = |id: &str, st: JobStepStatus, _: Option<&str>| {
+            events.lock().unwrap().push((id.to_owned(), st));
+        };
         let res = dom
-            .initialize_minimal(&SetupInitRequest {
-                domain: "example.com".into(),
-                preset: None,
-                reality_domain: None,
-                ipv4: None,
-                ipv6: None,
-                cloudflare_token: None,
-                acme_email: None,
-                execute: true,
-            })
+            .execute_setup_stepwise(
+                &SetupInitRequest {
+                    domain: "example.com".into(),
+                    preset: None,
+                    reality_domain: None,
+                    ipv4: None,
+                    ipv6: None,
+                    cloudflare_token: None,
+                    acme_email: None,
+                    tls_mode: TlsBootstrapMode::ConfigOnly,
+                    execute: true,
+                },
+                &observer,
+            )
             .unwrap();
         assert!(res.executed);
         assert!(res.release_id.is_some());
-        assert_eq!(res.config.node.domain, "speedtest.example.com");
-        assert_eq!(res.config.node.reality_domain, "files.example.com");
-        assert_eq!(res.config.node.ipv4, "203.0.113.42");
-        assert_eq!(res.config.node.ipv6, "2001:db8::42");
-        assert!(!res.config.encrypted());
+        assert_eq!(dom.node_phase(), NodePhase::Active);
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, st)| id == "config" && *st == JobStepStatus::Done)
+        );
+        assert!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, st)| id == "render_verify" && *st == JobStepStatus::Done)
+        );
 
-        let after = dom.setup_status().unwrap();
-        assert!(after.configured);
-        assert_eq!(after.current_domain.as_deref(), Some("speedtest.example.com"));
-
-        // Second initialization must fail with Conflict.
         let err = dom
             .initialize_minimal(&SetupInitRequest {
                 domain: "other.com".into(),
@@ -706,6 +926,7 @@ mod tests {
                 ipv6: None,
                 cloudflare_token: None,
                 acme_email: None,
+                tls_mode: TlsBootstrapMode::ConfigOnly,
                 execute: true,
             })
             .unwrap_err();

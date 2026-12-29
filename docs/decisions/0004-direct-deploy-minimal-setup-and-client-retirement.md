@@ -14,10 +14,10 @@
 
 ## Decision
 
-1. **Direct Script Deployment + Minimal Setup Dual Entry**:
-   - `install.sh` defaults to direct verified deployment: installs `nodectl` + pure-static `/nc/` console assets, initializes a one-time admin token on fresh hosts, and starts `nodectl-admin` in bootstrap mode with zero interactive questionnaire.
-   - Node configuration and secrets are initialized via a unified `SetupPort` (`nodectl-contracts` narrow trait implemented by `nodectl-dom-deploy`, injected into `nodectl-dom-admin` by `nodectl-assemble`), exposed through both Web `/nc/setup` (`GET /nc/api/setup/status`, `POST /nc/api/setup/initialize`) and CLI (`nodectl setup --domain <domain> --execute`).
-   - Setup collects only minimal identity data (domain, with optional overrides); public IPv4/IPv6 are auto-detected and all transport paths, keys, ports, and weights materialize from the default preset. Optional subsystems (WARP, CN WARP, LibreSpeed/OpenList, VLESS ML-KEM Encryption) remain toggleable in the `/nc/` console after initialization.
+1. **Single-Lifecycle Direct Bootstrap + One-Click Setup**:
+   - `install.sh` is reduced to a pure verified POSIX installer (Cosign OIDC + SHA-256 + ELF + atomic binary install) that delegates all Day-0 and upgrade orchestration to `nodectl bootstrap --archive <verified-archive>`.
+   - `NodePhase` (`Uninitialized | Provisioning | Active | RecoveryRequired`) is the single authoritative lifecycle state machine in `nodectl-contracts`. On `Uninitialized` hosts, `nodectl bootstrap` selects `443` when free (fallback `9443`), provisions a bootstrap TLS cert via Q1 `HostProvisionerPort`, starts `nodectl-admin` (serving HTTP/HTTPS via `nodectl-dom-admin::server` with typed `OriginPolicy`), and issues a 30-minute single-use `#claim=` token (`POST /nc/api/setup/claim`), eliminating manual 64-hex token copy-paste.
+   - Node configuration and provisioning run through a 5-step `SetupPort` pipeline (`config -> dependencies -> dns_tls -> render_verify -> cutover`) tracked in `JobRunner` (`steps: Vec<JobStep>`) with automatic fresh-input rollback on failure, exposed through both Web `/nc/setup` and CLI `nodectl setup --domain <domain> --execute`. Preset wizard defaults (`PresetDescriptor.wizard_defaults`) drive domain derivation with zero hardcoded frontend assumptions.
 2. **Latest Clash/Mihomo & Xray-core v26.12.22 Alignment**:
    - Pin `xray` to `v26.12.22`, `mihomo` to `v1.19.36`, `sing-box` to `v1.14.12`, `usque` to `v5.0.0`, `acme.sh` to `3.1.8`, and `geodata` to `202612290344`.
    - Emit flat Xray v26.12+ client outbound `settings` (with backward-compatible reader support for legacy `vnext`), explicit `"minClientVer": ""` in server `realitySettings`, `chrome`-only REALITY fingerprint with `support-x25519mlkem768: true`, and complete Mihomo `xhttp-opts` / `ws-opts` / `alpn` / `encryption` / `flow` / `mihomo-weighted` exports.

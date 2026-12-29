@@ -9,11 +9,15 @@ pub mod api_dto;
 pub mod catalogue;
 pub mod config;
 pub mod egress;
+pub mod lifecycle;
 pub mod policy;
 pub mod ports;
 pub mod spi;
 
 pub use config::{Config, Secrets, ValidatedConfig};
+pub use lifecycle::{
+    AdminUnitSpec, JobStep, JobStepStatus, NodePhase, OriginPolicy, TlsBootstrapMode,
+};
 pub use policy::{FieldDiff, SafetyPolicy, evaluate_mutation};
 pub use spi::{
     DowngradeFloorContributor, HealthCheck, HealthContributor, LifecycleContributor,

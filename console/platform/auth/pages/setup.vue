@@ -15,8 +15,11 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   useAuth,
+  type JobStatusResponse,
+  type JobStep,
   type SetupInitResponse,
   type SetupStatusResponse,
+  type TlsBootstrapMode,
 } from '../composables/useAuth.ts'
 
 definePageMeta({ layout: false })
@@ -32,6 +35,7 @@ const busy = ref(false)
 const showOptional = ref(false)
 
 const domain = ref('')
+const tlsMode = ref<TlsBootstrapMode>('cloudflare_auto')
 const preset = ref('dmit')
 const ipv4 = ref('')
 const ipv6 = ref('')
@@ -39,6 +43,8 @@ const realityDomain = ref('')
 const cloudflareToken = ref('')
 const acmeEmail = ref('')
 const previewResult = ref<SetupInitResponse | null>(null)
+const completedResult = ref<SetupInitResponse | null>(null)
+const completedJob = ref<JobStatusResponse | null>(null)
 
 const presetOptions = computed(() =>
   (status.value?.presets ?? []).map(p => ({
@@ -47,18 +53,76 @@ const presetOptions = computed(() =>
   })),
 )
 
+const tlsModeOptions = computed<Array<{ value: TlsBootstrapMode; label: string }>>(() => [
+  { value: 'cloudflare_auto', label: t('auth.setup.tlsModeCloudflare') },
+  { value: 'manual_http01', label: t('auth.setup.tlsModeHttp01') },
+  { value: 'config_only', label: t('auth.setup.tlsModeConfigOnly') },
+])
+
+const selectedPreset = computed(() =>
+  (status.value?.presets ?? []).find(p => p.id === preset.value) ?? status.value?.presets[0] ?? null,
+)
+
 const derivedDomains = computed(() => {
   const clean = domain.value.trim().toLowerCase()
   if (!clean || !clean.includes('.')) return null
   const labels = clean.split('.').filter(Boolean)
   if (labels.length < 2) return null
-  const primaryPrefix = preset.value === 'generic' ? 'node' : 'speedtest'
-  const realityPrefix = preset.value === 'generic' ? 'edge' : 'files'
+  const defaults = selectedPreset.value?.wizard_defaults
+  const primaryPrefix = defaults?.primary_prefix || 'node'
+  const realityPrefix = defaults?.reality_prefix || 'edge'
   const primary = labels.length === 2 ? `${primaryPrefix}.${clean}` : clean
   const baseRoot = labels.length === 2 ? clean : labels.slice(1).join('.')
   const reality = realityDomain.value.trim().toLowerCase() || `${realityPrefix}.${baseRoot}`
   return { primary, reality }
 })
+
+function stepLabel(stepId: string): string {
+  switch (stepId) {
+    case 'config':
+      return t('auth.setup.stepConfig')
+    case 'dependencies':
+      return t('auth.setup.stepDependencies')
+    case 'dns_tls':
+      return t('auth.setup.stepDnsTls')
+    case 'render_verify':
+      return t('auth.setup.stepRenderVerify')
+    case 'cutover':
+      return t('auth.setup.stepCutover')
+    default:
+      return stepId
+  }
+}
+
+function stepTone(step: JobStep): 'success' | 'warning' | 'danger' | 'info' | 'neutral' {
+  switch (step.status) {
+    case 'done':
+      return 'success'
+    case 'running':
+      return 'info'
+    case 'failed':
+      return 'danger'
+    case 'skipped':
+      return 'neutral'
+    default:
+      return 'warning'
+  }
+}
+
+function stepStatusText(step: JobStep): string {
+  switch (step.status) {
+    case 'done':
+      return t('auth.setup.stepStatusDone')
+    case 'running':
+      return t('auth.setup.stepStatusRunning')
+    case 'failed':
+      return t('auth.setup.stepStatusFailed')
+    case 'skipped':
+      return t('auth.setup.stepStatusSkipped')
+    default:
+      return t('auth.setup.stepStatusPending')
+  }
+}
 
 onMounted(async () => {
   loadingStatus.value = true
@@ -89,6 +153,10 @@ async function submit(execute: boolean) {
     toast.warning(t('auth.setup.domainRequired'))
     return
   }
+  if (execute && tlsMode.value === 'cloudflare_auto' && !cloudflareToken.value.trim()) {
+    toast.warning(t('auth.setup.cfTokenRequired'))
+    return
+  }
   busy.value = true
   try {
     const res = await auth.initializeNodeSetup({
@@ -99,12 +167,23 @@ async function submit(execute: boolean) {
       ipv6: ipv6.value.trim() || null,
       cloudflare_token: cloudflareToken.value.trim() || null,
       acme_email: acmeEmail.value.trim() || null,
+      tls_mode: tlsMode.value,
       execute,
     })
     previewResult.value = res
     if (execute) {
+      completedResult.value = res
+      if (res.job_id) {
+        try {
+          completedJob.value = await auth.fetchSetupJob(res.job_id)
+        } catch {
+          completedJob.value = null
+        }
+      }
       toast.success(t('auth.setup.initializedSuccess'))
-      await router.replace('/')
+      if (!res.cutover_required && !completedJob.value?.steps?.length) {
+        await router.replace('/')
+      }
     } else {
       toast.success(t('auth.setup.previewReady'))
     }
@@ -113,6 +192,14 @@ async function submit(execute: boolean) {
   } finally {
     busy.value = false
   }
+}
+
+async function openConsole() {
+  if (completedResult.value?.cutover_required && completedResult.value.console_url) {
+    window.location.href = completedResult.value.console_url
+    return
+  }
+  await router.replace('/')
 }
 </script>
 
@@ -129,7 +216,35 @@ async function submit(execute: boolean) {
         </div>
       </div>
 
-      <form class="nc-setup-card__form" @submit.prevent="submit(true)">
+      <section v-if="completedResult" class="nc-setup-complete">
+        <div class="nc-setup-complete__summary">
+          <DkKeyValue
+            :items="[
+              { key: 'domain', label: t('auth.setup.derivedPrimary'), value: completedResult.config.node.domain },
+              { key: 'reality', label: t('auth.setup.derivedReality'), value: completedResult.config.node.reality_domain },
+              ...(completedResult.console_url ? [{ key: 'console', label: t('auth.setup.consoleUrlLabel'), value: completedResult.console_url }] : []),
+            ]"
+          />
+        </div>
+
+        <ol v-if="completedJob?.steps?.length" class="nc-setup-steps">
+          <li v-for="step in completedJob.steps" :key="step.id" class="nc-setup-step">
+            <div class="nc-setup-step__main">
+              <span class="nc-setup-step__label">{{ stepLabel(step.id) }}</span>
+              <span v-if="step.detail" class="nc-setup-step__detail">{{ step.detail }}</span>
+            </div>
+            <DkBadge :tone="stepTone(step)">{{ stepStatusText(step) }}</DkBadge>
+          </li>
+        </ol>
+
+        <div class="nc-setup-actions">
+          <DkButton variant="filled" type="button" @click="openConsole">
+            {{ completedResult.cutover_required ? t('auth.setup.openDomainConsole') : t('auth.setup.enterConsole') }}
+          </DkButton>
+        </div>
+      </section>
+
+      <form v-else class="nc-setup-card__form" @submit.prevent="submit(true)">
         <DkField
           v-model="domain"
           :label="t('auth.setup.domainLabel')"
@@ -148,19 +263,31 @@ async function submit(execute: boolean) {
         </div>
 
         <DkSelect
-          v-if="presetOptions.length > 0"
-          v-model="preset"
-          :label="t('auth.setup.presetLabel')"
-          :options="presetOptions"
+          v-model="tlsMode"
+          :label="t('auth.setup.tlsModeLabel')"
+          :options="tlsModeOptions"
         />
 
         <DkField
-          v-model="ipv4"
-          :label="t('auth.setup.ipv4Label')"
-          :placeholder="t('auth.setup.ipv4Placeholder')"
-          :supporting-text="status && status.detected_ipv4.length === 1 ? t('auth.setup.ipAutoDetected') : t('auth.setup.ipManualHint')"
+          v-if="tlsMode === 'cloudflare_auto'"
+          v-model="cloudflareToken"
+          type="password"
+          :label="t('auth.setup.cfTokenLabel')"
+          :supporting-text="t('auth.setup.cfTokenHint')"
           autocomplete="off"
         />
+
+        <DkField
+          v-if="tlsMode !== 'config_only'"
+          v-model="acmeEmail"
+          :label="t('auth.setup.acmeEmailLabel')"
+          :placeholder="t('auth.setup.acmeEmailPlaceholder')"
+          autocomplete="off"
+        />
+
+        <p v-if="tlsMode === 'manual_http01'" class="nc-setup-note">
+          {{ t('auth.setup.http01Hint') }}
+        </p>
 
         <div class="nc-setup-optional-toggle">
           <DkButton
@@ -174,6 +301,19 @@ async function submit(execute: boolean) {
         </div>
 
         <div v-if="showOptional" class="nc-setup-optional-fields">
+          <DkSelect
+            v-if="presetOptions.length > 0"
+            v-model="preset"
+            :label="t('auth.setup.presetLabel')"
+            :options="presetOptions"
+          />
+          <DkField
+            v-model="ipv4"
+            :label="t('auth.setup.ipv4Label')"
+            :placeholder="t('auth.setup.ipv4Placeholder')"
+            :supporting-text="status && status.detected_ipv4.length === 1 ? t('auth.setup.ipAutoDetected') : t('auth.setup.ipManualHint')"
+            autocomplete="off"
+          />
           <DkField
             v-model="ipv6"
             :label="t('auth.setup.ipv6Label')"
@@ -184,19 +324,6 @@ async function submit(execute: boolean) {
             v-model="realityDomain"
             :label="t('auth.setup.realityDomainLabel')"
             :placeholder="t('auth.setup.realityDomainPlaceholder')"
-            autocomplete="off"
-          />
-          <DkField
-            v-model="cloudflareToken"
-            type="password"
-            :label="t('auth.setup.cfTokenLabel')"
-            :supporting-text="t('auth.setup.cfTokenHint')"
-            autocomplete="off"
-          />
-          <DkField
-            v-model="acmeEmail"
-            :label="t('auth.setup.acmeEmailLabel')"
-            :placeholder="t('auth.setup.acmeEmailPlaceholder')"
             autocomplete="off"
           />
         </div>
@@ -273,16 +400,53 @@ async function submit(execute: boolean) {
   font-size: var(--dk-text-sm);
   color: var(--md-sys-color-on-surface-variant);
 }
-.nc-setup-card__form {
+.nc-setup-card__form,
+.nc-setup-complete {
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 .nc-setup-derived,
-.nc-setup-preview {
+.nc-setup-preview,
+.nc-setup-complete__summary {
   padding: 12px 14px;
   border-radius: var(--dk-radius-md);
   background: var(--md-sys-color-surface-container-low);
+}
+.nc-setup-note {
+  margin: 0;
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.nc-setup-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nc-setup-step {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--dk-radius-sm);
+  background: var(--md-sys-color-surface-container-low);
+}
+.nc-setup-step__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nc-setup-step__label {
+  font-size: var(--dk-text-sm);
+  font-weight: 600;
+}
+.nc-setup-step__detail {
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
 }
 .nc-setup-optional-toggle {
   display: flex;

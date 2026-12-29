@@ -10,15 +10,16 @@ use axum::{
     routing::{get, post},
 };
 use nodectl_contracts::{
-    PresetDescriptor,
+    JobStepStatus, NodePhase, OriginPolicy, PresetDescriptor,
     api_dto::{
-        ConfigPreviewRequest, ConfigPreviewResponse, ConfigResponse, GenericPayloadResponse,
-        LoginRequest, LoginResponse, OverviewResponse, PanelStatusResponse, PresetsResponse,
-        SessionResponse, SetupInitRequest, UnlockRequest, UnlockResponse,
+        ConfigApplyRequest, ConfigCheckRequest, ConfigPreviewRequest, ConfigPreviewResponse,
+        ConfigResponse, GenericPayloadResponse, LoginRequest, LoginResponse, OverviewResponse,
+        PanelStatusResponse, PresetsResponse, ServiceInfo, SessionResponse, SetupClaimRequest,
+        SetupInitRequest, TaskResponse, UnlockRequest, UnlockResponse, XraySnapshotResponse,
     },
     catalogue::inbound_capabilities,
     evaluate_mutation,
-    ports::SetupPort,
+    ports::{SetupPort, SystemdPort},
     spi::RenderContributor,
 };
 use nodectl_kernel::{DomainError, ErrorCode, ShutdownCoordinator};
@@ -39,12 +40,13 @@ use uuid::Uuid;
 
 pub struct AdminAppState {
     pub store: ReleaseStore,
-    pub allowed_origin: String,
+    pub origin_policy: OriginPolicy,
     pub development: bool,
     pub presets: Vec<PresetDescriptor>,
     pub default_preset: String,
     pub render_contributors: Vec<Arc<dyn RenderContributor>>,
     pub setup: Option<Arc<dyn SetupPort>>,
+    pub systemd: Option<Arc<dyn SystemdPort>>,
     pub static_dir: Option<PathBuf>,
     pub shutdown: ShutdownCoordinator,
     pub auth: Mutex<AdminAuth>,
@@ -57,7 +59,7 @@ pub struct AdminAppState {
 impl AdminAppState {
     pub fn new(
         store: ReleaseStore,
-        allowed_origin: String,
+        origin_policy: OriginPolicy,
         development: bool,
         presets: Vec<PresetDescriptor>,
         default_preset: String,
@@ -68,12 +70,13 @@ impl AdminAppState {
             jobs: Mutex::new(JobRunner::load(admin_dir.clone())),
             audit: AuditLog::new(admin_dir),
             store,
-            allowed_origin,
+            origin_policy,
             development,
             presets,
             default_preset,
             render_contributors,
             setup: None,
+            systemd: None,
             static_dir: None,
             shutdown: ShutdownCoordinator::new(),
             auth: Mutex::new(AdminAuth::default()),
@@ -84,6 +87,11 @@ impl AdminAppState {
 
     pub fn with_setup(mut self, setup: Option<Arc<dyn SetupPort>>) -> Self {
         self.setup = setup;
+        self
+    }
+
+    pub fn with_systemd(mut self, systemd: Option<Arc<dyn SystemdPort>>) -> Self {
+        self.systemd = systemd;
         self
     }
 
@@ -117,10 +125,14 @@ fn verify_origin(state: &AdminAppState, headers: &HeaderMap) -> Result<(), Domai
         .get(header::ORIGIN)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    if origin != state.allowed_origin {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if !state.origin_policy.verify(origin, host) {
         return Err(DomainError::new(
             ErrorCode::OriginDenied,
-            "request origin does not match configured console origin",
+            "request origin does not match configured console origin policy",
         ));
     }
     Ok(())
@@ -417,6 +429,54 @@ async fn handle_panel(State(state): State<Arc<AdminAppState>>, headers: HeaderMa
     })
 }
 
+async fn handle_setup_claim(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<SetupClaimRequest>,
+) -> Response {
+    let Some(_in_flight) = state.shutdown.try_admit() else {
+        return error_response(DomainError::new(ErrorCode::Busy, "server is shutting down"));
+    };
+    if let Err(err) = verify_origin(&state, &headers) {
+        return error_response(err);
+    }
+    if let Some(setup) = &state.setup
+        && setup.node_phase() != NodePhase::Uninitialized
+    {
+        return error_response(DomainError::new(
+            ErrorCode::Conflict,
+            "node is already initialized; sign in with administrator token",
+        ));
+    }
+    let result = {
+        let mut auth = state.auth.lock().expect("auth mutex");
+        auth.redeem_claim(&state.store, &req.claim)
+    };
+    match result {
+        Ok((sid, csrf)) => {
+            let _ = state.audit.append("admin", "setup_claim", true, None);
+            let cookie = if state.development {
+                format!("nodectl_admin_dev={sid}; Path=/; HttpOnly; SameSite=Strict")
+            } else {
+                format!("__Secure-nodectl_nc={sid}; Path=/nc/; HttpOnly; SameSite=Strict; Secure")
+            };
+            let mut resp = json_ok(LoginResponse {
+                csrf,
+                expires_in: SESSION_LIFETIME,
+                idle_timeout: SESSION_IDLE_TIMEOUT,
+            });
+            if let Ok(val) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().append(header::SET_COOKIE, val);
+            }
+            resp
+        }
+        Err(err) => {
+            let _ = state.audit.append("admin", "setup_claim", false, None);
+            error_response(err)
+        }
+    }
+}
+
 async fn handle_setup_status(
     State(state): State<Arc<AdminAppState>>,
     headers: HeaderMap,
@@ -469,19 +529,252 @@ async fn handle_setup_initialize(
             "setup domain is not enabled in this build",
         ));
     };
-    match setup.initialize_minimal(&req) {
-        Ok(res) => {
-            if req.execute {
-                let _ = state.audit.append("admin", "setup_initialize", true, None);
+    if !req.execute {
+        return match setup.initialize_minimal(&req) {
+            Ok(res) => json_ok(res),
+            Err(err) => error_response(err),
+        };
+    }
+
+    let step_ids = ["config", "dependencies", "dns_tls", "render_verify", "cutover"];
+    let job = {
+        let mut jobs = state.jobs.lock().expect("jobs mutex");
+        match jobs.start_with_steps("setup_initialize", &step_ids) {
+            Ok(j) => j,
+            Err(err) => return error_response(err),
+        }
+    };
+    let job_id = job.id.clone();
+    let state_for_steps = Arc::clone(&state);
+    let jid_for_steps = job_id.clone();
+    let observer = move |step: &str, status: JobStepStatus, detail: Option<&str>| {
+        if let Ok(mut jobs) = state_for_steps.jobs.lock() {
+            let _ = jobs.update_step(&jid_for_steps, step, status, detail.map(str::to_owned));
+        }
+    };
+
+    match setup.execute_setup_stepwise(&req, &observer) {
+        Ok(mut res) => {
+            res.job_id = Some(job_id.clone());
+            if let Ok(mut jobs) = state.jobs.lock() {
+                let _ = jobs.finish(
+                    &job_id,
+                    Ok(json!({
+                        "release_id": res.release_id,
+                        "domain": res.config.node.domain,
+                        "console_url": res.console_url,
+                        "cutover_required": res.cutover_required,
+                    })),
+                );
             }
+            let _ = state.audit.append("admin", "setup_initialize", true, None);
             json_ok(res)
         }
         Err(err) => {
-            if req.execute {
-                let _ = state.audit.append("admin", "setup_initialize", false, None);
+            if let Ok(mut jobs) = state.jobs.lock() {
+                let job_err = DomainError::new(err.code, err.detail.clone());
+                let _ = jobs.finish(&job_id, Err(job_err));
             }
+            let _ = state.audit.append("admin", "setup_initialize", false, None);
             error_response(err)
         }
+    }
+}
+
+async fn handle_config_check(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ConfigCheckRequest>,
+) -> Response {
+    if let Err(err) = verify_origin(&state, &headers) {
+        return error_response(err);
+    }
+    let Some(sid) = extract_session_id(&headers, state.development) else {
+        return error_response(DomainError::new(
+            ErrorCode::Unauthorized,
+            "missing session cookie",
+        ));
+    };
+    let csrf = headers
+        .get("x-csrf-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    {
+        let mut auth = state.auth.lock().expect("auth mutex");
+        if let Err(err) = auth.validate_session(&state.store, &sid, Some(csrf)) {
+            return error_response(err);
+        }
+    }
+    let plan = {
+        let mut plans = state.plans.lock().expect("plans mutex");
+        match plans.get(&req.plan) {
+            Ok(p) => p.clone(),
+            Err(err) => return error_response(err),
+        }
+    };
+    let job = {
+        let mut jobs = state.jobs.lock().expect("jobs mutex");
+        match jobs.start_with_steps("config_check", &["validate", "render"]) {
+            Ok(j) => j,
+            Err(err) => return error_response(err),
+        }
+    };
+    let outcome = nodectl_contracts::ValidatedConfig::try_new(plan.config, plan.secrets)
+        .and_then(|validated| {
+            let files = nodectl_render::render_files(
+                &validated,
+                &state.render_contributors,
+                nodectl_render::TEMPLATE_VERSION,
+            )?;
+            state.store.commit_rendered_release(
+                &validated,
+                nodectl_render::TEMPLATE_VERSION,
+                env!("CARGO_PKG_VERSION"),
+                files,
+            )
+        });
+    if let Ok(mut jobs) = state.jobs.lock() {
+        match outcome {
+            Ok(rel_id) => {
+                let _ = jobs.update_step(&job.id, "validate", JobStepStatus::Done, None);
+                let _ = jobs.update_step(&job.id, "render", JobStepStatus::Done, Some(rel_id.clone()));
+                if let Ok(mut plans) = state.plans.lock()
+                    && let Ok(p) = plans.get_mut(&req.plan)
+                {
+                    p.checked_release = Some(rel_id.clone());
+                }
+                let _ = jobs.finish(&job.id, Ok(json!({ "release": rel_id })));
+            }
+            Err(err) => {
+                let _ = jobs.update_step(&job.id, "validate", JobStepStatus::Failed, Some(err.detail.clone()));
+                let _ = jobs.finish(&job.id, Err(err));
+            }
+        }
+    }
+    json_ok(TaskResponse { job: job.id })
+}
+
+async fn handle_config_apply(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ConfigApplyRequest>,
+) -> Response {
+    if let Err(err) = verify_origin(&state, &headers) {
+        return error_response(err);
+    }
+    let Some(sid) = extract_session_id(&headers, state.development) else {
+        return error_response(DomainError::new(
+            ErrorCode::Unauthorized,
+            "missing session cookie",
+        ));
+    };
+    let csrf = headers
+        .get("x-csrf-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    {
+        let mut auth = state.auth.lock().expect("auth mutex");
+        if let Err(err) = auth.validate_session(&state.store, &sid, Some(csrf)) {
+            return error_response(err);
+        }
+    }
+    let plan = {
+        let mut plans = state.plans.lock().expect("plans mutex");
+        match plans.get(&req.plan) {
+            Ok(p) => p.clone(),
+            Err(err) => return error_response(err),
+        }
+    };
+    if req.confirm != plan.id {
+        return error_response(DomainError::validation(
+            "apply confirmation must match staged plan id",
+        ));
+    }
+    let job = {
+        let mut jobs = state.jobs.lock().expect("jobs mutex");
+        match jobs.start_with_steps("config_apply", &["save", "render", "commit"]) {
+            Ok(j) => j,
+            Err(err) => return error_response(err),
+        }
+    };
+    let outcome = nodectl_contracts::ValidatedConfig::try_new(plan.config, plan.secrets)
+        .and_then(|validated| {
+            let _lock = state.store.lock()?;
+            state.store.save_inputs(&validated)?;
+            let id = nodectl_render::render_to_store(&state.store, &state.render_contributors)?;
+            state.store.set_pointer("current", Some(&id))?;
+            Ok(id)
+        });
+    if let Ok(mut jobs) = state.jobs.lock() {
+        match outcome {
+            Ok(rel_id) => {
+                let _ = jobs.update_step(&job.id, "save", JobStepStatus::Done, None);
+                let _ = jobs.update_step(&job.id, "render", JobStepStatus::Done, None);
+                let _ = jobs.update_step(&job.id, "commit", JobStepStatus::Done, Some(rel_id.clone()));
+                let _ = jobs.finish(&job.id, Ok(json!({ "release": rel_id })));
+                let _ = state.audit.append("admin", "config_apply", true, None);
+            }
+            Err(err) => {
+                let _ = jobs.finish(&job.id, Err(err));
+                let _ = state.audit.append("admin", "config_apply", false, None);
+            }
+        }
+    }
+    json_ok(TaskResponse { job: job.id })
+}
+
+async fn handle_services(State(state): State<Arc<AdminAppState>>, headers: HeaderMap) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let mut services = Vec::new();
+    if let Some(systemd) = &state.systemd {
+        for name in ["nginx", "xray", "nodectl-admin", "nodectl-share"] {
+            if let Ok(st) = systemd.status(name) {
+                services.push(ServiceInfo {
+                    name: st.name,
+                    active: st.active_state == "active",
+                    active_state: st.active_state,
+                    sub_state: st.sub_state,
+                    enabled: st.load_state == "loaded",
+                });
+            }
+        }
+    }
+    json_ok(services)
+}
+
+async fn handle_xray(State(state): State<Arc<AdminAppState>>, headers: HeaderMap) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let validated = match state.store.load_validated_inputs() {
+        Ok(v) => v,
+        Err(err) => return error_response(err),
+    };
+    let release = state
+        .store
+        .pointer_raw("current")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "staged".into());
+    match nodectl_render::render_xray(
+        &validated,
+        &state.render_contributors,
+        nodectl_render::TEMPLATE_VERSION,
+    ) {
+        Ok(configuration) => json_ok(XraySnapshotResponse {
+            release,
+            configuration,
+            encrypted: validated.config().encrypted(),
+            browser_access: state
+                .store
+                .state_dir
+                .join("proxy-access/access.json")
+                .exists(),
+            managed_routing: validated.config().management.is_some(),
+        }),
+        Err(err) => error_response(err),
     }
 }
 
@@ -589,13 +882,18 @@ fn api_routes() -> Router<Arc<AdminAppState>> {
         .route("/logout", post(handle_logout))
         .route("/session", get(handle_session))
         .route("/unlock", post(handle_unlock))
+        .route("/setup/claim", post(handle_setup_claim))
         .route("/setup/status", get(handle_setup_status))
         .route("/setup/initialize", post(handle_setup_initialize))
         .route("/overview", get(handle_overview))
         .route("/presets", get(handle_presets))
         .route("/config", get(handle_config_get))
         .route("/config/preview", post(handle_config_preview))
+        .route("/config/check", post(handle_config_check))
+        .route("/config/apply", post(handle_config_apply))
         .route("/clients/{format}", get(handle_clients_export))
+        .route("/services", get(handle_services))
+        .route("/xray", get(handle_xray))
         .route("/jobs/{job}", get(handle_job_status))
         .route("/panel", get(handle_panel))
         .route("/openapi", get(handle_openapi))

@@ -2,13 +2,14 @@
 
 //! Thin single-binary CLI entrypoint for `nodectl`.
 //!
-//! Owns Clap parsing, TTY `PromptPort`, and graceful Tokio signal shutdown;
-//! delegates all domain work to the explicitly assembled four-quadrant graph.
+//! Zero HTTP/TLS/openssl/systemd implementation details here: parses CLI arguments,
+//! adapts stdin for `PromptPort`, and delegates all lifecycle work to `Assembly`.
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 use nodectl_assemble::Assembly;
 use nodectl_contracts::{
+    AdminUnitSpec, NodePhase, TlsBootstrapMode,
     api_dto::SetupInitRequest,
     ports::{PromptPort, SetupPort},
 };
@@ -37,24 +38,38 @@ enum CliExportFormat {
     All,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum CliTlsMode {
+    CloudflareAuto,
+    ManualHttp01,
+    ConfigOnly,
+}
+
+impl From<CliTlsMode> for TlsBootstrapMode {
+    fn from(value: CliTlsMode) -> Self {
+        match value {
+            CliTlsMode::CloudflareAuto => Self::CloudflareAuto,
+            CliTlsMode::ManualHttp01 => Self::ManualHttp01,
+            CliTlsMode::ConfigOnly => Self::ConfigOnly,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum AdminAction {
     Init,
     ResetToken,
+    IssueClaim,
     Install {
         #[arg(long)]
         archive: PathBuf,
-        #[arg(long, default_value_t = 443)]
-        port: u16,
-        #[arg(long)]
-        bootstrap: bool,
         #[arg(long, default_value = Assembly::default_admin_static_root())]
         static_root: PathBuf,
         #[arg(long)]
         execute: bool,
     },
     Serve {
-        #[arg(long)]
+        #[arg(long, default_value = "same-host")]
         origin: String,
         #[arg(long)]
         development: bool,
@@ -62,6 +77,10 @@ enum AdminAction {
         listen: String,
         #[arg(long)]
         static_dir: Option<PathBuf>,
+        #[arg(long)]
+        tls_cert: Option<PathBuf>,
+        #[arg(long)]
+        tls_key: Option<PathBuf>,
     },
     Openapi,
 }
@@ -79,6 +98,17 @@ enum Action {
     Schema,
     /// List registered deployment presets and their default policies.
     Presets,
+    /// Host bootstrap handoff invoked by `install.sh` (publishes /nc/ assets, starts setup UI or upgrades).
+    Bootstrap {
+        #[arg(long)]
+        archive: PathBuf,
+        #[arg(long)]
+        bootstrap_port: Option<u16>,
+        #[arg(long)]
+        domain: Option<String>,
+        #[arg(long, default_value = Assembly::default_admin_static_root())]
+        static_root: PathBuf,
+    },
     /// Initialize node configuration with minimal inputs (domain required; IPs & preset defaults auto-filled).
     Setup {
         #[arg(long)]
@@ -95,10 +125,12 @@ enum Action {
         token_file: Option<PathBuf>,
         #[arg(long)]
         acme_email: Option<String>,
+        #[arg(long, value_enum, default_value = "config-only")]
+        tls_mode: CliTlsMode,
         #[arg(long)]
         execute: bool,
     },
-    /// Streamlined interactive preset deployment wizard (domain-only when IP auto-detect succeeds).
+    /// Streamlined interactive preset setup (domain-only when IP auto-detect succeeds).
     Deploy {
         #[arg(long)]
         preset: Option<String>,
@@ -183,6 +215,92 @@ impl PromptPort for StdinPromptPort {
     }
 }
 
+fn run_bootstrap(
+    app: &Assembly,
+    archive: &std::path::Path,
+    bootstrap_port: Option<u16>,
+    domain: Option<String>,
+    static_root: &std::path::Path,
+) -> Result<()> {
+    let plan = app.admin_install_archive(archive, static_root, true)?;
+    let phase = app.deploy.node_phase();
+
+    if phase == NodePhase::Active {
+        if cfg!(target_os = "linux") {
+            let _ = app.systemd.restart("nodectl-admin");
+            let _ = app.systemd.restart("nodectl-share");
+            let _ = app.systemd.restart("nodectl-proxy-access");
+        }
+        println!(
+            "nodectl {} upgraded (existing configuration and credentials preserved).",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
+
+    if let Some(domain) = domain {
+        let res = app.deploy.initialize_minimal(&SetupInitRequest {
+            domain,
+            preset: None,
+            reality_domain: None,
+            ipv4: None,
+            ipv6: None,
+            cloudflare_token: None,
+            acme_email: None,
+            tls_mode: TlsBootstrapMode::ManualHttp01,
+            execute: true,
+        })?;
+        let _ = app.admin_reset_token(false)?;
+        println!(
+            "nodectl {} initialized for {}.",
+            env!("CARGO_PKG_VERSION"),
+            res.config.node.domain
+        );
+        return Ok(());
+    }
+
+    let status = app.deploy.setup_status()?;
+    let public_ip = status.detected_ipv4.first().cloned();
+    let port = app.deploy.choose_bootstrap_port(bootstrap_port);
+    let claim = app.issue_setup_claim()?;
+    let _ = app.admin_reset_token(false)?;
+
+    if cfg!(target_os = "linux") {
+        let (cert_path, key_path) = app
+            .provisioner
+            .ensure_bootstrap_tls_cert(&app.store.state_dir, public_ip.as_deref())?;
+        let exe =
+            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/local/bin/nodectl"));
+        let unit = app.render_admin_service_unit(&AdminUnitSpec {
+            nodectl_binary: exe.display().to_string(),
+            config_dir: app.store.config_dir.display().to_string(),
+            state_dir: app.store.state_dir.display().to_string(),
+            static_dir: plan.asset_prefix,
+            listen: format!("0.0.0.0:{port}"),
+            origin_arg: "same-host".into(),
+            tls_cert: Some(cert_path.display().to_string()),
+            tls_key: Some(key_path.display().to_string()),
+        });
+        app.provisioner
+            .write_systemd_unit("nodectl-admin.service", &unit)?;
+        let _ = app.systemd.daemon_reload();
+        let _ = app.systemd.enable("nodectl-admin");
+        let _ = app.systemd.restart("nodectl-admin");
+    }
+
+    let host = public_ip.as_deref().unwrap_or("<VPS-IP>");
+    let url = if port == 443 {
+        format!("https://{host}/nc/setup#claim={claim}")
+    } else {
+        format!("https://{host}:{port}/nc/setup#claim={claim}")
+    };
+    println!();
+    println!("nodectl {} ready!", env!("CARGO_PKG_VERSION"));
+    println!("  Open Setup : {url}");
+    println!("  (Headless) : sudo nodectl setup --domain <your-domain> --execute");
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let cli = Cli::parse();
     if matches!(cli.command, Action::Schema) {
@@ -200,6 +318,14 @@ fn run() -> Result<()> {
                 serde_json::to_string_pretty(&app.deploy.list_presets())?
             );
         }
+        Action::Bootstrap {
+            archive,
+            bootstrap_port,
+            domain,
+            static_root,
+        } => {
+            run_bootstrap(&app, &archive, bootstrap_port, domain, &static_root)?;
+        }
         Action::Setup {
             domain,
             preset,
@@ -208,6 +334,7 @@ fn run() -> Result<()> {
             ipv6,
             token_file,
             acme_email,
+            tls_mode,
             execute,
         } => {
             let cloudflare_token = match token_file {
@@ -225,6 +352,7 @@ fn run() -> Result<()> {
                 ipv6,
                 cloudflare_token,
                 acme_email,
+                tls_mode: tls_mode.into(),
                 execute,
             })?;
             println!("{}", serde_json::to_string_pretty(&res)?);
@@ -236,7 +364,7 @@ fn run() -> Result<()> {
             execute,
         } => {
             if !wizard {
-                anyhow::bail!("pass --wizard for interactive preset deployment");
+                anyhow::bail!("pass --wizard for interactive preset setup");
             }
             let prompt = StdinPromptPort;
             let seed = app.deploy.wizard_seed(preset.as_deref(), &prompt)?;
@@ -276,9 +404,9 @@ fn run() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!(
-                    "nodectl {} | configured={} | current={}",
+                    "nodectl {} | phase={} | current={}",
                     report["version"].as_str().unwrap_or("unknown"),
-                    report["configured"],
+                    report["phase"].as_str().unwrap_or("unknown"),
                     report["current_release"].as_str().unwrap_or("none")
                 );
             }
@@ -297,31 +425,15 @@ fn run() -> Result<()> {
                 })?;
                 println!("{tok}");
             }
+            AdminAction::IssueClaim => {
+                println!("{}", app.issue_setup_claim()?);
+            }
             AdminAction::Install {
                 archive,
-                port: _,
-                bootstrap,
                 static_root,
                 execute,
             } => {
                 let plan = app.admin_install_archive(&archive, &static_root, execute)?;
-                if execute && bootstrap && cfg!(target_os = "linux") {
-                    let exe = std::env::current_exe()
-                        .unwrap_or_else(|_| PathBuf::from("/usr/local/bin/nodectl"));
-                    let unit = app.render_admin_service_unit(
-                        &exe.display().to_string(),
-                        &plan.asset_prefix,
-                        "127.0.0.1:9080",
-                        "http://127.0.0.1:9080",
-                    );
-                    let unit_path = PathBuf::from("/etc/systemd/system/nodectl-admin.service");
-                    if unit_path.parent().is_some_and(|p| p.is_dir()) {
-                        std::fs::write(&unit_path, unit)?;
-                        let _ = app.systemd.daemon_reload();
-                        let _ = app.systemd.enable("nodectl-admin");
-                        let _ = app.systemd.restart("nodectl-admin");
-                    }
-                }
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
@@ -329,7 +441,6 @@ fn run() -> Result<()> {
                         "asset_prefix": plan.asset_prefix,
                         "csp_script_hashes": plan.csp_script_hashes,
                         "executed": execute,
-                        "bootstrap": bootstrap,
                     }))?
                 );
             }
@@ -341,21 +452,20 @@ fn run() -> Result<()> {
                 development,
                 listen,
                 static_dir,
+                tls_cert,
+                tls_key,
             } => {
-                let (router, shutdown) = app.admin_router(origin, development, static_dir);
                 let rt = tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
                     .build()?;
-                rt.block_on(async move {
-                    let listener = tokio::net::TcpListener::bind(&listen).await?;
-                    axum::serve(listener, router)
-                        .with_graceful_shutdown(async move {
-                            let _ = tokio::signal::ctrl_c().await;
-                            shutdown.begin_quiesce();
-                        })
-                        .await?;
-                    Ok::<(), anyhow::Error>(())
-                })?;
+                rt.block_on(app.serve_admin(
+                    origin,
+                    development,
+                    listen,
+                    static_dir,
+                    tls_cert,
+                    tls_key,
+                ))?;
             }
         },
         Action::Share { action } => match action {

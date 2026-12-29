@@ -25,7 +25,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
@@ -39,6 +39,8 @@ clap = { version = "4", features = ["derive"] }
 fs2 = "0.4"
 hex = "0.4"
 httparse = "1.10.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto", "service"] }
 libc = "0.2"
 maxminddb = { version = "0.28", features = ["mmap"] }
 minijinja = "2"

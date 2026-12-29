@@ -6,13 +6,15 @@
 //! All four quadrants and built-in presets wire deterministically here; compiling with
 //! `--no-default-features` proves physical removability of every optional domain leaf.
 
+#[cfg(feature = "dom-admin")]
+use nodectl_contracts::{AdminUnitSpec, OriginPolicy};
 use nodectl_contracts::{
     DowngradeFloorContributor, LifecycleContributor, PresetProvider, RenderContributor,
     RuntimeAdapter,
-    ports::{KeyGeneratorPort, ProcessRunner, SystemdPort},
+    ports::{HostProvisionerPort, KeyGeneratorPort, ProcessRunner, SystemdPort},
 };
 use nodectl_kernel::{DomainError, ShutdownCoordinator};
-use nodectl_sys_host::{HostProcessRunner, HostSystemd};
+use nodectl_sys_host::{HostProcessRunner, HostProvisioner, HostSystemd};
 use nodectl_sys_store::ReleaseStore;
 use std::{path::PathBuf, sync::Arc};
 
@@ -21,6 +23,7 @@ pub struct Assembly {
     pub store: ReleaseStore,
     pub runner: Arc<dyn ProcessRunner>,
     pub systemd: Arc<dyn SystemdPort>,
+    pub provisioner: Arc<dyn HostProvisionerPort>,
     pub shutdown: ShutdownCoordinator,
     pub presets: Vec<Arc<dyn PresetProvider>>,
     pub render_contributors: Vec<Arc<dyn RenderContributor>>,
@@ -42,6 +45,7 @@ impl Assembly {
         let store = ReleaseStore::new(config_dir, state_dir)?;
         let runner: Arc<dyn ProcessRunner> = Arc::new(HostProcessRunner);
         let systemd: Arc<dyn SystemdPort> = Arc::new(HostSystemd::new());
+        let provisioner: Arc<dyn HostProvisionerPort> = Arc::new(HostProvisioner::new());
         #[cfg(feature = "dom-deploy")]
         let network: Arc<dyn nodectl_contracts::ports::HostNetworkPort> =
             Arc::new(nodectl_sys_host::HostNetworkDetector::new());
@@ -119,6 +123,8 @@ impl Assembly {
             render_contributors.clone(),
             key_generator.clone(),
             Some(Arc::clone(&network)),
+            Some(Arc::clone(&provisioner)),
+            Some(Arc::clone(&systemd)),
         ));
 
         #[cfg(feature = "dom-proxy-access")]
@@ -149,6 +155,7 @@ impl Assembly {
             store,
             runner,
             systemd,
+            provisioner,
             shutdown,
             presets,
             render_contributors,
@@ -176,7 +183,7 @@ impl Assembly {
     #[cfg(feature = "dom-admin")]
     pub fn build_admin_state(
         &self,
-        allowed_origin: String,
+        origin_policy: OriginPolicy,
         development: bool,
         static_dir: Option<PathBuf>,
     ) -> Arc<nodectl_dom_admin::AdminAppState> {
@@ -190,13 +197,14 @@ impl Assembly {
         Arc::new(
             nodectl_dom_admin::AdminAppState::new(
                 self.store.clone(),
-                allowed_origin,
+                origin_policy,
                 development,
                 descriptors,
                 self.default_preset_id(),
                 self.render_contributors.clone(),
             )
             .with_setup(setup_port)
+            .with_systemd(Some(Arc::clone(&self.systemd)))
             .with_static_dir(static_dir),
         )
     }
@@ -207,21 +215,13 @@ impl Assembly {
     }
 
     #[cfg(feature = "dom-admin")]
-    pub fn render_admin_service_unit(
-        &self,
-        nodectl_binary: &str,
-        static_dir: &str,
-        listen: &str,
-        origin: &str,
-    ) -> String {
-        nodectl_dom_admin::install::render_admin_service_unit(
-            nodectl_binary,
-            &self.store.config_dir.display().to_string(),
-            &self.store.state_dir.display().to_string(),
-            static_dir,
-            listen,
-            origin,
-        )
+    pub fn issue_setup_claim(&self) -> Result<String, DomainError> {
+        nodectl_dom_admin::auth::issue_setup_claim(&self.store)
+    }
+
+    #[cfg(feature = "dom-admin")]
+    pub fn render_admin_service_unit(&self, spec: &AdminUnitSpec) -> String {
+        nodectl_dom_admin::install::render_admin_service_unit(spec)
     }
 
     #[cfg(feature = "dom-admin")]
@@ -259,9 +259,33 @@ impl Assembly {
         development: bool,
         static_dir: Option<PathBuf>,
     ) -> (axum::Router, ShutdownCoordinator) {
-        let state = self.build_admin_state(allowed_origin, development, static_dir);
+        let policy = OriginPolicy::parse(&allowed_origin, development);
+        let state = self.build_admin_state(policy, development, static_dir);
         let shutdown = state.shutdown.clone();
         (nodectl_dom_admin::build_router(state), shutdown)
+    }
+
+    #[cfg(feature = "dom-admin")]
+    pub async fn serve_admin(
+        &self,
+        allowed_origin: String,
+        development: bool,
+        listen: String,
+        static_dir: Option<PathBuf>,
+        tls_cert: Option<PathBuf>,
+        tls_key: Option<PathBuf>,
+    ) -> Result<(), DomainError> {
+        let tls = match (tls_cert, tls_key) {
+            (Some(cert), Some(key)) => Some(nodectl_dom_admin::TlsPaths { cert, key }),
+            (None, None) => None,
+            _ => {
+                return Err(DomainError::validation(
+                    "both --tls-cert and --tls-key must be specified together",
+                ));
+            }
+        };
+        let (router, shutdown) = self.admin_router(allowed_origin, development, static_dir);
+        nodectl_dom_admin::server::serve(router, shutdown, nodectl_dom_admin::ServerConfig { listen, tls }).await
     }
 
     #[cfg(feature = "dom-share")]

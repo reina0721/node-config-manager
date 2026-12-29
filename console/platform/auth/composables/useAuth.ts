@@ -21,6 +21,10 @@ export type UnlockResponse = ApiSchemas['UnlockResponse']
 export type SetupStatusResponse = ApiSchemas['SetupStatusResponse']
 export type SetupInitRequest = ApiSchemas['SetupInitRequest']
 export type SetupInitResponse = ApiSchemas['SetupInitResponse']
+export type SetupClaimRequest = ApiSchemas['SetupClaimRequest']
+export type TlsBootstrapMode = ApiSchemas['TlsBootstrapMode']
+export type JobStatusResponse = ApiSchemas['JobStatusResponse']
+export type JobStep = ApiSchemas['JobStep']
 
 const authenticated = ref(false)
 const initialized = ref(false)
@@ -208,6 +212,24 @@ export function useAuth() {
     }
   }
 
+  async function redeemSetupClaim(claim: string): Promise<LoginResponse> {
+    const payload: SetupClaimRequest = { claim }
+    const res = await client.post<LoginResponse>('/setup/claim', payload, { localOnly: true })
+    csrfToken.value = res.csrf
+    sessionExpiresIn.value = res.expires_in
+    authenticated.value = true
+    initialized.value = true
+    reauthModalOpen.value = false
+    return res
+  }
+
+  async function fetchSetupJob(jobId: string): Promise<JobStatusResponse> {
+    return client.get<JobStatusResponse>(`/jobs/${encodeURIComponent(jobId)}`, {
+      localOnly: true,
+      noDedup: true,
+    })
+  }
+
   async function initializeNodeSetup(req: SetupInitRequest): Promise<SetupInitResponse> {
     const res = await client.post<SetupInitResponse>('/setup/initialize', req, { localOnly: true })
     if (res.executed) {
@@ -250,7 +272,9 @@ export function useAuth() {
     visualSettings: computed(() => visualSettings.value),
     isDark: isDarkMode,
     hydrateSession,
+    redeemSetupClaim,
     fetchSetupStatus,
+    fetchSetupJob,
     initializeNodeSetup,
     login,
     logout,

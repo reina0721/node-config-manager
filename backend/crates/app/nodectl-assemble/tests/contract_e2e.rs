@@ -252,7 +252,7 @@ async fn live_admin_http_auth_step_up_presets_and_dual_prefix_contract() {
     assert_eq!(mh_body["data"]["mode"], "rule");
     assert!(mh_body["data"]["proxies"].as_array().unwrap().len() >= 3);
 
-    // 8. GET /nc/api/setup/status reports configured=true on initialized node
+    // 8. GET /nc/api/setup/status reports configured=true and phase=active on initialized node
     let (st_setup, _, setup_body) = http_req(
         addr,
         "GET",
@@ -263,4 +263,174 @@ async fn live_admin_http_auth_step_up_presets_and_dual_prefix_contract() {
     .await;
     assert_eq!(st_setup, 200);
     assert_eq!(setup_body["configured"], true);
+    assert_eq!(setup_body["phase"], "active");
+}
+
+#[tokio::test]
+async fn day0_claim_redeem_stepwise_setup_and_replay_rejection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = Assembly::build(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+
+    // Uninitialized node issues a single-use bootstrap claim.
+    let claim = app.issue_setup_claim().unwrap();
+
+    let (router, _shutdown) = app.admin_router("auto".into(), true, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    async fn http_req(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> (u16, Vec<(String, String)>, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let payload = body.unwrap_or("");
+        let mut req =
+            format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if body.is_some() {
+            req.push_str("Content-Type: application/json\r\n");
+            req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+        }
+        req.push_str("\r\n");
+        req.push_str(payload);
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        let (head, body_str) = text.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.lines();
+        let status: u16 = lines
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let hdrs = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            .collect();
+        let json_val: Value = serde_json::from_str(body_str.trim()).unwrap_or(json!({}));
+        (status, hdrs, json_val)
+    }
+
+    // 1. Redeem single-use claim via POST /nc/api/setup/claim -> sets HttpOnly cookie & CSRF
+    let claim_body = serde_json::to_string(&json!({ "claim": claim })).unwrap();
+    let (st_claim, hdrs, claim_resp) = http_req(
+        addr,
+        "POST",
+        "/nc/api/setup/claim",
+        &[("Origin", "http://127.0.0.1")],
+        Some(&claim_body),
+    )
+    .await;
+    assert_eq!(st_claim, 200);
+    let csrf = claim_resp["csrf"].as_str().unwrap().to_owned();
+    let cookie = hdrs
+        .iter()
+        .find(|(k, _)| k == "set-cookie")
+        .unwrap()
+        .1
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // 2. Replaying the same claim MUST fail (single-use enforcement)
+    let (st_replay, _, _) = http_req(
+        addr,
+        "POST",
+        "/nc/api/setup/claim",
+        &[("Origin", "http://127.0.0.1")],
+        Some(&claim_body),
+    )
+    .await;
+    assert_eq!(st_replay, 401);
+
+    // 3. GET /nc/api/setup/status reports uninitialized phase & preset wizard_defaults
+    let (st_status, _, status_body) = http_req(
+        addr,
+        "GET",
+        "/nc/api/setup/status",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_status, 200);
+    assert_eq!(status_body["configured"], false);
+    assert_eq!(status_body["phase"], "uninitialized");
+    let presets = status_body["presets"].as_array().unwrap();
+    let dmit = presets.iter().find(|p| p["id"] == "dmit").unwrap();
+    assert_eq!(dmit["wizard_defaults"]["primary_prefix"], "speedtest");
+    assert_eq!(dmit["wizard_defaults"]["reality_prefix"], "files");
+
+    // 4. POST /nc/api/setup/initialize in config_only mode runs 5-step pipeline & returns job_id
+    let init_body = serde_json::to_string(&json!({
+        "preset": "dmit",
+        "domain": "example.com",
+        "ipv4": "203.0.113.10",
+        "tls_mode": "config_only",
+        "execute": true
+    }))
+    .unwrap();
+    let (st_init, _, init_resp) = http_req(
+        addr,
+        "POST",
+        "/nc/api/setup/initialize",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&init_body),
+    )
+    .await;
+    assert_eq!(st_init, 200);
+    let job_id = init_resp["job_id"].as_str().unwrap();
+    assert_eq!(init_resp["config"]["node"]["domain"], "speedtest.example.com");
+    assert_eq!(init_resp["config"]["node"]["reality_domain"], "files.example.com");
+    assert!(init_resp["release_id"].as_str().is_some());
+
+    // 5. Inspect job steps via GET /nc/api/jobs/{job_id}
+    let (st_job, _, job_resp) = http_req(
+        addr,
+        "GET",
+        &format!("/nc/api/jobs/{job_id}"),
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_job, 200);
+    assert_eq!(job_resp["ok"], true);
+    let steps = job_resp["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 5);
+    assert_eq!(steps[0]["id"], "config");
+    assert_eq!(steps[0]["status"], "done");
+    assert_eq!(steps[1]["id"], "dependencies");
+    assert_eq!(steps[1]["status"], "skipped");
+    assert_eq!(steps[3]["id"], "render_verify");
+    assert_eq!(steps[3]["status"], "done");
+
+    // 6. Export Mihomo weighted config succeeds immediately after setup
+    let (st_mh, _, mh_body) = http_req(
+        addr,
+        "GET",
+        "/nc/api/clients/mihomo-weighted",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_mh, 200);
+    assert_eq!(mh_body["data"]["mode"], "rule");
+    assert!(mh_body["data"]["proxies"].as_array().unwrap().len() >= 3);
 }

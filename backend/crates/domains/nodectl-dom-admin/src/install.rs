@@ -1,5 +1,8 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nodectl_contracts::ports::{CommandSpec, ProcessRunner};
+use nodectl_contracts::{
+    AdminUnitSpec,
+    ports::{CommandSpec, ProcessRunner},
+};
 use nodectl_kernel::{DomainError, ErrorCode, digest_bytes};
 use nodectl_sys_host::static_pub::publish_nonsecret_assets;
 use regex::Regex;
@@ -75,34 +78,37 @@ pub fn install_from_archive(
     })
 }
 
-/// Render systemd unit for `nodectl-admin` serving `/nc/` static setup/console + loopback API.
-pub fn render_admin_service_unit(
-    nodectl_binary: &str,
-    config_dir: &str,
-    state_dir: &str,
-    static_dir: &str,
-    listen: &str,
-    origin: &str,
-) -> String {
+/// Render systemd unit for `nodectl-admin` from a typed `AdminUnitSpec`.
+pub fn render_admin_service_unit(spec: &AdminUnitSpec) -> String {
+    let tls_args = match (&spec.tls_cert, &spec.tls_key) {
+        (Some(c), Some(k)) => format!(" --tls-cert {c} --tls-key {k}"),
+        _ => String::new(),
+    };
     format!(
         r#"[Unit]
-Description=nodectl Admin API and Bootstrap Console
+Description=nodectl Admin API and Console
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart={nodectl_binary} --config-dir {config_dir} --state-dir {state_dir} admin serve --origin {origin} --listen {listen} --static-dir {static_dir}
+ExecStart={bin} --config-dir {cfg} --state-dir {state} admin serve --origin {origin} --listen {listen} --static-dir {static_dir}{tls_args}
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths={config_dir} {state_dir}
+ReadWritePaths={cfg} {state}
 
 [Install]
 WantedBy=multi-user.target
-"#
+"#,
+        bin = spec.nodectl_binary,
+        cfg = spec.config_dir,
+        state = spec.state_dir,
+        origin = spec.origin_arg,
+        listen = spec.listen,
+        static_dir = spec.static_dir,
     )
 }
 

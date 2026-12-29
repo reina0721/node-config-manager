@@ -7,11 +7,13 @@
 pub mod artifacts;
 pub mod exec;
 pub mod network;
+pub mod provision;
 pub mod static_pub;
 pub mod systemd;
 pub mod telemetry;
 
 pub use exec::{HostProcessRunner, LeaseGuard, linux_root, trusted_binary};
 pub use network::HostNetworkDetector;
+pub use provision::HostProvisioner;
 pub use systemd::HostSystemd;
 pub use telemetry::HostMeter;

@@ -25,18 +25,11 @@ test "$(sha256sum "$prefix/lib/nodectl/versions/$legacy_hash" | cut -d ' ' -f 1)
 test "$(sha256sum "$prefix/legacy-inputs/config/"* | sha256sum | cut -d ' ' -f 1)" = "$config_hash"
 echo 'ACTUAL_0_1_BINARY_AND_INPUT_UPGRADE_PASS'
 original=$(sha256sum "$prefix/bin/nodectl" | cut -d ' ' -f 1)
-if sh "$script" --wizard --version "$version" --prefix "$prefix" --bundle-dir "$bundle" </dev/null > "$prefix/no-tty.log" 2>&1; then exit 1; fi
-grep -q 'requires a terminal' "$prefix/no-tty.log"
+# Preview (--dry-run) must never mutate the installed binary.
+sh "$script" "${args[@]}" --dry-run > "$prefix/dry-run.log"
+grep -q 'Preview only' "$prefix/dry-run.log"
 test "$(sha256sum "$prefix/bin/nodectl" | cut -d ' ' -f 1)" = "$original"
-install -m 0755 "$legacy" "$prefix/bin/nodectl"
-if printf 'invalid-domain\n\n\n\n\n\n\n\n\n' | script -q -e -c "sh '$script' --wizard --version '$version' --prefix '$prefix' --bundle-dir '$bundle' --config-dir '$prefix/legacy-inputs/config' --state-dir '$prefix/wizard-state'" "$prefix/wizard-failure.log" >/dev/null; then exit 1; fi
-grep -q "Installed $version" "$prefix/wizard-failure.log"
-grep -q 'original program and deployment preserved' "$prefix/wizard-failure.log"
-test "$(sha256sum "$prefix/bin/nodectl" | cut -d ' ' -f 1)" = "$legacy_hash"
-test "$(sha256sum "$prefix/legacy-inputs/config/"* | sha256sum | cut -d ' ' -f 1)" = "$config_hash"
-sh "$script" "${args[@]}" --execute
-test "$(sha256sum "$prefix/bin/nodectl" | cut -d ' ' -f 1)" = "$original"
-echo 'SIGNED_WIZARD_FAILURE_RESTORES_OLD_PROGRAM_AND_NO_TTY_REFUSED_PASS'
+echo 'SIGNED_DRY_RUN_PRESERVES_BINARY_PASS'
 # A transport interruption after a valid signed manifest must preserve the tool.
 mkdir -m 0700 "$prefix/interrupted-download"
 cat > "$prefix/interrupted-download/curl" <<'SH'

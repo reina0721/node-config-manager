@@ -5,9 +5,9 @@ use nodectl_contracts::api_dto::{
     FleetGrantRequest, FleetRegisterRequest, FleetRemoveRequest, GenericPayloadResponse,
     JobStatusResponse, LoginRequest, LoginResponse, OperationsRequest, OutboundTestRequest,
     OverviewResponse, PanelStatusResponse, PresetsResponse, ProxyAccessActionRequest,
-    RoutingMatchRequest, RoutingMatchResponse, ServiceInfo, SessionResponse, SetupInitRequest,
-    SetupInitResponse, SetupStatusResponse, TaskResponse,
-    TelemetrySample, UnlockRequest, UnlockResponse, XraySnapshotResponse,
+    RoutingMatchRequest, RoutingMatchResponse, ServiceInfo, SessionResponse, SetupClaimRequest,
+    SetupInitRequest, SetupInitResponse, SetupStatusResponse, TaskResponse, TelemetrySample,
+    UnlockRequest, UnlockResponse, XraySnapshotResponse,
 };
 use utoipa::{
     Modify, OpenApi,
@@ -60,6 +60,11 @@ async fn doc_session() {}
     responses((status = 200, body = UnlockResponse), (status = 401, body = ApiErrorResponse), (status = 429, body = ApiErrorResponse)))]
 #[allow(dead_code)]
 async fn doc_unlock() {}
+
+#[utoipa::path(post, path = "/setup/claim", tag = "setup", request_body = SetupClaimRequest,
+    responses((status = 200, body = LoginResponse), (status = 401, body = ApiErrorResponse), (status = 409, body = ApiErrorResponse)))]
+#[allow(dead_code)]
+async fn doc_setup_claim() {}
 
 #[utoipa::path(get, path = "/setup/status", tag = "setup", security(("session" = [])),
     responses((status = 200, body = SetupStatusResponse), (status = 401, body = ApiErrorResponse)))]
@@ -270,6 +275,7 @@ async fn doc_openapi() {}
         doc_logout,
         doc_session,
         doc_unlock,
+        doc_setup_claim,
         doc_setup_status,
         doc_setup_initialize,
         doc_overview,
@@ -316,6 +322,7 @@ async fn doc_openapi() {}
         LoginRequest,
         LoginResponse,
         SessionResponse,
+        SetupClaimRequest,
         SetupStatusResponse,
         SetupInitRequest,
         SetupInitResponse,
@@ -352,6 +359,11 @@ async fn doc_openapi() {}
         nodectl_contracts::FieldDiff,
         nodectl_contracts::HealthCheck,
         nodectl_contracts::PresetDescriptor,
+        nodectl_contracts::spi::WizardDefaults,
+        nodectl_contracts::NodePhase,
+        nodectl_contracts::TlsBootstrapMode,
+        nodectl_contracts::JobStep,
+        nodectl_contracts::JobStepStatus,
         nodectl_contracts::catalogue::Catalogue,
         nodectl_contracts::catalogue::CatalogueEdit,
         nodectl_contracts::egress::Network
@@ -379,6 +391,7 @@ mod tests {
             "/logout",
             "/session",
             "/unlock",
+            "/setup/claim",
             "/setup/status",
             "/setup/initialize",
             "/overview",
