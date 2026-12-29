@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.4 — 2026-12-29
+
+- 修复 HTTPS/HTTP2 请求因缺少 HTTP/1.1 `Host` 头（改用 `:authority`）导致 `OriginPolicy::SameHost` 误返 `origin_denied` 拦截 `#claim=` 免密登录与令牌登录的问题。
+
 ## 0.16.3 — 2026-12-29
 
 - 修复 `install.sh` 在 `/etc/dmit-node` 目录存在但尚未生成 `node.toml` 时误执行 `nodectl validate` 导致重跑安装失败的问题。

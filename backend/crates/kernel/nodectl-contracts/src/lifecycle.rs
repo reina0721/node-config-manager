@@ -43,8 +43,13 @@ impl OriginPolicy {
                 if host.is_empty() {
                     return false;
                 }
+                let https_host = host.strip_suffix(":443").unwrap_or(host);
+                let http_host = host.strip_suffix(":80").unwrap_or(host);
                 origin == format!("https://{host}")
-                    || (*allow_http && origin == format!("http://{host}"))
+                    || origin == format!("https://{https_host}")
+                    || (*allow_http
+                        && (origin == format!("http://{host}")
+                            || origin == format!("http://{http_host}")))
             }
         }
     }
@@ -108,6 +113,7 @@ mod tests {
 
         let same_https = OriginPolicy::SameHost { allow_http: false };
         assert!(same_https.verify("https://203.0.113.10:9443", "203.0.113.10:9443"));
+        assert!(same_https.verify("https://203.0.113.10", "203.0.113.10:443"));
         assert!(!same_https.verify("http://203.0.113.10:9443", "203.0.113.10:9443"));
         assert!(!same_https.verify("https://evil.com", "203.0.113.10:9443"));
 

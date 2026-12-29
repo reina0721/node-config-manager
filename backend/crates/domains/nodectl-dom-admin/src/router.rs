@@ -949,6 +949,19 @@ fn api_routes() -> Router<Arc<AdminAppState>> {
         .route("/openapi", get(handle_openapi))
 }
 
+async fn normalize_h2_host(
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !req.headers().contains_key(header::HOST)
+        && let Some(authority) = req.uri().authority()
+        && let Ok(val) = HeaderValue::from_str(authority.as_str())
+    {
+        req.headers_mut().insert(header::HOST, val);
+    }
+    next.run(req).await
+}
+
 /// Mounts identical API routes under both `/nc/api` (current shared-443 default)
 /// and `/admin/api` (legacy 9443 backward-compatibility prefix), plus optional
 /// direct static `/nc/` console serving in bootstrap setup mode.
@@ -963,6 +976,42 @@ pub fn build_router(state: Arc<AdminAppState>) -> Router {
             .route("/nc/{*path}", get(handle_static_console));
     }
     router
+        .layer(axum::middleware::from_fn(normalize_h2_host))
         .layer(DefaultBodyLimit::max(MAX_API_BODY_BYTES))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyper::service::Service;
+    use hyper_util::service::TowerToHyperService;
+
+    #[tokio::test]
+    async fn http2_authority_without_host_header_passes_same_host_origin_policy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let claim = crate::auth::issue_setup_claim(&store).unwrap();
+        let state = Arc::new(AdminAppState::new(
+            store,
+            OriginPolicy::SameHost { allow_http: false },
+            false,
+            Vec::new(),
+            "dmit".into(),
+            Vec::new(),
+        ));
+        let svc = TowerToHyperService::new(build_router(state));
+
+        // Simulate HTTP/2 request: :authority in URI, NO HTTP/1.1 Host header.
+        let body = serde_json::to_string(&json!({ "claim": claim })).unwrap();
+        let req = hyper::Request::builder()
+            .method("POST")
+            .uri("https://167.179.98.188/nc/api/setup/claim")
+            .header(header::ORIGIN, "https://167.179.98.188")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(axum::body::Body::from(body))
+            .unwrap();
+        let resp = svc.call(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
 }
