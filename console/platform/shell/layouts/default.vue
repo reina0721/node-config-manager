@@ -20,7 +20,17 @@ import {
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import SidebarNavigation from '~/platform/shell/components/SidebarNavigation.vue'
-import { useConsoleKernel, useShellUiStore } from '~/platform/shell'
+import {
+  useConsoleKernel,
+  useOverlaySafetyGuard,
+  useShellShortcuts,
+  useShellUiStore,
+} from '~/platform/shell'
+
+useShellShortcuts()
+useOverlaySafetyGuard()
+
+const CONSOLE_VERSION = 'v0.18.0'
 
 const route = useRoute()
 const router = useRouter()
@@ -33,21 +43,21 @@ const { navItems, commands, resolveEntityPath } = useConsoleKernel()
 const localeOptions = supportedLocales.map(value => ({ value, label: localeLabels[value] }))
 const peerOptions = computed(() => fleet.peerOptions.value.map(p => ({ value: p.id, label: p.label })))
 const narrow = ref(false)
+const topbarScrolled = ref(false)
 const sidebarCollapsed = computed(() => (narrow.value ? !shellUi.mobileSidebarOpen : shellUi.sidebarCollapsed))
 
-function onKeyDown(ev: KeyboardEvent) {
-  if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
-    ev.preventDefault()
-    shellUi.setPaletteOpen(!shellUi.paletteOpen)
-  }
+function syncTopbarScroll() {
+  if (typeof window === 'undefined') return
+  topbarScrolled.value = window.scrollY > 6
 }
 
 onMounted(() => {
-  narrow.value = window.matchMedia('(max-width: 960px)').matches
-  window.addEventListener('keydown', onKeyDown)
+  narrow.value = window.matchMedia('(max-width: 1024px)').matches
+  window.addEventListener('scroll', syncTopbarScroll, { passive: true })
+  syncTopbarScroll()
 })
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('scroll', syncTopbarScroll)
 })
 
 const NAV_GROUP_ORDER: readonly NavGroup[] = [
@@ -145,7 +155,7 @@ async function onSignOut() {
           <DkIcon name="server" :size="18" />
         </span>
         <div v-if="!sidebarCollapsed" class="dk-sidebar__brand-text">
-          <span class="dk-sidebar__brand-title">nodectl <small>v0.14</small></span>
+          <span class="dk-sidebar__brand-title">nodectl <small>{{ CONSOLE_VERSION }}</small></span>
           <span class="dk-sidebar__brand-sub">{{ t('shell.brandSubtitle') }}</span>
         </div>
       </DkNavItem>
@@ -180,7 +190,7 @@ async function onSignOut() {
     </aside>
 
     <div class="dk-workspace">
-      <header class="dk-topbar">
+      <header class="dk-topbar" :class="{ 'dk-topbar--scrolled': topbarScrolled }">
         <div class="dk-topbar__left">
           <DkIconButton
             icon="panel-left"

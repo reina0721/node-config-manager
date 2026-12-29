@@ -191,7 +191,7 @@ export interface paths {
         };
         get: operations["doc_dns"];
         put?: never;
-        post?: never;
+        post: operations["doc_dns_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -432,6 +432,22 @@ export interface paths {
         get: operations["doc_panel"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/panel/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["doc_panel_password"];
         delete?: never;
         options?: never;
         head?: never;
@@ -753,6 +769,11 @@ export interface components {
         };
         /** @enum {string} */
         CatalogueTransport: "raw" | "xhttp" | "ws" | "hysteria" | "grpc" | "httpupgrade" | "mkcp" | "wireguard" | "tuic" | "masque" | "tunnel" | "amneziawg" | "mtproto" | "tun";
+        ChangePasswordRequest: {
+            current_password?: string | null;
+            new_password: string;
+            username?: string | null;
+        };
         Clients: {
             fingerprint_weights: {
                 [key: string]: number;
@@ -831,6 +852,11 @@ export interface components {
         };
         Distribution: {
             enabled: boolean;
+        };
+        DnsUpdateRequest: {
+            acme_email?: string | null;
+            cloudflare_token?: string | null;
+            provision?: boolean;
         };
         /** @enum {string} */
         EgressProtocol: "socks5" | "socks5-tls" | "https-connect" | "vless" | "vmess" | "trojan" | "shadowsocks" | "shadowsocks-2022" | "hysteria2" | "round-robin";
@@ -1622,6 +1648,37 @@ export interface operations {
             };
         };
     };
+    doc_dns_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DnsUpdateRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     doc_fleet_get: {
         parameters: {
             query?: never;
@@ -1993,6 +2050,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PanelStatusResponse"];
+                };
+            };
+        };
+    };
+    doc_panel_password: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePasswordRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };

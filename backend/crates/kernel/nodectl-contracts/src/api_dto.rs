@@ -353,3 +353,22 @@ pub struct SetupInitResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub csrf: Option<String>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ChangePasswordRequest {
+    #[serde(default)]
+    pub current_password: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    pub new_password: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct DnsUpdateRequest {
+    #[serde(default)]
+    pub cloudflare_token: Option<String>,
+    #[serde(default)]
+    pub acme_email: Option<String>,
+    #[serde(default)]
+    pub provision: bool,
+}

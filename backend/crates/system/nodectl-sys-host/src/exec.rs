@@ -173,8 +173,11 @@ impl ProcessRunner for HostProcessRunner {
         cmd.args(&spec.args)
             .env_clear()
             .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
-            .env("LC_ALL", "C")
-            .stdin(stdin_file)
+            .env("LC_ALL", "C");
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        cmd.stdin(stdin_file)
             .stdout(
                 out_file
                     .try_clone()

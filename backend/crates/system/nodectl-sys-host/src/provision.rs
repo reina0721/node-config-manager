@@ -179,6 +179,19 @@ impl HostProvisionerPort for HostProvisioner {
             ));
         }
 
+        if self.runner.run(&CommandSpec::new("unzip", ["-v"])).is_err() {
+            let mut upd = CommandSpec::new("apt-get", ["update"]).with_timeout(Duration::from_secs(120));
+            upd.env.push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+            let _ = self.runner.run(&upd);
+            let mut inst = CommandSpec::new(
+                "apt-get",
+                ["install", "-y", "--no-install-recommends", "unzip"],
+            )
+            .with_timeout(Duration::from_secs(180));
+            inst.env.push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+            self.runner.run(&inst)?;
+        }
+
         let out = self
             .runner
             .run(&CommandSpec::new("unzip", ["-p", zip_s, "xray"]))?;
@@ -196,6 +209,21 @@ impl HostProvisionerPort for HostProvisioner {
     fn ensure_nginx_with_h3(&self, nginx_binary: &Path) -> Result<(), DomainError> {
         if self.nginx_supports_h3(nginx_binary) {
             return Ok(());
+        }
+        if cfg!(target_os = "linux") {
+            let mut upd = CommandSpec::new("apt-get", ["update"]).with_timeout(Duration::from_secs(120));
+            upd.env.push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+            let _ = self.runner.run(&upd);
+            let mut inst = CommandSpec::new(
+                "apt-get",
+                ["install", "-y", "--no-install-recommends", "nginx"],
+            )
+            .with_timeout(Duration::from_secs(240));
+            inst.env.push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+            self.runner.run(&inst)?;
+            if self.nginx_supports_h3(nginx_binary) {
+                return Ok(());
+            }
         }
         Err(DomainError::new(
             ErrorCode::DependencyMissing,

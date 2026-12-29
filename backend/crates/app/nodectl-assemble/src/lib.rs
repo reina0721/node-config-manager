@@ -31,6 +31,7 @@ pub struct Assembly {
     pub downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>>,
     pub runtime_adapters: Vec<Arc<dyn RuntimeAdapter>>,
     pub key_generator: Option<Arc<dyn KeyGeneratorPort>>,
+    pub dns_tls: Option<Arc<dyn nodectl_contracts::ports::DnsTlsProvisionPort>>,
     #[cfg(feature = "dom-deploy")]
     pub deploy: Arc<nodectl_dom_deploy::DeployDomain>,
     #[cfg(feature = "dom-fleet")]
@@ -115,8 +116,22 @@ impl Assembly {
             }
         };
 
-        #[cfg(feature = "dom-deploy")]
-        let deploy = Arc::new(nodectl_dom_deploy::DeployDomain::new(
+    let dns_tls: Option<Arc<dyn nodectl_contracts::ports::DnsTlsProvisionPort>> = {
+        #[cfg(feature = "int-infra")]
+        {
+            Some(Arc::new(nodectl_int_infra::InfraDnsTlsProvisioner::new(
+                Arc::clone(&runner),
+            )))
+        }
+        #[cfg(not(feature = "int-infra"))]
+        {
+            None
+        }
+    };
+
+    #[cfg(feature = "dom-deploy")]
+    let deploy = Arc::new(
+        nodectl_dom_deploy::DeployDomain::new(
             store.clone(),
             presets.clone(),
             downgrade_floors.clone(),
@@ -125,7 +140,9 @@ impl Assembly {
             Some(Arc::clone(&network)),
             Some(Arc::clone(&provisioner)),
             Some(Arc::clone(&systemd)),
-        ));
+        )
+        .with_dns_tls(dns_tls.clone()),
+    );
 
         #[cfg(feature = "dom-proxy-access")]
         let proxy_access = {
@@ -163,6 +180,7 @@ impl Assembly {
             downgrade_floors,
             runtime_adapters,
             key_generator,
+            dns_tls,
             #[cfg(feature = "dom-deploy")]
             deploy,
             #[cfg(feature = "dom-fleet")]
@@ -205,6 +223,8 @@ impl Assembly {
             )
             .with_setup(setup_port)
             .with_systemd(Some(Arc::clone(&self.systemd)))
+            .with_provisioner(Some(Arc::clone(&self.provisioner)))
+            .with_dns_tls(self.dns_tls.clone())
             .with_static_dir(static_dir),
         )
     }

@@ -15,8 +15,8 @@ use nodectl_contracts::{
     api_dto::{SetupInitRequest, SetupInitResponse, SetupStatusResponse},
     config::domain as is_valid_domain,
     ports::{
-        HostNetworkPort, HostProvisionerPort, KeyGeneratorPort, PromptPort, SetupPort,
-        StepObserver, SystemdPort, UpgradeStatusPort,
+        DnsTlsProvisionPort, HostNetworkPort, HostProvisionerPort, KeyGeneratorPort, PromptPort,
+        SetupPort, StepObserver, SystemdPort, UpgradeStatusPort,
     },
     spi::RenderContributor,
 };
@@ -54,6 +54,7 @@ pub struct DeployDomain {
     key_generator: Option<Arc<dyn KeyGeneratorPort>>,
     network: Option<Arc<dyn HostNetworkPort>>,
     provisioner: Option<Arc<dyn HostProvisionerPort>>,
+    dns_tls: Option<Arc<dyn DnsTlsProvisionPort>>,
     systemd: Option<Arc<dyn SystemdPort>>,
 }
 
@@ -77,8 +78,14 @@ impl DeployDomain {
             key_generator,
             network,
             provisioner,
+            dns_tls: None,
             systemd,
         }
+    }
+
+    pub fn with_dns_tls(mut self, dns_tls: Option<Arc<dyn DnsTlsProvisionPort>>) -> Self {
+        self.dns_tls = dns_tls;
+        self
     }
 
     pub fn preset(&self, id: &str) -> Result<Arc<dyn PresetProvider>, DomainError> {
@@ -535,15 +542,51 @@ impl SetupPort for DeployDomain {
                 on_step("dns_tls", JobStepStatus::Failed, Some(&err.detail));
                 return Err(err);
             }
-            on_step(
-                "dns_tls",
-                JobStepStatus::Done,
-                Some(if req.tls_mode == TlsBootstrapMode::CloudflareAuto {
-                    "cloudflare credentials staged"
-                } else {
-                    "manual DNS verified"
-                }),
-            );
+            if let Some(dns_tls) = &self.dns_tls {
+                let cert_dir = Path::new(&plan.config.tls.domain_cert_dir);
+                let email = req
+                    .acme_email
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let res = match req.tls_mode {
+                    TlsBootstrapMode::CloudflareAuto => {
+                        let token = req.cloudflare_token.as_deref().unwrap_or_default().trim();
+                        dns_tls.provision_cloudflare(
+                            &plan.config.node.domain,
+                            &plan.config.node.reality_domain,
+                            &plan.config.node.ipv4,
+                            (!plan.config.node.ipv6.is_empty())
+                                .then_some(plan.config.node.ipv6.as_str()),
+                            cert_dir,
+                            token,
+                            email,
+                        )
+                    }
+                    TlsBootstrapMode::ManualHttp01 => {
+                        dns_tls.provision_http01(&plan.config.node.domain, cert_dir, email)
+                    }
+                    TlsBootstrapMode::ConfigOnly => Ok("config_only mode".into()),
+                };
+                match res {
+                    Ok(msg) => on_step("dns_tls", JobStepStatus::Done, Some(&msg)),
+                    Err(err) => {
+                        self.rollback_fresh_inputs();
+                        on_step("dns_tls", JobStepStatus::Failed, Some(&err.detail));
+                        return Err(err);
+                    }
+                }
+            } else {
+                on_step(
+                    "dns_tls",
+                    JobStepStatus::Done,
+                    Some(if req.tls_mode == TlsBootstrapMode::CloudflareAuto {
+                        "cloudflare credentials staged"
+                    } else {
+                        "manual DNS verified"
+                    }),
+                );
+            }
         }
 
         // Step 4: Render immutable snapshot & pre-cutover config verification

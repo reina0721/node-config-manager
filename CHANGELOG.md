@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.0 — 2026-12-29
+
+- 完整还原 `project-dokidoki/console` 外壳与全部 4 个设置面板（外观/布局/动效/系统诊断）、快捷键体系与遮罩安全守卫，清除侧栏写死版本。
+- 彻底重写全部 6 大业务域 19 个页面，消灭全部原始 JSON 裸页，提供分页签可视化节点配置表单、Clash/Xray 一键复制与下载、DNS/TLS 在线签发、服务一键重启、任务步骤抽屉与在线改密。
+- 后端 `HostProvisioner` 自动安装 Debian/Ubuntu 缺失的 `nginx`/`unzip`，并真正接入 `CloudflareClient` DNS 同步与 `acme.sh` TLS 证书签发。
+
 ## 0.17.0 — 2026-12-29
 
 - 取消首次部署的 `#claim=` 与 64 位令牌登录：全新主机免令牌直达 `/nc/setup`，由用户自行设置管理员用户名与密码（PBKDF2-HMAC-SHA256 存密）和域名，初始化完成后自动登录并永久锁定 `/nc/setup`。

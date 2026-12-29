@@ -12,15 +12,16 @@ use axum::{
 use nodectl_contracts::{
     JobStepStatus, NodePhase, OriginPolicy, PresetDescriptor,
     api_dto::{
-        ConfigApplyRequest, ConfigCheckRequest, ConfigPreviewRequest, ConfigPreviewResponse,
-        ConfigResponse, GenericPayloadResponse, LoginRequest, LoginResponse, OperationsRequest,
-        OverviewResponse, PanelStatusResponse, PresetsResponse, ProxyAccessActionRequest,
-        RoutingMatchRequest, RoutingMatchResponse, ServiceInfo, SessionResponse, SetupClaimRequest,
-        SetupInitRequest, TaskResponse, UnlockRequest, UnlockResponse, XraySnapshotResponse,
+        ChangePasswordRequest, ConfigApplyRequest, ConfigCheckRequest, ConfigPreviewRequest,
+        ConfigPreviewResponse, ConfigResponse, DnsUpdateRequest, GenericPayloadResponse,
+        LoginRequest, LoginResponse, OperationsRequest, OverviewResponse, PanelStatusResponse,
+        PresetsResponse, ProxyAccessActionRequest, RoutingMatchRequest, RoutingMatchResponse,
+        ServiceInfo, SessionResponse, SetupClaimRequest, SetupInitRequest, TaskResponse,
+        UnlockRequest, UnlockResponse, XraySnapshotResponse,
     },
     catalogue::inbound_capabilities,
     evaluate_mutation,
-    ports::{SetupPort, SystemdPort},
+    ports::{DnsTlsProvisionPort, HostProvisionerPort, SetupPort, SystemdPort},
     spi::RenderContributor,
 };
 use nodectl_kernel::{DomainError, ErrorCode, ShutdownCoordinator};
@@ -48,6 +49,8 @@ pub struct AdminAppState {
     pub render_contributors: Vec<Arc<dyn RenderContributor>>,
     pub setup: Option<Arc<dyn SetupPort>>,
     pub systemd: Option<Arc<dyn SystemdPort>>,
+    pub provisioner: Option<Arc<dyn HostProvisionerPort>>,
+    pub dns_tls: Option<Arc<dyn DnsTlsProvisionPort>>,
     pub static_dir: Option<PathBuf>,
     pub static_csp: Option<HeaderValue>,
     pub shutdown: ShutdownCoordinator,
@@ -79,6 +82,8 @@ impl AdminAppState {
             render_contributors,
             setup: None,
             systemd: None,
+            provisioner: None,
+            dns_tls: None,
             static_dir: None,
             static_csp: None,
             shutdown: ShutdownCoordinator::new(),
@@ -95,6 +100,16 @@ impl AdminAppState {
 
     pub fn with_systemd(mut self, systemd: Option<Arc<dyn SystemdPort>>) -> Self {
         self.systemd = systemd;
+        self
+    }
+
+    pub fn with_provisioner(mut self, provisioner: Option<Arc<dyn HostProvisionerPort>>) -> Self {
+        self.provisioner = provisioner;
+        self
+    }
+
+    pub fn with_dns_tls(mut self, dns_tls: Option<Arc<dyn DnsTlsProvisionPort>>) -> Self {
+        self.dns_tls = dns_tls;
         self
     }
 
@@ -771,6 +786,25 @@ async fn handle_config_apply(
             state.store.save_inputs(&validated)?;
             let id = nodectl_render::render_to_store(&state.store, &state.render_contributors)?;
             state.store.set_pointer("current", Some(&id))?;
+            if cfg!(target_os = "linux")
+                && let (Some(prov), Some(systemd), Ok(rel_dir)) = (
+                    &state.provisioner,
+                    &state.systemd,
+                    state.store.release_path(&id),
+                )
+            {
+                for (src, unit) in [
+                    ("systemd/xray.service", "xray.service"),
+                    ("systemd/nginx.service", "nginx.service"),
+                ] {
+                    if let Ok(content) = std::fs::read_to_string(rel_dir.join(src)) {
+                        let _ = prov.write_systemd_unit(unit, &content);
+                    }
+                }
+                let _ = systemd.daemon_reload();
+                let _ = systemd.restart("xray");
+                let _ = systemd.restart("nginx");
+            }
             Ok(id)
         });
     if let Ok(mut jobs) = state.jobs.lock() {
@@ -1144,6 +1178,146 @@ async fn handle_dns_get(State(state): State<Arc<AdminAppState>>, headers: Header
     })
 }
 
+async fn handle_dns_post(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<DnsUpdateRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let cred_dir = state.store.config_dir.join("credentials");
+    if let Some(tok) = req
+        .cloudflare_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if tok.chars().any(char::is_control) {
+            return error_response(DomainError::validation("invalid Cloudflare API token"));
+        }
+        if let Err(err) = nodectl_kernel::fs_atomic::private_dir(&cred_dir).and_then(|()| {
+            nodectl_kernel::fs_atomic::atomic_write(
+                &cred_dir.join("cloudflare-token"),
+                tok.as_bytes(),
+            )
+        }) {
+            return error_response(err);
+        }
+    }
+    if let Some(email) = req
+        .acme_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Err(err) = nodectl_kernel::fs_atomic::private_dir(&cred_dir).and_then(|()| {
+            nodectl_kernel::fs_atomic::atomic_write(&cred_dir.join("acme-email"), email.as_bytes())
+        })
+    {
+        return error_response(err);
+    }
+
+    let mut provisioned: Option<String> = None;
+    if req.provision {
+        let Some(dns_tls) = &state.dns_tls else {
+            return error_response(DomainError::new(
+                ErrorCode::DependencyMissing,
+                "DNS/TLS provisioner is not enabled in this build",
+            ));
+        };
+        let validated = match state.store.load_validated_inputs() {
+            Ok(v) => v,
+            Err(err) => return error_response(err),
+        };
+        let cfg = validated.config();
+        let cf_token = std::fs::read_to_string(cred_dir.join("cloudflare-token"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let acme_email = std::fs::read_to_string(cred_dir.join("acme-email"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let cert_dir = std::path::Path::new(&cfg.tls.domain_cert_dir);
+        let result = if let Some(token) = cf_token {
+            dns_tls.provision_cloudflare(
+                &cfg.node.domain,
+                &cfg.node.reality_domain,
+                &cfg.node.ipv4,
+                (!cfg.node.ipv6.is_empty()).then_some(cfg.node.ipv6.as_str()),
+                cert_dir,
+                &token,
+                acme_email.as_deref(),
+            )
+        } else {
+            dns_tls.provision_http01(&cfg.node.domain, cert_dir, acme_email.as_deref())
+        };
+        match result {
+            Ok(msg) => provisioned = Some(msg),
+            Err(err) => return error_response(err),
+        }
+    }
+    let _ = state.audit.append("admin", "dns_update", true, None);
+    json_ok(GenericPayloadResponse {
+        data: json!({
+            "saved": true,
+            "provisioned": provisioned,
+        }),
+    })
+}
+
+async fn handle_panel_password(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ChangePasswordRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    if crate::auth::has_admin_account(&state.store) {
+        let current = req.current_password.as_deref().unwrap_or_default();
+        if !crate::auth::verify_admin_password_only(&state.store, current) {
+            return error_response(DomainError::new(
+                ErrorCode::Unauthorized,
+                "current password is incorrect",
+            ));
+        }
+    }
+    let username = req
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("admin");
+    if let Err(err) = crate::auth::set_admin_account(&state.store, username, &req.new_password) {
+        return error_response(err);
+    }
+    let session_res = {
+        let mut auth = state.auth.lock().expect("auth mutex");
+        auth.create_session_after_setup(&state.store)
+    };
+    let _ = state.audit.append("admin", "change_password", true, None);
+    match session_res {
+        Ok((sid, csrf)) => {
+            let cookie = if state.development {
+                format!("nodectl_admin_dev={sid}; Path=/; HttpOnly; SameSite=Strict")
+            } else {
+                format!("__Secure-nodectl_nc={sid}; Path=/nc/; HttpOnly; SameSite=Strict; Secure")
+            };
+            let mut resp = json_ok(LoginResponse {
+                csrf,
+                expires_in: SESSION_LIFETIME,
+                idle_timeout: SESSION_IDLE_TIMEOUT,
+            });
+            if let Ok(val) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().append(header::SET_COOKIE, val);
+            }
+            resp
+        }
+        Err(err) => error_response(err),
+    }
+}
+
 async fn handle_routing_match(
     State(state): State<Arc<AdminAppState>>,
     headers: HeaderMap,
@@ -1299,11 +1473,12 @@ fn api_routes() -> Router<Arc<AdminAppState>> {
         .route("/versions", get(handle_versions_get))
         .route("/nodes", get(handle_nodes_get))
         .route("/network", get(handle_network_get))
-        .route("/dns", get(handle_dns_get))
+        .route("/dns", get(handle_dns_get).post(handle_dns_post))
         .route("/routing/match", post(handle_routing_match))
         .route("/xray", get(handle_xray))
         .route("/jobs/{job}", get(handle_job_status))
         .route("/panel", get(handle_panel))
+        .route("/panel/password", post(handle_panel_password))
         .route("/openapi", get(handle_openapi))
 }
 

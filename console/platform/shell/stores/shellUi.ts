@@ -7,6 +7,7 @@ export const useShellUiStore = defineStore('nodectl-shell-ui', {
     sidebarCollapsed: readWorkbenchPreferences().sidebarCollapsed,
     mobileSidebarOpen: false,
     paletteOpen: false,
+    diagnosticsOpen: false,
     lastWorkspaceRoute: '/',
   }),
   actions: {
@@ -18,11 +19,23 @@ export const useShellUiStore = defineStore('nodectl-shell-ui', {
         updateWorkbenchPreferences({ sidebarCollapsed: this.sidebarCollapsed })
       }
     },
+    setSidebarCollapsed(collapsed: boolean) {
+      this.sidebarCollapsed = collapsed
+      updateWorkbenchPreferences({ sidebarCollapsed: collapsed })
+    },
+    syncFromStorage() {
+      this.sidebarCollapsed = readWorkbenchPreferences().sidebarCollapsed
+    },
     setPaletteOpen(open: boolean) {
       this.paletteOpen = open
     },
+    setDiagnosticsOpen(open: boolean) {
+      this.diagnosticsOpen = open
+    },
     rememberWorkspaceRoute(fullPath: string) {
-      if (!fullPath || fullPath.startsWith('/settings') || fullPath.startsWith('/login')) return
+      if (!fullPath || fullPath.startsWith('/settings') || fullPath.startsWith('/login') || fullPath.startsWith('/setup')) {
+        return
+      }
       this.lastWorkspaceRoute = fullPath
     },
   },

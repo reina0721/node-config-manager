@@ -53,6 +53,10 @@ export const isDarkMode = computed(() =>
     : visualSettings.value.themeType === 'dark',
 )
 
+export const effectiveReducedMotion = computed(() =>
+  visualSettings.value.reducedMotion || systemReducedMotion.value,
+)
+
 export function getCsrfToken(): string | null {
   return csrfToken.value
 }
@@ -128,6 +132,10 @@ export async function updateVisualSettings(patch: Partial<UserVisualSettings>): 
   if (patch.locale) {
     await setConsoleLocale(patch.locale)
   }
+}
+
+export async function resetVisualSettings(): Promise<void> {
+  await updateVisualSettings({ ...DEFAULT_VISUAL_SETTINGS })
 }
 
 export function triggerInPlaceReauth(): void {
@@ -268,6 +276,7 @@ export function useAuth() {
     stepUpRemainingSeconds,
     visualSettings: computed(() => visualSettings.value),
     isDark: isDarkMode,
+    effectiveReducedMotion,
     hydrateSession,
     fetchSetupStatus,
     fetchSetupJob,
@@ -279,5 +288,6 @@ export function useAuth() {
     promptStepUpUnlock,
     resolveStepUpPrompt,
     updateVisualSettings,
+    resetPreferences: resetVisualSettings,
   }
 }

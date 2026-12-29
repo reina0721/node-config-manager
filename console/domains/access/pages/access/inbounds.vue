@@ -1,45 +1,109 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
 import { useConsoleI18n } from '~/platform/i18n'
-import { DkAsyncBoundary, DkBadge, DkCodeBlock, DkElevatedCard, DkKeyValue, DkWorkPage } from '~/ui'
+import {
+  DkAsyncBoundary,
+  DkBadge,
+  DkButton,
+  DkGrid,
+  DkKeyValue,
+  DkMeter,
+  DkSettingGroup,
+  DkTonalRow,
+  DkWorkPage,
+} from '~/ui'
+import { computed } from 'vue'
+import { useRouter } from 'vue-router'
 import { fetchAccessConfig } from '../../api/accessApi.ts'
 
 const { t } = useConsoleI18n()
-const query = useQuery({ queryKey: ['nodectl', 'access', 'config'], queryFn: fetchAccessConfig })
+const router = useRouter()
+
+const query = useQuery({
+  queryKey: ['nodectl', 'config'],
+  queryFn: fetchAccessConfig,
+})
+
+const cfg = computed(() => query.data.value?.config)
+const inbounds = computed(() => {
+  const c = cfg.value
+  if (!c) return []
+  return [
+    {
+      id: 'xhttp',
+      name: 'VLESS + XHTTP (UDS)',
+      port: c.ports.https,
+      host: c.node.domain,
+      path: c.transport.xhttp.path,
+      weight: c.clients.xhttp_weight,
+      tls: 'TLS 1.3 + H2/H3',
+    },
+    {
+      id: 'ws',
+      name: 'VLESS + WebSocket (UDS)',
+      port: c.ports.https,
+      host: c.node.domain,
+      path: c.transport.ws.path,
+      weight: c.clients.ws_weight,
+      tls: 'TLS 1.3 + H2',
+    },
+    {
+      id: 'reality',
+      name: 'VLESS + REALITY',
+      port: c.ports.reality,
+      host: c.node.reality_domain,
+      path: c.transport.reality.path,
+      weight: c.clients.reality_weight,
+      tls: 'XTLS REALITY (X25519)',
+    },
+  ]
+})
 </script>
 
 <template>
   <DkWorkPage :title="t('access.inbounds.title')" :description="t('access.inbounds.description')">
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
-      <DkElevatedCard v-if="query.data.value">
-        <DkKeyValue
-          :items="[
-            { key: 'domain', label: t('access.inbounds.primaryDomain'), value: query.data.value.config.node.domain },
-            { key: 'realityDomain', label: t('access.inbounds.realityDomain'), value: query.data.value.config.node.reality_domain },
-            { key: 'xhttpPath', label: t('access.inbounds.xhttpPath'), value: query.data.value.config.transport.xhttp.path },
-            { key: 'wsPath', label: t('access.inbounds.wsPath'), value: query.data.value.config.transport.ws.path },
-            { key: 'realityPort', label: t('access.inbounds.realityPort'), value: String(query.data.value.config.ports.reality) },
-          ]"
-        />
-        <div class="nc-row-badges">
-          <DkBadge tone="info">XHTTP {{ query.data.value.config.clients.xhttp_weight }}%</DkBadge>
-          <DkBadge tone="info">WS {{ query.data.value.config.clients.ws_weight }}%</DkBadge>
-          <DkBadge tone="info">REALITY {{ query.data.value.config.clients.reality_weight }}%</DkBadge>
-        </div>
-      </DkElevatedCard>
+    <template #actions>
+      <DkButton variant="filled" icon="sliders" @click="router.push('/config/node')">
+        编辑端口与权重
+      </DkButton>
+      <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
+        刷新
+      </DkButton>
+    </template>
 
-      <DkElevatedCard v-if="query.data.value">
-        <DkCodeBlock :code="JSON.stringify(query.data.value.capabilities, null, 2)" language="json" />
-      </DkElevatedCard>
+    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+      <DkGrid :columns="3" gap="md">
+        <DkSettingGroup
+          v-for="item in inbounds"
+          :key="item.id"
+          icon="radio"
+          :title="item.name"
+          :description="item.tls"
+        >
+          <template #badge>
+            <DkBadge tone="success" size="sm">:{{ item.port }}</DkBadge>
+          </template>
+          <DkKeyValue
+            :items="[
+              { key: 'host', label: '域名 / SNI', value: item.host },
+              { key: 'path', label: '传输路径', value: item.path },
+              { key: 'weight', label: '分流权重', value: `${item.weight}%` },
+            ]"
+          />
+          <DkMeter :label="`流量占比 (${item.weight}%)`" :value="item.weight" :max="100" />
+        </DkSettingGroup>
+      </DkGrid>
+
+      <DkSettingGroup v-if="cfg" icon="shield-check" title="安全与协议特性" description="当前节点激活的客户端兼容策略">
+        <DkTonalRow label="VLESS 加密模式" :description="cfg.vless?.encryption ? '已启用 ML-KEM 加密' : '标准模式（最佳 Clash / Mihomo 兼容性）'">
+          <DkBadge :tone="cfg.vless?.encryption ? 'info' : 'success'" size="sm">
+            {{ cfg.vless?.encryption ? 'Encrypted' : 'Compatible' }}
+          </DkBadge>
+        </DkTonalRow>
+        <DkTonalRow label="REALITY 指纹集合" :description="Object.keys(cfg.clients.fingerprint_weights ?? {}).join(', ') || 'chrome'">
+          <DkBadge tone="info" size="sm">PQ-Safe</DkBadge>
+        </DkTonalRow>
+      </DkSettingGroup>
     </DkAsyncBoundary>
   </DkWorkPage>
 </template>
-
-<style scoped>
-.nc-row-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-}
-</style>

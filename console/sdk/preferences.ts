@@ -1,7 +1,63 @@
-import type { SupportedLocale, UserVisualSettings, VisualSettingKey } from '~/ui/tokens/types.ts'
+import type {
+  CornerRadiusPreset,
+  DefaultPageSizePreset,
+  FontScalePreset,
+  InterfaceDensity,
+  LoadingFeedbackStyle,
+  MotionScalePreset,
+  PageTransitionStyle,
+  SkeletonAnimationStyle,
+  SupportedLocale,
+  UserVisualSettings,
+  VisualSettingKey,
+  WorkbenchDevicePreferences,
+} from '~/ui/tokens/types.ts'
 import { z } from 'zod'
 
-export type { UserVisualSettings, VisualSettingKey }
+export type {
+  CornerRadiusPreset,
+  DefaultPageSizePreset,
+  FontScalePreset,
+  InterfaceDensity,
+  LoadingFeedbackStyle,
+  MotionScalePreset,
+  PageTransitionStyle,
+  SkeletonAnimationStyle,
+  UserVisualSettings,
+  VisualSettingKey,
+  WorkbenchDevicePreferences,
+}
+
+const CURATED_TIMEZONES = [
+  'UTC',
+  'Asia/Shanghai',
+  'Asia/Hong_Kong',
+  'Asia/Taipei',
+  'Asia/Tokyo',
+  'Asia/Seoul',
+  'Asia/Singapore',
+  'Europe/London',
+  'Europe/Berlin',
+  'America/Los_Angeles',
+  'America/New_York',
+  'Australia/Sydney',
+] as const
+
+export function detectDevicePreferences(): { timezone: string; locale: SupportedLocale } {
+  const tz = typeof Intl !== 'undefined'
+    ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
+    : 'Asia/Shanghai'
+  const nav = typeof navigator !== 'undefined' ? navigator.language : 'zh-Hans'
+  return { timezone: tz, locale: normalizeSupportedLocale(nav) }
+}
+
+export function listAvailableTimezones(extra: Array<string | null | undefined> = []): string[] {
+  const set = new Set<string>(CURATED_TIMEZONES)
+  for (const zone of extra) {
+    if (zone && zone.trim()) set.add(zone.trim())
+  }
+  return Array.from(set)
+}
 
 export const VISUAL_SETTING_KEYS: readonly VisualSettingKey[] = Object.freeze([
   'locale',

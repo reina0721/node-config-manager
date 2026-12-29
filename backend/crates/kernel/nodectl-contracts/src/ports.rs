@@ -11,6 +11,7 @@ pub struct CommandSpec {
     pub cwd: Option<PathBuf>,
     pub timeout: Duration,
     pub inherit_proxy_env: bool,
+    pub env: Vec<(String, String)>,
 }
 
 impl CommandSpec {
@@ -25,6 +26,7 @@ impl CommandSpec {
             cwd: None,
             timeout: Duration::from_secs(45),
             inherit_proxy_env: false,
+            env: Vec::new(),
         }
     }
 
@@ -167,6 +169,28 @@ pub trait HostProvisionerPort: Send + Sync {
     ) -> Result<(), DomainError>;
 
     fn write_systemd_unit(&self, unit_name: &str, content: &str) -> Result<(), DomainError>;
+}
+
+/// Narrow integration port for DNS record synchronization (Cloudflare) and ACME TLS issuance.
+pub trait DnsTlsProvisionPort: Send + Sync {
+    #[allow(clippy::too_many_arguments)]
+    fn provision_cloudflare(
+        &self,
+        domain: &str,
+        reality_domain: &str,
+        ipv4: &str,
+        ipv6: Option<&str>,
+        cert_dir: &std::path::Path,
+        cloudflare_token: &str,
+        acme_email: Option<&str>,
+    ) -> Result<String, DomainError>;
+
+    fn provision_http01(
+        &self,
+        domain: &str,
+        cert_dir: &std::path::Path,
+        acme_email: Option<&str>,
+    ) -> Result<String, DomainError>;
 }
 
 /// Progress callback invoked by multi-step setup/apply pipelines.

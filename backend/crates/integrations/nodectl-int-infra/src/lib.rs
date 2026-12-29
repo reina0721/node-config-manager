@@ -9,5 +9,6 @@ pub mod acme;
 pub mod cloudflare;
 pub mod xray_keygen;
 
+pub use acme::{InfraDnsTlsProvisioner, verify_certificate_chain};
 pub use cloudflare::{CloudflareClient, DnsChange, DnsRecordSpec};
 pub use xray_keygen::XrayKeyGenerator;

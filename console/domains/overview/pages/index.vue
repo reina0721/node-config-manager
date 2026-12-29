@@ -8,14 +8,20 @@ import {
   DkButton,
   DkElevatedCard,
   DkGrid,
+  DkIcon,
   DkKeyValue,
+  DkMeter,
+  DkSettingGroup,
   DkStatCard,
+  DkTonalRow,
   DkWorkPage,
 } from '~/ui'
 import { computed } from 'vue'
+import { useRouter } from 'vue-router'
 import { fetchOverview } from '../api/overviewApi.ts'
 
 const { t, formatBytes } = useConsoleI18n()
+const router = useRouter()
 
 const query = useQuery({
   queryKey: ['nodectl', 'overview'],
@@ -24,15 +30,36 @@ const query = useQuery({
 })
 
 const data = computed(() => query.data.value)
+
+const cpuPct = computed(() => Math.min(100, Math.max(0, Math.round(data.value?.telemetry.cpu_percent ?? 0))))
+const memPct = computed(() => {
+  const s = data.value?.telemetry
+  if (!s || !s.memory_total_bytes) return 0
+  return Math.min(100, Math.round((s.memory_used_bytes / s.memory_total_bytes) * 100))
+})
+const diskPct = computed(() => {
+  const s = data.value?.telemetry
+  if (!s || !s.disk_total_bytes) return 0
+  return Math.min(100, Math.round((s.disk_used_bytes / s.disk_total_bytes) * 100))
+})
+
 const memSummary = computed(() => {
-  const sample = data.value?.telemetry
-  if (!sample) return '—'
-  return `${formatBytes(sample.memory_used_bytes)} / ${formatBytes(sample.memory_total_bytes)}`
+  const s = data.value?.telemetry
+  if (!s) return '—'
+  return `${formatBytes(s.memory_used_bytes)} / ${formatBytes(s.memory_total_bytes)}`
 })
 const diskSummary = computed(() => {
-  const sample = data.value?.telemetry
-  if (!sample) return '—'
-  return `${formatBytes(sample.disk_used_bytes)} / ${formatBytes(sample.disk_total_bytes)}`
+  const s = data.value?.telemetry
+  if (!s) return '—'
+  return `${formatBytes(s.disk_used_bytes)} / ${formatBytes(s.disk_total_bytes)}`
+})
+const uptimeFormatted = computed(() => {
+  const secs = data.value?.telemetry.uptime_seconds ?? 0
+  if (!secs) return '—'
+  const days = Math.floor(secs / 86400)
+  const hours = Math.floor((secs % 86400) / 3600)
+  const mins = Math.floor((secs % 3600) / 60)
+  return days > 0 ? `${days}d ${hours}h ${mins}m` : `${hours}h ${mins}m`
 })
 </script>
 
@@ -41,6 +68,9 @@ const diskSummary = computed(() => {
     <template #actions>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
         {{ t('overview.page.refresh') }}
+      </DkButton>
+      <DkButton variant="filled" icon="download" @click="router.push('/access/clients-export')">
+        Clash / Xray
       </DkButton>
     </template>
 
@@ -67,25 +97,70 @@ const diskSummary = computed(() => {
 
       <DkExtensionSlot point-id="overview.kpi.cards@1" layout="grid" />
 
-      <DkElevatedCard>
-        <DkKeyValue
-          :items="[
-            { key: 'version', label: t('overview.detail.version'), value: data?.version || '—' },
-            { key: 'release', label: t('overview.detail.release'), value: data?.deployed_release || t('overview.kpi.undeployed') },
-            { key: 'disk', label: t('overview.detail.disk'), value: diskSummary },
-            { key: 'uptime', label: t('overview.detail.uptime'), value: data ? `${data.telemetry.uptime_seconds}s` : '—' },
-          ]"
-        />
-        <div v-if="data?.services.length" class="nc-svc-strip">
-          <DkBadge
-            v-for="svc in data.services"
-            :key="svc.name"
-            :tone="svc.active ? 'success' : 'danger'"
-          >
-            {{ svc.name }} · {{ svc.active_state }}
-          </DkBadge>
-        </div>
-      </DkElevatedCard>
+      <div class="nc-overview-grid">
+        <DkSettingGroup icon="activity" :title="t('overview.page.title')" :description="uptimeFormatted">
+          <div class="nc-meters">
+            <DkMeter :label="t('overview.kpi.cpu')" :value="cpuPct" :max="100" />
+            <DkMeter :label="`${t('overview.kpi.memory')} (${memSummary})`" :value="memPct" :max="100" />
+            <DkMeter :label="`${t('overview.detail.disk')} (${diskSummary})`" :value="diskPct" :max="100" />
+          </div>
+          <DkKeyValue
+            :items="[
+              { key: 'version', label: t('overview.detail.version'), value: data?.version || '—' },
+              { key: 'release', label: t('overview.detail.release'), value: data?.deployed_release?.slice(0, 16) || t('overview.kpi.undeployed') },
+              { key: 'uptime', label: t('overview.detail.uptime'), value: uptimeFormatted },
+            ]"
+          />
+        </DkSettingGroup>
+
+        <DkElevatedCard padding="lg" class="nc-services-card">
+          <div class="nc-card-head">
+            <DkIcon name="server" :size="18" />
+            <h3>Systemd</h3>
+            <DkButton variant="text" size="sm" @click="router.push('/operations/services')">
+              {{ t('overview.page.refresh') }}
+            </DkButton>
+          </div>
+          <div v-if="data?.services.length" class="nc-svc-list">
+            <DkTonalRow
+              v-for="svc in data.services"
+              :key="svc.name"
+              :label="svc.name"
+              :description="svc.sub_state"
+            >
+              <DkBadge :tone="svc.active ? 'success' : 'warning'" size="sm">
+                {{ svc.active_state }}
+              </DkBadge>
+            </DkTonalRow>
+          </div>
+          <DkTonalRow v-else label="nodectl-admin" description="active">
+            <DkBadge tone="success" size="sm">active</DkBadge>
+          </DkTonalRow>
+        </DkElevatedCard>
+      </div>
+
+      <DkGrid :columns="4" gap="md">
+        <DkElevatedCard padding="md" class="nc-quick-card">
+          <div class="nc-card-head"><DkIcon name="sliders" :size="18" /><h3>节点配置</h3></div>
+          <p class="nc-quick-desc">修改域名、端口、分流权重、WARP 与伴生服务</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/config/node')">进入配置</DkButton>
+        </DkElevatedCard>
+        <DkElevatedCard padding="md" class="nc-quick-card">
+          <div class="nc-card-head"><DkIcon name="shield-check" :size="18" /><h3>DNS 与 TLS 证书</h3></div>
+          <p class="nc-quick-desc">配置 Cloudflare API Token 并一键同步解析与签发证书</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/traffic/dns')">管理证书</DkButton>
+        </DkElevatedCard>
+        <DkElevatedCard padding="md" class="nc-quick-card">
+          <div class="nc-card-head"><DkIcon name="download" :size="18" /><h3>导出客户端配置</h3></div>
+          <p class="nc-quick-desc">一键复制或下载 Clash / Mihomo v1.19.36 与 Xray 配置</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/access/clients-export')">导出订阅</DkButton>
+        </DkElevatedCard>
+        <DkElevatedCard padding="md" class="nc-quick-card">
+          <div class="nc-card-head"><DkIcon name="activity" :size="18" /><h3>服务与快照运维</h3></div>
+          <p class="nc-quick-desc">查看 systemd 服务、重启节点与管理发布快照</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/operations/services')">查看服务</DkButton>
+        </DkElevatedCard>
+      </DkGrid>
 
       <DkExtensionSlot point-id="overview.health.probes@1" layout="stack" />
     </DkAsyncBoundary>
@@ -93,10 +168,47 @@ const diskSummary = computed(() => {
 </template>
 
 <style scoped>
-.nc-svc-strip {
+.nc-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+}
+.nc-meters {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.nc-services-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.nc-card-head {
+  display: flex;
+  align-items: center;
   gap: 8px;
-  margin-top: 14px;
+}
+.nc-card-head h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  flex: 1;
+}
+.nc-svc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nc-quick-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.nc-quick-desc {
+  margin: 0;
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
+  flex: 1;
 }
 </style>

@@ -1,13 +1,13 @@
 use nodectl_contracts::api_dto::{
     ApiErrorResponse, ApiFieldError, BackupPreviewRequest, CataloguePreviewRequest,
-    ConfigApplyRequest, ConfigCheckRequest, ConfigPreviewRequest, ConfigPreviewResponse,
-    ConfigResponse, CredentialsRequest, FleetCopyPreviewRequest, FleetCopyResourceRef,
-    FleetGrantRequest, FleetRegisterRequest, FleetRemoveRequest, GenericPayloadResponse,
-    JobStatusResponse, LoginRequest, LoginResponse, OperationsRequest, OutboundTestRequest,
-    OverviewResponse, PanelStatusResponse, PresetsResponse, ProxyAccessActionRequest,
-    RoutingMatchRequest, RoutingMatchResponse, ServiceInfo, SessionResponse, SetupClaimRequest,
-    SetupInitRequest, SetupInitResponse, SetupStatusResponse, TaskResponse, TelemetrySample,
-    UnlockRequest, UnlockResponse, XraySnapshotResponse,
+    ChangePasswordRequest, ConfigApplyRequest, ConfigCheckRequest, ConfigPreviewRequest,
+    ConfigPreviewResponse, ConfigResponse, CredentialsRequest, DnsUpdateRequest,
+    FleetCopyPreviewRequest, FleetCopyResourceRef, FleetGrantRequest, FleetRegisterRequest,
+    FleetRemoveRequest, GenericPayloadResponse, JobStatusResponse, LoginRequest, LoginResponse,
+    OperationsRequest, OutboundTestRequest, OverviewResponse, PanelStatusResponse, PresetsResponse,
+    ProxyAccessActionRequest, RoutingMatchRequest, RoutingMatchResponse, ServiceInfo,
+    SessionResponse, SetupClaimRequest, SetupInitRequest, SetupInitResponse, SetupStatusResponse,
+    TaskResponse, TelemetrySample, UnlockRequest, UnlockResponse, XraySnapshotResponse,
 };
 use utoipa::{
     Modify, OpenApi,
@@ -255,6 +255,16 @@ async fn doc_panel() {}
 #[allow(dead_code)]
 async fn doc_xray() {}
 
+#[utoipa::path(post, path = "/dns", tag = "traffic", security(("session" = []), ("csrf" = [])), request_body = DnsUpdateRequest,
+    responses((status = 200, body = GenericPayloadResponse), (status = 400, body = ApiErrorResponse)))]
+#[allow(dead_code)]
+async fn doc_dns_post() {}
+
+#[utoipa::path(post, path = "/panel/password", tag = "system", security(("session" = []), ("csrf" = [])), request_body = ChangePasswordRequest,
+    responses((status = 200, body = LoginResponse), (status = 401, body = ApiErrorResponse)))]
+#[allow(dead_code)]
+async fn doc_panel_password() {}
+
 #[utoipa::path(get, path = "/openapi", tag = "system", security(("session" = [])),
     responses((status = 200, body = GenericPayloadResponse)))]
 #[allow(dead_code)]
@@ -293,6 +303,7 @@ async fn doc_openapi() {}
         doc_nodes,
         doc_network,
         doc_dns,
+        doc_dns_post,
         doc_services,
         doc_operations_list,
         doc_operations_run,
@@ -312,6 +323,7 @@ async fn doc_openapi() {}
         doc_backups_preview,
         doc_credentials,
         doc_panel,
+        doc_panel_password,
         doc_xray,
         doc_openapi
     ),
@@ -352,6 +364,8 @@ async fn doc_openapi() {}
         CredentialsRequest,
         ProxyAccessActionRequest,
         PanelStatusResponse,
+        ChangePasswordRequest,
+        DnsUpdateRequest,
         XraySnapshotResponse,
         GenericPayloadResponse,
         nodectl_contracts::Config,

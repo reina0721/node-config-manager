@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/reina0721/node-config-manager/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.17.0-2563eb?style=flat-square" /></a>
+  <a href="https://github.com/reina0721/node-config-manager/releases"><img alt="Releases" src="https://img.shields.io/badge/release-v0.18.0-2563eb?style=flat-square" /></a>
   <img alt="Rust 1.99.1" src="https://img.shields.io/badge/Rust-1.99.1%20(21%20crates)-0f172a?style=flat-square" />
   <img alt="Nuxt 4 Static" src="https://img.shields.io/badge/Console-Nuxt%204%20Pure--Static-16a34a?style=flat-square" />
   <img alt="OpenAPI 3.1" src="https://img.shields.io/badge/Contract-OpenAPI%203.1%20(utoipa)-7c3aed?style=flat-square" />
@@ -76,7 +76,7 @@ graph LR
     classDef kernel fill:#e2e8f0,stroke:#475569,color:#0f172a
 
     Console["console/ (Nuxt 4 Pure-Static /nc/)<br/>ui &lt;- sdk &lt;- platform &lt;- 6 domains"]:::fe
-    OpenAPI["OpenAPI 3.1 (utoipa -&gt; openapi-ts)<br/>41 Routes · 27 Machine ErrorCodes"]:::contract
+    OpenAPI["OpenAPI 3.1 (utoipa -&gt; openapi-ts)<br/>43 Routes · 27 Machine ErrorCodes"]:::contract
     Domains["backend/crates/domains/*<br/>9 Isolated Domain Crates"]:::domain
     Preset["backend/crates/presets/nodectl-preset-dmit<br/>Default DMIT + Generic PresetProvider"]:::preset
     Core["nodectl-kernel + nodectl-contracts<br/>Pure Layer 0 (Zero OS / Tokio / Axum)"]:::kernel
