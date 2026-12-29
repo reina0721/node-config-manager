@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.16.1 — 2026-12-29
+
+- 修复 `nodectl-dom-admin` 与 `nodectl-sys-host` 中朴素 `contains("..")` 误拒 Nuxt 4 静态资源 `_nuxt/_...slug_-*.js` 的问题，改为基于 `std::path::Component::Normal` 的严格路径段校验。
+- 修复全新主机 `nodectl bootstrap` 尚未创建 `/etc/dmit-node` 时 `nodectl-admin.service` 可能因 `ReadWritePaths` 触发 `226/NAMESPACE` 的隐患，并改为显式上报 `systemctl` 错误。
+
 ## 0.16.0 — 2026-12-29
 
 - 建立强类型 `NodePhase` / `OriginPolicy` / `TlsBootstrapMode` / `AdminUnitSpec` 生命周期契约；`install.sh` 精简为纯 Cosign OIDC 验签安装器并直接移交 `nodectl bootstrap`。

@@ -1,6 +1,16 @@
 use nodectl_kernel::{DomainError, ErrorCode, fs_atomic::replace_link};
 use std::{collections::BTreeMap, fs, io::Write, path::Path};
 
+fn is_safe_relative_path(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.contains('\\')
+        && !rel.contains('\0')
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 /// Safe whitelisted publisher for non-secret runtime assets (`0755` dirs / `0644` files)
 /// shared cleanly by both `nodectl-dom-cn-warp` and `nodectl-dom-web-services` without cross-leaf coupling.
 pub fn publish_nonsecret_assets(
@@ -18,7 +28,7 @@ pub fn publish_nonsecret_assets(
             .tempdir_in(releases_root)
             .map_err(|e| DomainError::io("stage public release dir", e))?;
         for (rel, bytes) in files {
-            if rel.contains("..") || rel.starts_with('/') {
+            if !is_safe_relative_path(rel) {
                 return Err(DomainError::new(
                     ErrorCode::PolicyViolation,
                     format!("unsafe relative asset path: {rel}"),
@@ -65,4 +75,31 @@ pub fn check_public_asset(path: &Path) -> Result<(), DomainError> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publishes_nuxt_ellipsis_filename_and_blocks_parent_dir() {
+        assert!(is_safe_relative_path("_nuxt/_...slug_-DYsX1fL3.js"));
+        assert!(!is_safe_relative_path("../escape.js"));
+        assert!(!is_safe_relative_path("_nuxt/../escape.js"));
+        assert!(!is_safe_relative_path("/etc/passwd"));
+        assert!(!is_safe_relative_path("_nuxt\\app.js"));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut bad_files = BTreeMap::new();
+        bad_files.insert("../escape.js".into(), b"bad".to_vec());
+        assert!(
+            publish_nonsecret_assets(
+                &tmp.path().join("releases"),
+                "rel2",
+                &tmp.path().join("current"),
+                &bad_files,
+            )
+            .is_err()
+        );
+    }
 }

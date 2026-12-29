@@ -266,6 +266,8 @@ fn run_bootstrap(
     let _ = app.admin_reset_token(false)?;
 
     if cfg!(target_os = "linux") {
+        std::fs::create_dir_all(&app.store.config_dir)?;
+        std::fs::create_dir_all(&app.store.state_dir)?;
         let (cert_path, key_path) = app
             .provisioner
             .ensure_bootstrap_tls_cert(&app.store.state_dir, public_ip.as_deref())?;
@@ -283,9 +285,9 @@ fn run_bootstrap(
         });
         app.provisioner
             .write_systemd_unit("nodectl-admin.service", &unit)?;
-        let _ = app.systemd.daemon_reload();
-        let _ = app.systemd.enable("nodectl-admin");
-        let _ = app.systemd.restart("nodectl-admin");
+        app.systemd.daemon_reload()?;
+        app.systemd.enable("nodectl-admin")?;
+        app.systemd.restart("nodectl-admin")?;
     }
 
     let host = public_ip.as_deref().unwrap_or("<VPS-IP>");

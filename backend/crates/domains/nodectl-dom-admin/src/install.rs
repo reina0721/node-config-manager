@@ -22,6 +22,16 @@ struct WebuiManifest {
     files: BTreeMap<String, String>,
 }
 
+fn is_safe_relative_asset_path(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.contains('\\')
+        && !rel.contains('\0')
+        && Path::new(rel)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+}
+
 /// Extract, verify (`webui-manifest.json` SHA-256), and atomically publish static `/nc/` console
 /// assets from a verified nodectl release archive.
 pub fn install_from_archive(
@@ -46,7 +56,7 @@ pub fn install_from_archive(
 
     let mut extracted = BTreeMap::new();
     for (rel, expected_sha) in &manifest.files {
-        if rel.contains("..") || rel.starts_with('/') || expected_sha.len() != 64 {
+        if !is_safe_relative_asset_path(rel) || expected_sha.len() != 64 {
             return Err(DomainError::new(
                 ErrorCode::PolicyViolation,
                 format!("unsafe webui manifest entry `{rel}`"),
@@ -98,7 +108,7 @@ RestartSec=2
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths={cfg} {state}
+ReadWritePaths=-{cfg} -{state}
 
 [Install]
 WantedBy=multi-user.target
@@ -228,5 +238,16 @@ mod tests {
         );
         assert!(conf.contains("try_files $uri $uri/ /nc/200.html =404;"));
         assert!(conf.contains(&hashes[0]));
+    }
+
+    #[test]
+    fn allows_nuxt_catchall_slug_chunks_and_rejects_traversal() {
+        assert!(is_safe_relative_asset_path("_nuxt/_...slug_-DYsX1fL3.js"));
+        assert!(is_safe_relative_asset_path("200.html"));
+        assert!(!is_safe_relative_asset_path("../etc/passwd"));
+        assert!(!is_safe_relative_asset_path("_nuxt/../secret.js"));
+        assert!(!is_safe_relative_asset_path("/etc/passwd"));
+        assert!(!is_safe_relative_asset_path("_nuxt\\app.js"));
+        assert!(!is_safe_relative_asset_path(""));
     }
 }

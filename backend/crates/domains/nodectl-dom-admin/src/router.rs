@@ -848,7 +848,13 @@ async fn handle_static_console(
         .or_else(|| uri.path().strip_prefix("/nc"))
         .unwrap_or("")
         .trim_start_matches('/');
-    if rel.contains("..") || rel.contains('\\') {
+    if rel.contains('\\')
+        || rel.contains('\0')
+        || (!rel.is_empty()
+            && !std::path::Path::new(rel)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))))
+    {
         return StatusCode::BAD_REQUEST.into_response();
     }
     let candidate = if rel.is_empty() {
