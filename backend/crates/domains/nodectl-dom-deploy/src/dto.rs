@@ -1,5 +1,26 @@
+use nodectl_contracts::FieldDiff;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigPresetDefaultsRequest {
+    pub preset: String,
+    #[serde(default)]
+    pub apply: bool,
+    #[serde(default)]
+    pub confirm: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigPresetDefaultsResponse {
+    pub preset: String,
+    pub plan: String,
+    pub revision: String,
+    pub changes: Vec<FieldDiff>,
+    pub diff: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct BackupSnapshotItem {

@@ -1,11 +1,29 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import { useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
-import { DkAsyncBoundary, DkBadge, DkElevatedCard, DkGrid, DkKeyValue, DkWorkPage } from '~/ui'
+import {
+  DkAsyncBoundary,
+  DkBadge,
+  DkButton,
+  DkElevatedCard,
+  DkGrid,
+  DkKeyValue,
+  DkWorkPage,
+} from '~/ui'
 import { fetchPresets } from '../../api/configApi.ts'
+import PresetDefaultsDialog from '../../components/PresetDefaultsDialog.vue'
 
 const { t } = useConsoleI18n()
 const query = useScopedQuery({ queryKey: ['nodectl', 'config', 'presets'], queryFn: fetchPresets })
+
+const selectedPreset = ref<{ id: string; name: string } | null>(null)
+const dialogOpen = ref(false)
+
+function openApplyDialog(id: string, name: string) {
+  selectedPreset.value = { id, name }
+  dialogOpen.value = true
+}
 </script>
 
 <template>
@@ -36,8 +54,24 @@ const query = useScopedQuery({ queryKey: ['nodectl', 'config', 'presets'], query
               { key: 'route', label: t('config.presets.protectDefaultRoute'), value: preset.policy.protect_default_route ? t('config.common.enabled') : t('config.common.disabled') },
             ]"
           />
+          <div class="nc-preset-actions">
+            <DkButton
+              variant="filled"
+              size="sm"
+              icon="sparkles"
+              @click="openApplyDialog(preset.id, preset.display_name)"
+            >
+              {{ t('config.presets.applyOneClick') }}
+            </DkButton>
+          </div>
         </DkElevatedCard>
       </DkGrid>
+
+      <PresetDefaultsDialog
+        v-model:open="dialogOpen"
+        :preset-id="selectedPreset?.id ?? ''"
+        :preset-name="selectedPreset?.name"
+      />
     </DkAsyncBoundary>
   </DkWorkPage>
 </template>
@@ -57,5 +91,12 @@ const query = useScopedQuery({ queryKey: ['nodectl', 'config', 'presets'], query
   margin: 8px 0 14px;
   font-size: var(--dk-text-sm);
   color: var(--md-sys-color-on-surface-variant);
+}
+.nc-preset-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
 }
 </style>

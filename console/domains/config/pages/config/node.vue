@@ -46,6 +46,7 @@ import {
 import ConfigAddonSections from '../../components/ConfigAddonSections.vue'
 import ConfigClientSections from '../../components/ConfigClientSections.vue'
 import ConfigCoreSections from '../../components/ConfigCoreSections.vue'
+import PresetDefaultsDialog from '../../components/PresetDefaultsDialog.vue'
 
 type SectionId =
   | 'node'
@@ -128,7 +129,9 @@ const staleOnDisk = ref(false)
 const previewResult = ref<ConfigPreviewResponse | null>(null)
 const busy = ref(false)
 const applyDialogOpen = ref(false)
+const presetDefaultsDialogOpen = ref(false)
 const rollbackTarget = ref<ConfigRevisionItem | null>(null)
+const activePresetId = computed(() => query.data.value?.preset || 'dmit')
 
 // Reka UI AlertDialog-backed navigation guard replacing native `window.confirm`.
 const leaveDialogOpen = ref(false)
@@ -482,6 +485,16 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
       <DkBadge v-if="query.data.value" tone="info" size="sm">
         {{ t('config.node.presetBadge', { preset: query.data.value.preset }) }}
       </DkBadge>
+      <DkButton
+        v-if="query.data.value"
+        variant="tonal"
+        size="sm"
+        icon="sparkles"
+        :disabled="busy"
+        @click="presetDefaultsDialogOpen = true"
+      >
+        {{ t('config.node.applyPresetDefaults') }}
+      </DkButton>
       <DkSegmentedControl
         v-if="activeView === 'editor'"
         v-model="editorMode"
@@ -689,6 +702,11 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
           :cancel-label="t('config.common.cancel')"
           :loading="busy"
           @confirm="onConfirmApply"
+        />
+
+        <PresetDefaultsDialog
+          v-model:open="presetDefaultsDialogOpen"
+          :preset-id="activePresetId"
         />
 
         <DkConfirmDangerDialog

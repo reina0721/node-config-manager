@@ -9,6 +9,8 @@ export type ConfigCheckRequest = ApiSchemas['ConfigCheckRequest']
 export type ConfigApplyRequest = ApiSchemas['ConfigApplyRequest']
 export type ConfigRevisionsResponse = ApiSchemas['ConfigRevisionsResponse']
 export type ConfigRollbackRequest = ApiSchemas['ConfigRollbackRequest']
+export type ConfigPresetDefaultsRequest = ApiSchemas['ConfigPresetDefaultsRequest']
+export type ConfigPresetDefaultsResponse = ApiSchemas['ConfigPresetDefaultsResponse']
 export type ConfigRevisionItem = ApiSchemas['ConfigRevisionItem']
 export type ConfigSectionMeta = ApiSchemas['ConfigSectionMeta']
 export type PresetsResponse = ApiSchemas['PresetsResponse']
@@ -20,6 +22,14 @@ export function fetchNodeConfig(): Promise<ConfigResponse> {
 
 export function previewNodeConfig(req: ConfigPreviewRequest): Promise<ConfigPreviewResponse> {
   return useApiClient().post<ConfigPreviewResponse>('/config/preview', req, { injectUnlock: true })
+}
+
+export function applyPresetDefaults(
+  req: ConfigPresetDefaultsRequest,
+): Promise<ConfigPresetDefaultsResponse> {
+  return useApiClient().post<ConfigPresetDefaultsResponse>('/config/preset-defaults', req, {
+    injectUnlock: true,
+  })
 }
 
 export function checkNodeConfig(req: ConfigCheckRequest): Promise<TaskResponse> {

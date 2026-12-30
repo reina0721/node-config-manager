@@ -1202,3 +1202,219 @@ async fn autonomous_domains_end_to_end_fleet_proxy_access_share_backups_and_arch
     assert_eq!(st_lr, 200);
     assert_eq!(lr["has_result"], false);
 }
+
+#[tokio::test]
+async fn config_preset_defaults_enforces_step_up_and_preserves_host_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = Assembly::build(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+
+    // Initialize with minimal/disabled optional features to verify preset-defaults restores full DMIT stack.
+    let seed = PresetSeed {
+        domain: "speedtest.example.com".into(),
+        reality_domain: "files.example.com".into(),
+        ipv4: "203.0.113.10".into(),
+        ipv6: "2001:db8::10".into(),
+        enable_warp: false,
+        enable_cn_warp: false,
+        enable_web_services: false,
+        enable_distribution: false,
+        enable_shared_console: true,
+        enable_vless_encryption: false,
+    };
+    app.deploy
+        .initialize_from_preset(Some("generic"), &seed, true)
+        .unwrap();
+
+    // Direct domain check against real DmitPreset: verifies full DMIT defaults & host identity preservation.
+    let (mut current_cfg, secrets) = app.store.load_raw_inputs().unwrap();
+    current_cfg.node.aliases = vec!["alias.example.com".into()];
+    let orig_xhttp_path = current_cfg.transport.xhttp.path.clone();
+    let orig_ws_path = current_cfg.transport.ws.path.clone();
+    let orig_reality_path = current_cfg.transport.reality.path.clone();
+    let orig_domain_cert = current_cfg.tls.domain_cert_dir.clone();
+    let validated =
+        nodectl_contracts::ValidatedConfig::try_new(current_cfg.clone(), secrets).unwrap();
+    app.store.save_inputs(&validated).unwrap();
+
+    let merged = app
+        .deploy
+        .merge_preset_defaults(&current_cfg, "dmit")
+        .unwrap();
+    assert_eq!(merged.node.domain, "speedtest.example.com");
+    assert_eq!(merged.node.reality_domain, "files.example.com");
+    assert_eq!(merged.node.aliases, vec!["alias.example.com"]);
+    assert_eq!(merged.transport.xhttp.path, orig_xhttp_path);
+    assert_eq!(merged.transport.ws.path, orig_ws_path);
+    assert_eq!(merged.transport.reality.path, orig_reality_path);
+    assert_eq!(merged.tls.domain_cert_dir, orig_domain_cert);
+    assert_eq!(merged.clients.xhttp_weight, 80);
+    assert_eq!(merged.clients.ws_weight, 15);
+    assert_eq!(merged.clients.reality_weight, 5);
+    assert_eq!(merged.clients.fingerprint_weights.get("chrome"), Some(&5));
+    assert_eq!(merged.clients.fingerprint_weights.get("firefox"), Some(&3));
+    assert_eq!(merged.clients.fingerprint_weights.get("ios"), Some(&2));
+    assert_eq!(merged.clients.fingerprint_weights.get("qq"), Some(&1));
+    assert!(merged.warp.enabled);
+    assert!(merged.routes_cn());
+    assert!(merged.serves_web());
+    assert!(merged.distributes());
+    assert!(merged.encrypted());
+
+    let admin_token = app.admin_reset_token(false).unwrap().unwrap();
+    let (router, _shutdown) = app.admin_router("same-host".into(), true, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    async fn req_json(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> (u16, Vec<(String, String)>, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let payload = body.unwrap_or("");
+        let mut req =
+            format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if body.is_some() {
+            req.push_str("Content-Type: application/json\r\n");
+            req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+        }
+        req.push_str("\r\n");
+        req.push_str(payload);
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        let (head, body_str) = text.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.lines();
+        let status: u16 = lines
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let hdrs = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            .collect();
+        let json_val: Value = serde_json::from_str(body_str.trim()).unwrap_or(json!({}));
+        (status, hdrs, json_val)
+    }
+
+    // 1. Login
+    let (st, hdrs, login) = req_json(
+        addr,
+        "POST",
+        "/nc/api/login",
+        &[("Origin", "http://127.0.0.1")],
+        Some(&serde_json::to_string(&json!({ "token": admin_token })).unwrap()),
+    )
+    .await;
+    assert_eq!(st, 200);
+    let csrf = login["csrf"].as_str().unwrap().to_owned();
+    let cookie = hdrs
+        .iter()
+        .find(|(k, _)| k == "set-cookie")
+        .unwrap()
+        .1
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // 2. Without Step-Up unlock, POST /nc/api/config/preset-defaults MUST fail with 403 step_up_required
+    let (st_no_stepup, _, err_body) = req_json(
+        addr,
+        "POST",
+        "/nc/api/config/preset-defaults",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(r#"{"preset":"dmit","apply":false}"#),
+    )
+    .await;
+    assert_eq!(st_no_stepup, 403);
+    assert_eq!(err_body["error"], "step_up_required");
+
+    // 3. Step-Up unlock -> preview returns valid staged plan & non-empty diff
+    let (st_u, _, unlock_resp) = req_json(
+        addr,
+        "POST",
+        "/nc/api/unlock",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&serde_json::to_string(&json!({ "token": admin_token })).unwrap()),
+    )
+    .await;
+    assert_eq!(st_u, 200);
+    let ticket = unlock_resp["unlock"].as_str().unwrap().to_owned();
+
+    let (st_ok, _, preview_resp) = req_json(
+        addr,
+        "POST",
+        "/nc/api/config/preset-defaults",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+            ("X-Unlock-Ticket", &ticket),
+        ],
+        Some(r#"{"preset":"dmit","apply":false}"#),
+    )
+    .await;
+    assert_eq!(st_ok, 200);
+    assert_eq!(preview_resp["preset"], "dmit");
+    assert!(!preview_resp["plan"].as_str().unwrap().is_empty());
+    assert!(!preview_resp["diff"].as_str().unwrap().is_empty());
+    assert!(preview_resp["changes"].as_array().unwrap().len() >= 5);
+    assert!(preview_resp["job"].is_null());
+
+    // 4. apply=true without matching confirm is rejected with 400 validation_failed
+    let (st_bad_confirm, _, bad_confirm) = req_json(
+        addr,
+        "POST",
+        "/nc/api/config/preset-defaults",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+            ("X-Unlock-Ticket", &ticket),
+        ],
+        Some(r#"{"preset":"dmit","apply":true,"confirm":"wrong"}"#),
+    )
+    .await;
+    assert_eq!(st_bad_confirm, 400);
+    assert_eq!(bad_confirm["error"], "validation_failed");
+
+    // 5. Unknown preset returns 404 not_found
+    let (st_unknown, _, unknown_resp) = req_json(
+        addr,
+        "POST",
+        "/nc/api/config/preset-defaults",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+            ("X-Unlock-Ticket", &ticket),
+        ],
+        Some(r#"{"preset":"nonexistent","apply":false}"#),
+    )
+    .await;
+    assert_eq!(st_unknown, 404);
+    assert_eq!(unknown_resp["error"], "not_found");
+}

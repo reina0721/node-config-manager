@@ -2,7 +2,7 @@ use crate::{
     DeployDomain,
     dto::{
         BackupCreateRequest, BackupCreateResponse, BackupRestoreRequest, BackupSnapshotItem,
-        BackupsListResponse,
+        BackupsListResponse, ConfigPresetDefaultsRequest, ConfigPresetDefaultsResponse,
     },
 };
 use axum::{
@@ -649,11 +649,23 @@ async fn handle_config_apply(
             "apply confirmation must match staged plan id",
         ));
     }
+    match spawn_config_apply_job(http, Arc::clone(&state.domain), plan) {
+        Ok(job_id) => json_ok(TaskResponse { job: job_id }),
+        Err(err) => error_response(err),
+    }
+}
+
+fn spawn_config_apply_job(
+    http: Arc<HttpRuntime>,
+    domain_bg: Arc<DeployDomain>,
+    plan: StagedPlan,
+) -> Result<String, DomainError> {
     let job = {
-        let Ok(mut jobs) = http.jobs.lock() else {
-            return error_response(DomainError::new(ErrorCode::Internal, "jobs lock poisoned"));
-        };
-        match jobs.start_with_steps(
+        let mut jobs = http
+            .jobs
+            .lock()
+            .map_err(|_| DomainError::new(ErrorCode::Internal, "jobs lock poisoned"))?;
+        jobs.start_with_steps(
             "config_apply",
             &[
                 "lock_verify",
@@ -661,18 +673,14 @@ async fn handle_config_apply(
                 "transaction_apply",
                 "commit",
             ],
-        ) {
-            Ok(j) => j,
-            Err(err) => return error_response(err),
-        }
+        )?
     };
     let job_id = job.id.clone();
     let http_bg = Arc::clone(&http);
-    let domain_bg = Arc::clone(&state.domain);
     let jid_bg = job_id.clone();
     let job_guard = JobSlotGuard::new(Arc::clone(&http), job_id.clone(), "config_apply");
 
-    if let Err(err) = http.blocking.spawn_background(move || {
+    http.blocking.spawn_background(move || {
         let _guard = job_guard;
         let mark_step = |step: &str, status: JobStepStatus, detail: Option<String>| {
             if let Ok(mut jobs) = http_bg.jobs.lock() {
@@ -749,10 +757,109 @@ async fn handle_config_apply(
             );
         }
         _guard.finish(outcome);
-    }) {
-        return error_response(err);
+    })?;
+    Ok(job_id)
+}
+
+#[utoipa::path(
+    post,
+    path = "/config/preset-defaults",
+    tag = "config",
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
+    request_body = ConfigPresetDefaultsRequest,
+    responses(
+        (status = 200, body = ConfigPresetDefaultsResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse),
+        (status = 404, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse)
+    )
+)]
+async fn handle_config_preset_defaults(
+    _auth: StepUpWrite,
+    State(state): State<DomainState<DeployDomain>>,
+    Json(req): Json<ConfigPresetDefaultsRequest>,
+) -> Response {
+    let preset_id = req.preset.trim().to_owned();
+    if preset_id.is_empty() {
+        return error_response(DomainError::validation("preset id must not be empty"));
     }
-    json_ok(TaskResponse { job: job_id })
+    if req.apply && req.confirm.as_deref() != Some(preset_id.as_str()) {
+        return error_response(DomainError::validation(
+            "apply confirmation must match target preset id",
+        ));
+    }
+
+    let http = Arc::clone(&state.http);
+    let domain = Arc::clone(&state.domain);
+    let preset_for_stage = preset_id.clone();
+    let staged_res = state
+        .http
+        .blocking
+        .run(move || {
+            let (old_cfg, secrets) = http.store.load_raw_inputs()?;
+            let merged = domain.merge_preset_defaults(&old_cfg, &preset_for_stage)?;
+            let policy = old_cfg.effective_policy();
+            let changes = evaluate_mutation(&old_cfg, &merged, &policy, true)?;
+            nodectl_contracts::config::validate_preview(&merged, &secrets)?;
+            let diff = changes
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{} {}: {} -> {}",
+                        if c.protected { "[protected]" } else { "[safe]" },
+                        c.field,
+                        c.before,
+                        c.after
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let revision = http.store.fingerprint()?;
+            let plan_id = Uuid::new_v4().simple().to_string();
+            let staged = StagedPlan {
+                id: plan_id.clone(),
+                created: 0,
+                revision: revision.clone(),
+                config: merged,
+                secrets,
+                changes: changes.clone(),
+                checked_release: None,
+            };
+            http.plans
+                .lock()
+                .map_err(|_| DomainError::new(ErrorCode::Internal, "plans lock poisoned"))?
+                .insert(staged.clone());
+            Ok((staged, diff))
+        })
+        .await;
+
+    let (staged, diff) = match staged_res {
+        Ok(v) => v,
+        Err(err) => return error_response(err),
+    };
+
+    let job = if req.apply {
+        match spawn_config_apply_job(
+            Arc::clone(&state.http),
+            Arc::clone(&state.domain),
+            staged.clone(),
+        ) {
+            Ok(job_id) => Some(job_id),
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
+    };
+
+    json_ok(ConfigPresetDefaultsResponse {
+        preset: preset_id,
+        plan: staged.id,
+        revision: staged.revision,
+        changes: staged.changes,
+        diff,
+        job,
+    })
 }
 
 #[utoipa::path(
@@ -1901,6 +2008,7 @@ async fn handle_recovery(
         handle_config_check,
         handle_config_deploy_preview,
         handle_config_apply,
+        handle_config_preset_defaults,
         handle_config_revisions,
         handle_config_rollback,
         handle_recovery,
@@ -1925,6 +2033,8 @@ async fn handle_recovery(
         BackupCreateResponse,
         BackupRestoreRequest,
         BackupPreviewRequest,
+        ConfigPresetDefaultsRequest,
+        ConfigPresetDefaultsResponse,
         PresetsResponse,
         SetupStatusResponse,
         SetupInitRequest,
@@ -1990,6 +2100,10 @@ impl DomainHttpContributor for DeployHttpContributor {
             .route("/config/check", post(handle_config_check))
             .route("/config/deploy-preview", post(handle_config_deploy_preview))
             .route("/config/apply", post(handle_config_apply))
+            .route(
+                "/config/preset-defaults",
+                post(handle_config_preset_defaults),
+            )
             .route("/config/revisions", get(handle_config_revisions))
             .route("/config/rollback", post(handle_config_rollback))
             .route("/recovery", post(handle_recovery))

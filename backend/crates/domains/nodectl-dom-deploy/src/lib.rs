@@ -116,6 +116,64 @@ impl DeployDomain {
         self.presets.iter().map(|p| p.descriptor()).collect()
     }
 
+    /// Merge a registered preset's default stack onto an existing node configuration while
+    /// strictly preserving host identity, aliases, transport paths/sockets, and all
+    /// `ImmutableBoundary` host paths.
+    pub fn merge_preset_defaults(
+        &self,
+        current: &Config,
+        preset_id: &str,
+    ) -> Result<Config, DomainError> {
+        let provider = self.preset(preset_id)?;
+        let defaults = provider.wizard_defaults();
+        let seed = PresetSeed {
+            domain: current.node.domain.clone(),
+            reality_domain: current.node.reality_domain.clone(),
+            ipv4: current.node.ipv4.clone(),
+            ipv6: current.node.ipv6.clone(),
+            enable_warp: defaults.enable_warp,
+            enable_cn_warp: defaults.enable_cn_warp,
+            enable_web_services: defaults.enable_web_services,
+            enable_distribution: defaults.enable_distribution,
+            enable_shared_console: defaults.enable_shared_console,
+            enable_vless_encryption: defaults.enable_vless_encryption,
+        };
+        let mut target = provider.materialize(&seed);
+        target.canonicalize_ips();
+
+        // Preserve host identity extensions and existing client-subscribed transport routes/sockets.
+        target.schema_version = current.schema_version;
+        target.node.aliases = current.node.aliases.clone();
+        target.transport.xhttp.path = current.transport.xhttp.path.clone();
+        target.transport.xhttp.socket = current.transport.xhttp.socket.clone();
+        target.transport.ws.path = current.transport.ws.path.clone();
+        target.transport.ws.socket = current.transport.ws.socket.clone();
+        target.transport.reality.path = current.transport.reality.path.clone();
+
+        // Preserve all ImmutableBoundary host paths.
+        target.tls.domain_cert_dir = current.tls.domain_cert_dir.clone();
+        target.tls.ip_cert_dir = current.tls.ip_cert_dir.clone();
+        target.website = current.website.clone();
+        target.runtime = current.runtime.clone();
+        target.warp.config_file = current.warp.config_file.clone();
+        if let (Some(target_cn), Some(current_cn)) = (&mut target.cn_warp, &current.cn_warp) {
+            target_cn.config_file = current_cn.config_file.clone();
+            target_cn.geodata_dir = current_cn.geodata_dir.clone();
+        }
+        if let (Some(target_web), Some(current_web)) =
+            (&mut target.web_services, &current.web_services)
+        {
+            target_web.openlist_data_dir = current_web.openlist_data_dir.clone();
+            target_web.openlist_files_dir = current_web.openlist_files_dir.clone();
+        }
+
+        // Preserve operator-configured catalogue and auth portal blocks if present.
+        target.management = current.management.clone();
+        target.auth_portal = current.auth_portal.clone();
+
+        Ok(target)
+    }
+
     /// Select the best bootstrap HTTPS port: prefer `443` when free on a fresh VPS (universally
     /// open in cloud firewalls), falling back to `9443` if `443` is occupied.
     pub fn choose_bootstrap_port(&self, explicit: Option<u16>) -> u16 {
@@ -1145,8 +1203,8 @@ mod tests {
     use nodectl_contracts::{
         PresetDescriptor, SafetyPolicy,
         config::{
-            Clients, Config, EncryptionPair, EncryptionSecrets, Node, Ports, Reality, Runtime, Tls,
-            Transport, Vless, Warp, Website, Ws, Xhttp,
+            Clients, CnWarp, Config, Distribution, EncryptionPair, EncryptionSecrets, Node, Ports,
+            Reality, Runtime, Tls, Transport, Vless, Warp, WebServices, Website, Ws, Xhttp,
         },
         ports::DetectedHostIps,
         spi::WizardDefaults,
@@ -1434,5 +1492,255 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Conflict);
+    }
+
+    struct FullStackPreset;
+    impl PresetProvider for FullStackPreset {
+        fn descriptor(&self) -> PresetDescriptor {
+            PresetDescriptor {
+                id: "fullstack".into(),
+                display_name: "Full Stack Preset".into(),
+                summary: "Synthetic full-stack preset for merge verification".into(),
+                default_active: true,
+                policy: self.default_safety_policy(),
+                wizard_defaults: self.wizard_defaults(),
+            }
+        }
+        fn wizard_defaults(&self) -> WizardDefaults {
+            WizardDefaults {
+                primary_prefix: "speedtest".into(),
+                reality_prefix: "files".into(),
+                http_port: 80,
+                https_port: 443,
+                reality_port: 8443,
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                enable_warp: true,
+                enable_cn_warp: true,
+                enable_web_services: true,
+                enable_distribution: true,
+                enable_vless_encryption: true,
+                enable_shared_console: true,
+            }
+        }
+        fn default_safety_policy(&self) -> SafetyPolicy {
+            let mut p = SafetyPolicy::standard();
+            p.profile = "fullstack".into();
+            p.require_http3 = true;
+            p
+        }
+        fn materialize(&self, seed: &PresetSeed) -> Config {
+            let mut fingerprint_weights = BTreeMap::new();
+            fingerprint_weights.insert("chrome".into(), 5);
+            fingerprint_weights.insert("firefox".into(), 3);
+            fingerprint_weights.insert("ios".into(), 2);
+            fingerprint_weights.insert("qq".into(), 1);
+            Config {
+                schema_version: 1,
+                node: Node {
+                    domain: seed.domain.clone(),
+                    aliases: Vec::new(),
+                    reality_domain: seed.reality_domain.clone(),
+                    ipv4: seed.ipv4.clone(),
+                    ipv6: seed.ipv6.clone(),
+                },
+                ports: Ports {
+                    http: 80,
+                    https: 443,
+                    reality: 8443,
+                },
+                transport: Transport {
+                    xhttp: Xhttp {
+                        path: "/assets/modules/preset-default/stream/".into(),
+                        mode: "stream-one".into(),
+                        socket: "/tmp/preset-xhttp.socket".into(),
+                    },
+                    ws: Ws {
+                        path: "/api/events/preset-default/channel".into(),
+                        socket: "/tmp/preset-ws.socket".into(),
+                    },
+                    reality: Reality {
+                        path: "/assets/modules/preset-reality/stream/".into(),
+                        mode: "stream-one".into(),
+                    },
+                },
+                tls: Tls {
+                    protocols: vec!["TLSv1.3".into()],
+                    http2: true,
+                    http3: true,
+                    alt_svc_max_age: 86400,
+                    domain_cert_dir: "/etc/ssl/preset/domain".into(),
+                    ip_cert_dir: "/etc/ssl/preset/ip".into(),
+                },
+                website: Website {
+                    root: "/var/www/preset".into(),
+                    reserved_paths: vec!["/.well-known/".into()],
+                },
+                runtime: Runtime {
+                    xray_binary: "/opt/preset/xray".into(),
+                    nginx_binary: "/opt/preset/nginx".into(),
+                    usque_binary: "/opt/preset/usque".into(),
+                    xray_user: "xray".into(),
+                    nginx_user: "www-data".into(),
+                    log_root: "/var/log/preset".into(),
+                },
+                clients: Clients {
+                    xhttp_weight: 80,
+                    ws_weight: 15,
+                    reality_weight: 5,
+                    fingerprint_weights,
+                },
+                warp: Warp {
+                    enabled: seed.enable_warp,
+                    config_file: "/etc/preset-usque/config.json".into(),
+                    take_over_default_route: false,
+                },
+                vless: seed
+                    .enable_vless_encryption
+                    .then_some(Vless { encryption: true }),
+                distribution: Some(Distribution {
+                    enabled: seed.enable_distribution,
+                }),
+                cn_warp: Some(CnWarp::default_managed(seed.enable_cn_warp)),
+                web_services: Some(WebServices::default_managed(seed.enable_web_services)),
+                management: None,
+                auth_portal: None,
+                shared_console: seed.enable_shared_console,
+                preset: Some("fullstack".into()),
+                policy: Some(self.default_safety_policy()),
+            }
+        }
+    }
+
+    #[test]
+    fn merge_preset_defaults_preserves_host_identity_and_immutable_boundaries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dom = DeployDomain::new(
+            ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap(),
+            vec![Arc::new(FullStackPreset)],
+            vec![],
+            vec![],
+            None,
+            None,
+            None,
+            None,
+        );
+
+        let mut current = FakePreset.materialize(&PresetSeed {
+            domain: "node-a.example.com".into(),
+            reality_domain: "files-a.example.com".into(),
+            ipv4: "203.0.113.77".into(),
+            ipv6: "2001:db8::77".into(),
+            enable_warp: false,
+            enable_cn_warp: false,
+            enable_web_services: false,
+            enable_distribution: false,
+            enable_shared_console: false,
+            enable_vless_encryption: false,
+        });
+        current.node.aliases = vec!["cdn.example.com".into()];
+        current.ports.reality = 9444;
+        current.transport.xhttp.path = "/assets/modules/keep-xhttp/stream/".into();
+        current.transport.xhttp.socket = "/run/keep-xhttp.sock".into();
+        current.transport.ws.path = "/api/events/keep-ws/channel".into();
+        current.transport.ws.socket = "/run/keep-ws.sock".into();
+        current.transport.reality.path = "/assets/modules/keep-reality/stream/".into();
+        current.tls.domain_cert_dir = "/etc/ssl/host-custom/domain".into();
+        current.tls.ip_cert_dir = "/etc/ssl/host-custom/ip".into();
+        current.website.root = "/srv/www/custom".into();
+        current.website.reserved_paths = vec!["/.well-known/".into(), "/custom-static/".into()];
+        current.runtime.xray_binary = "/usr/local/bin/custom-xray".into();
+        current.warp.config_file = "/etc/custom-warp/config.json".into();
+        current.cn_warp = Some(CnWarp {
+            enabled: false,
+            interface: "warp-cn".into(),
+            config_file: "/etc/custom-cn-warp/config.json".into(),
+            routing_table: 5271,
+            rule_priority: 15271,
+            socket_mark: 5271,
+            geodata_dir: "/var/lib/custom-geodata".into(),
+        });
+        current.web_services = Some(WebServices {
+            enabled: false,
+            librespeed_port: 8989,
+            openlist_port: 5244,
+            openlist_data_dir: "/var/lib/custom-openlist".into(),
+            openlist_files_dir: "/var/lib/custom-openlist-files".into(),
+            download_size_mib: 128,
+        });
+
+        let merged = dom.merge_preset_defaults(&current, "fullstack").unwrap();
+
+        // Host identity & transport paths preserved
+        assert_eq!(merged.node.domain, "node-a.example.com");
+        assert_eq!(merged.node.reality_domain, "files-a.example.com");
+        assert_eq!(merged.node.aliases, vec!["cdn.example.com"]);
+        assert_eq!(merged.node.ipv4, "203.0.113.77");
+        assert_eq!(merged.node.ipv6, "2001:db8::77");
+        assert_eq!(
+            merged.transport.xhttp.path,
+            "/assets/modules/keep-xhttp/stream/"
+        );
+        assert_eq!(merged.transport.xhttp.socket, "/run/keep-xhttp.sock");
+        assert_eq!(merged.transport.ws.path, "/api/events/keep-ws/channel");
+        assert_eq!(merged.transport.ws.socket, "/run/keep-ws.sock");
+        assert_eq!(
+            merged.transport.reality.path,
+            "/assets/modules/keep-reality/stream/"
+        );
+
+        // ImmutableBoundary host paths preserved
+        assert_eq!(merged.tls.domain_cert_dir, "/etc/ssl/host-custom/domain");
+        assert_eq!(merged.tls.ip_cert_dir, "/etc/ssl/host-custom/ip");
+        assert_eq!(merged.website.root, "/srv/www/custom");
+        assert_eq!(
+            merged.website.reserved_paths,
+            vec!["/.well-known/", "/custom-static/"]
+        );
+        assert_eq!(merged.runtime.xray_binary, "/usr/local/bin/custom-xray");
+        assert_eq!(merged.warp.config_file, "/etc/custom-warp/config.json");
+        let cn = merged.cn_warp.as_ref().unwrap();
+        assert_eq!(cn.config_file, "/etc/custom-cn-warp/config.json");
+        assert_eq!(cn.geodata_dir, "/var/lib/custom-geodata");
+        let web = merged.web_services.as_ref().unwrap();
+        assert_eq!(web.openlist_data_dir, "/var/lib/custom-openlist");
+        assert_eq!(web.openlist_files_dir, "/var/lib/custom-openlist-files");
+
+        // Preset defaults applied
+        assert_eq!(merged.ports.http, 80);
+        assert_eq!(merged.ports.https, 443);
+        assert_eq!(merged.ports.reality, 8443);
+        assert_eq!(merged.clients.xhttp_weight, 80);
+        assert_eq!(merged.clients.ws_weight, 15);
+        assert_eq!(merged.clients.reality_weight, 5);
+        assert_eq!(merged.clients.fingerprint_weights.get("chrome"), Some(&5));
+        assert_eq!(merged.clients.fingerprint_weights.get("firefox"), Some(&3));
+        assert_eq!(merged.clients.fingerprint_weights.get("ios"), Some(&2));
+        assert_eq!(merged.clients.fingerprint_weights.get("qq"), Some(&1));
+        assert!(merged.warp.enabled);
+        assert!(!merged.warp.take_over_default_route);
+        assert!(cn.enabled);
+        assert!(web.enabled);
+        assert!(merged.distributes());
+        assert!(merged.encrypted());
+        assert!(merged.shared_console);
+        assert_eq!(merged.preset.as_deref(), Some("fullstack"));
+
+        // Mutation evaluation passes cleanly with step-up unlock (zero ImmutableBoundary violations)
+        let diffs = nodectl_contracts::evaluate_mutation(
+            &current,
+            &merged,
+            &current.effective_policy(),
+            true,
+        )
+        .unwrap();
+        assert!(!diffs.is_empty());
+
+        // Negative control: unknown preset ID returns NotFound
+        let err = dom
+            .merge_preset_defaults(&current, "nonexistent-preset")
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::NotFound);
     }
 }
