@@ -133,7 +133,9 @@ pub fn parse_rfc1035_response(
     expected_tx_id: u16,
 ) -> Result<DnsWireResponse, DomainError> {
     if packet.len() < 12 {
-        return Err(DomainError::validation("DNS response shorter than 12-byte header"));
+        return Err(DomainError::validation(
+            "DNS response shorter than 12-byte header",
+        ));
     }
     let tx_id = u16::from_be_bytes([packet[0], packet[1]]);
     if tx_id != expected_tx_id {
@@ -141,7 +143,9 @@ pub fn parse_rfc1035_response(
     }
     let flags = u16::from_be_bytes([packet[2], packet[3]]);
     if flags & 0x8000 == 0 {
-        return Err(DomainError::validation("DNS packet is not a response (QR=0)"));
+        return Err(DomainError::validation(
+            "DNS packet is not a response (QR=0)",
+        ));
     }
     let rcode = (flags & 0x000F) as u8;
     let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
@@ -160,14 +164,18 @@ pub fn parse_rfc1035_response(
     for _ in 0..ancount {
         offset = skip_rfc1035_name(packet, offset)?;
         if offset + 10 > packet.len() {
-            return Err(DomainError::validation("truncated DNS resource record header"));
+            return Err(DomainError::validation(
+                "truncated DNS resource record header",
+            ));
         }
         let rtype = u16::from_be_bytes([packet[offset], packet[offset + 1]]);
         let rclass = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]);
         let rdlength = u16::from_be_bytes([packet[offset + 8], packet[offset + 9]]) as usize;
         offset += 10;
         if offset + rdlength > packet.len() {
-            return Err(DomainError::validation("truncated DNS resource record rdata"));
+            return Err(DomainError::validation(
+                "truncated DNS resource record rdata",
+            ));
         }
         let rdata = &packet[offset..offset + rdlength];
         offset += rdlength;
@@ -225,8 +233,7 @@ pub fn udp_dns_query(
     } else {
         SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
     };
-    let sock =
-        UdpSocket::bind(bind_addr).map_err(|e| DomainError::io("bind UDP DNS socket", e))?;
+    let sock = UdpSocket::bind(bind_addr).map_err(|e| DomainError::io("bind UDP DNS socket", e))?;
     sock.set_read_timeout(Some(timeout))
         .map_err(|e| DomainError::io("set UDP DNS read timeout", e))?;
     sock.set_write_timeout(Some(timeout))
@@ -1189,7 +1196,11 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         if self.resolvers.is_empty() {
             on_step("sync_dns", JobStepStatus::Skipped, Some("HTTP-01 mode"));
         } else {
-            on_step("sync_dns", JobStepStatus::Running, Some("HTTP-01 A/AAAA precheck"));
+            on_step(
+                "sync_dns",
+                JobStepStatus::Running,
+                Some("HTTP-01 A/AAAA precheck"),
+            );
             match precheck_http01_dns(domain, &self.resolvers, Duration::from_millis(800)) {
                 Ok(Http01DnsPrecheck::Resolved(ips)) => {
                     let summary = ips
@@ -1463,7 +1474,8 @@ mod tests {
     #[test]
     fn rfc1035_wire_codec_parses_compressed_txt_a_aaaa_and_rejects_pointer_cycles() {
         let tx_id = 0xBEEFu16;
-        let query = encode_rfc1035_query(tx_id, "_acme-challenge.node.example.com.", QTYPE_TXT).unwrap();
+        let query =
+            encode_rfc1035_query(tx_id, "_acme-challenge.node.example.com.", QTYPE_TXT).unwrap();
         assert_eq!(&query[0..2], &tx_id.to_be_bytes());
 
         // Build a valid compressed RFC 1035 response containing a 2-chunk TXT record + A record.
@@ -1565,7 +1577,12 @@ mod tests {
 
     #[test]
     fn live_local_udp_resolvers_verify_txt_quorum_and_http01_precheck() {
-        fn spawn_mock_dns(txt: Option<&'static str>, a_ip: Option<[u8; 4]>, rcode: u8, max_reqs: usize) -> SocketAddr {
+        fn spawn_mock_dns(
+            txt: Option<&'static str>,
+            a_ip: Option<[u8; 4]>,
+            rcode: u8,
+            max_reqs: usize,
+        ) -> SocketAddr {
             let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
             let addr = sock.local_addr().unwrap();
             sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -1635,9 +1652,12 @@ mod tests {
         );
 
         // HTTP-01 precheck succeeds when public RFC 5737 IPv4 is returned, and fails fast on NXDOMAIN quorum.
-        let ok_check =
-            precheck_http01_dns("node.example.com", &[r1, r2, r3], Duration::from_millis(250))
-                .unwrap();
+        let ok_check = precheck_http01_dns(
+            "node.example.com",
+            &[r1, r2, r3],
+            Duration::from_millis(250),
+        )
+        .unwrap();
         assert_eq!(
             ok_check,
             Http01DnsPrecheck::Resolved(vec![IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10))])

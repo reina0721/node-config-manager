@@ -499,7 +499,11 @@ mod tests {
         assert_eq!(meter.history_len(), TELEMETRY_RING_CAPACITY);
         let history = meter.history();
         assert_eq!(history.len(), 64);
-        assert!(history.windows(2).all(|w| w[0].uptime_seconds <= w[1].uptime_seconds));
+        assert!(
+            history
+                .windows(2)
+                .all(|w| w[0].uptime_seconds <= w[1].uptime_seconds)
+        );
         let last = history.last().unwrap();
         assert!(
             (last.net_rx_bytes_per_sec as i64 - 10_000).abs() <= 2,

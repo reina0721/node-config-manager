@@ -95,7 +95,10 @@ impl Drop for JobSlotGuard {
             );
         }
         // best-effort: record abnormal job termination in audit trail.
-        let _ = self.http.audit.append("admin", self.audit_action, false, None);
+        let _ = self
+            .http
+            .audit
+            .append("admin", self.audit_action, false, None);
     }
 }
 
@@ -2039,7 +2042,10 @@ mod tests {
 
         // RAII drop of closure + guard must have finalized the job so `is_busy()` never leaks.
         let jobs = http.jobs.lock().unwrap();
-        assert!(!jobs.is_busy(), "JobRunner::is_busy() must not leak after spawn failure");
+        assert!(
+            !jobs.is_busy(),
+            "JobRunner::is_busy() must not leak after spawn failure"
+        );
         let rec = jobs.get(&job_id).unwrap();
         assert!(rec.finished.is_some());
         assert_eq!(rec.ok, Some(false));

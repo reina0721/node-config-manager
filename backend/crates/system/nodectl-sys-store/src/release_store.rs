@@ -561,7 +561,10 @@ mod tests {
         let validated = sample_validated();
         let files = BTreeMap::from([
             ("xray.json".to_owned(), b"{\"ok\":true}".to_vec()),
-            ("nginx.conf".to_owned(), b"worker_processes auto;\n".to_vec()),
+            (
+                "nginx.conf".to_owned(),
+                b"worker_processes auto;\n".to_vec(),
+            ),
             (
                 "source/node.toml".to_owned(),
                 toml::to_string_pretty(validated.config())
@@ -589,8 +592,7 @@ mod tests {
         assert_eq!(&m.tree_digest[..32], id_v23);
 
         // Verify backward compatibility with legacy v1 manifest.json lacking `tree_digest` and `created_at_unix`.
-        let input_bytes =
-            serde_json::to_vec(&(validated.config(), validated.secrets())).unwrap();
+        let input_bytes = serde_json::to_vec(&(validated.config(), validated.secrets())).unwrap();
         let legacy_json = serde_json::to_vec_pretty(&serde_json::json!({
             "schema_version": 1,
             "template_version": "5",
@@ -614,6 +616,8 @@ mod tests {
 
         let (legacy_m, _, _) = store.read_manifest(&legacy_id).unwrap();
         assert_eq!(legacy_m.tree_digest, compute_merkle_tree_digest(&files));
-        store.verify_file_tree(&legacy_id, &legacy_m, &files).unwrap();
+        store
+            .verify_file_tree(&legacy_id, &legacy_m, &files)
+            .unwrap();
     }
 }

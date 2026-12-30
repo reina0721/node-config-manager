@@ -640,20 +640,6 @@ fn is_serde_json_to_string(expr: &Expr) -> bool {
     false
 }
 
-fn expr_mentions_legacy_transports_tpl(expr: &Expr) -> bool {
-    struct TplFinder(bool);
-    impl<'ast> Visit<'ast> for TplFinder {
-        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-            if mac.tokens.to_string().contains("nginx-transports.conf.tpl") {
-                self.0 = true;
-            }
-        }
-    }
-    let mut finder = TplFinder(false);
-    finder.visit_expr(expr);
-    finder.0
-}
-
 fn is_valid_allow_fallback_comment(line: &str) -> bool {
     let Some((_, comment)) = line.split_once("//") else {
         return false;
@@ -695,39 +681,24 @@ fn check_silent_render_fallbacks(
     lines: &[&str],
     violations: &mut Vec<String>,
 ) {
-    struct FallbackVisitor<'a> {
-        rel: &'a str,
-        legacy_exempted: bool,
+    struct FallbackVisitor {
         targets: Vec<String>,
     }
-    impl<'ast> Visit<'ast> for FallbackVisitor<'_> {
+    impl<'ast> Visit<'ast> for FallbackVisitor {
         fn visit_expr_method_call(&mut self, node: &'ast ExprMethodCall) {
             if node.method == "unwrap_or_else"
                 && let Some(Expr::Closure(closure)) = node.args.first()
                 && closure.inputs.len() == 1
                 && !is_serde_json_to_string(&node.receiver)
             {
-                // Pre-Wave-2 compatibility: engine.rs currently has a single legacy fallback on
-                // `nginx-transports.conf.tpl` scheduled for removal in Wave 2. Exempt at most
-                // that one site so arch-check passes cleanly both before and after Wave 2 merges.
-                if self.rel == "platform/nodectl-render/src/engine.rs"
-                    && !self.legacy_exempted
-                    && expr_mentions_legacy_transports_tpl(&node.receiver)
-                {
-                    self.legacy_exempted = true;
-                } else {
-                    let target =
-                        call_target_name(&node.receiver).unwrap_or_else(|| "Result".into());
-                    self.targets.push(target);
-                }
+                let target = call_target_name(&node.receiver).unwrap_or_else(|| "Result".into());
+                self.targets.push(target);
             }
             visit::visit_expr_method_call(self, node);
         }
     }
 
     let mut visitor = FallbackVisitor {
-        rel,
-        legacy_exempted: false,
         targets: Vec::new(),
     };
     visitor.visit_file(file);
@@ -735,7 +706,6 @@ fn check_silent_render_fallbacks(
         return;
     }
 
-    let mut line_legacy_exempted = false;
     let mut accounted = 0usize;
     let mut target_idx = 0usize;
 
@@ -758,13 +728,6 @@ fn check_silent_render_fallbacks(
         let back_start = idx.saturating_sub(25);
         let stmt_context = lines[back_start..=idx].join(" ");
         if stmt_context.contains("serde_json::to_string(") {
-            continue;
-        }
-        if rel == "platform/nodectl-render/src/engine.rs"
-            && !line_legacy_exempted
-            && stmt_context.contains("nginx-transports.conf.tpl")
-        {
-            line_legacy_exempted = true;
             continue;
         }
 

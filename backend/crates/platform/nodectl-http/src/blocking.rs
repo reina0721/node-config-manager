@@ -104,7 +104,8 @@ impl BlockingPool {
         T: Send + 'static,
         F: FnOnce() -> Result<T, DomainError> + Send + 'static,
     {
-        self.run_on_lane(&self.peer_forward, "peer_forward", f).await
+        self.run_on_lane(&self.peer_forward, "peer_forward", f)
+            .await
     }
 
     /// Execute a heavy background job step on the isolated `background_jobs` bulkhead.

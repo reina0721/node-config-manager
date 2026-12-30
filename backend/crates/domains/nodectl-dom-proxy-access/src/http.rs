@@ -19,9 +19,7 @@ use nodectl_http::{
     json_ok,
 };
 use nodectl_kernel::{DomainError, ErrorCode};
-use nodectl_render::{
-    mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles, render_qr_svg,
-};
+use nodectl_render::{mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles, render_qr_svg};
 use std::sync::Arc;
 use utoipa::OpenApi;
 use uuid::Uuid;

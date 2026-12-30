@@ -352,15 +352,13 @@ fn check_webui_and_csp(
             summary: format!("static directory `{}` absent", static_dir.display()),
         };
     }
-    let has_entry = static_dir.join("200.html").is_file() || static_dir.join("index.html").is_file();
+    let has_entry =
+        static_dir.join("200.html").is_file() || static_dir.join("index.html").is_file();
     if !has_entry {
         return nodectl_contracts::spi::HealthCheck {
             component: "webui_manifest_and_csp".into(),
             ok: false,
-            summary: format!(
-                "missing 200.html/index.html in `{}`",
-                static_dir.display()
-            ),
+            summary: format!("missing 200.html/index.html in `{}`", static_dir.display()),
         };
     }
     let manifest_path = static_dir
@@ -490,10 +488,10 @@ fn run_doctor(app: &Assembly, profile: CliDoctorProfile, json_out: bool) -> Resu
             let state_flag = parse_exec_flag(exec_line, "--state-dir");
             let dirs_match = cfg_flag
                 .as_deref()
-                .is_none_or(|d| PathBuf::from(d) == app.store.config_dir)
+                .is_none_or(|d| std::path::Path::new(d) == app.store.config_dir.as_path())
                 && state_flag
                     .as_deref()
-                    .is_none_or(|d| PathBuf::from(d) == app.store.state_dir);
+                    .is_none_or(|d| std::path::Path::new(d) == app.store.state_dir.as_path());
 
             let probe_addr = listen.replace("0.0.0.0:", "127.0.0.1:");
             let socket_ok = probe_addr
@@ -506,9 +504,7 @@ fn run_doctor(app: &Assembly, profile: CliDoctorProfile, json_out: bool) -> Resu
             checks.push(nodectl_contracts::spi::HealthCheck {
                 component: "admin_socket_and_unit".into(),
                 ok: dirs_match && socket_ok,
-                summary: format!(
-                    "listen={listen} reachable={socket_ok} dirs_match={dirs_match}"
-                ),
+                summary: format!("listen={listen} reachable={socket_ok} dirs_match={dirs_match}"),
             });
         }
 
@@ -1139,10 +1135,7 @@ mod tests {
 
     #[test]
     fn doctor_webui_csp_check_detects_hash_mismatch_and_passes_when_matching() {
-        let root = std::env::temp_dir().join(format!(
-            "nodectl-doctor-test-{}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("nodectl-doctor-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let static_dir = root.join("current");
         std::fs::create_dir_all(&static_dir).unwrap();
@@ -1155,7 +1148,11 @@ mod tests {
         assert!(!hashes.is_empty());
 
         let conf = root.join("console.conf");
-        std::fs::write(&conf, "add_header Content-Security-Policy \"default-src 'none'; script-src 'self'\";").unwrap();
+        std::fs::write(
+            &conf,
+            "add_header Content-Security-Policy \"default-src 'none'; script-src 'self'\";",
+        )
+        .unwrap();
         let bad = check_webui_and_csp(&static_dir, true, &conf);
         assert!(!bad.ok);
         assert!(bad.summary.contains("CSP hash mismatch"));

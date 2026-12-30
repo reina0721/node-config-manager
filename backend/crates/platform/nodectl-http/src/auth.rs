@@ -803,7 +803,8 @@ mod tests {
     }
 
     #[test]
-    fn fifty_invalid_logins_from_external_ip_have_zero_impact_on_authenticated_step_up_or_other_ips() {
+    fn fifty_invalid_logins_from_external_ip_have_zero_impact_on_authenticated_step_up_or_other_ips()
+     {
         let tmp = tempfile::tempdir().unwrap();
         let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
         set_admin_account(&store, "admin", "OperatorPass123!").unwrap();
@@ -848,13 +849,7 @@ mod tests {
 
         // 1. Authenticated session's Step-Up unlock succeeds with ZERO impact!
         let ticket = auth
-            .issue_step_up_with_credentials(
-                &store,
-                &sid,
-                &csrf,
-                Some("OperatorPass123!"),
-                None,
-            )
+            .issue_step_up_with_credentials(&store, &sid, &csrf, Some("OperatorPass123!"), None)
             .expect("external login flood must have 0 impact on authenticated Step-Up unlock");
         assert!(
             auth.verify_step_up(&store, &sid, &csrf, Some(&ticket))

@@ -128,7 +128,12 @@ fn is_sensitive_key(key: &str) -> bool {
         || lower.contains("license")
 }
 
-fn collect_json_secrets(val: &serde_json::Value, parent_key: Option<&str>, all_strings: bool, out: &mut Vec<String>) {
+fn collect_json_secrets(
+    val: &serde_json::Value,
+    parent_key: Option<&str>,
+    all_strings: bool,
+    out: &mut Vec<String>,
+) {
     match val {
         serde_json::Value::String(s) => {
             if all_strings || parent_key.is_some_and(is_sensitive_key) {
@@ -226,7 +231,11 @@ impl SecretRedactor {
         if let Ok(tok) = fs::read_to_string(config_dir.join("credentials/cloudflare-token")) {
             push_secret(&mut raw_secrets, &tok);
         }
-        collect_json_file_secrets(&state_dir.join("distribution/access.json"), false, &mut raw_secrets);
+        collect_json_file_secrets(
+            &state_dir.join("distribution/access.json"),
+            false,
+            &mut raw_secrets,
+        );
 
         // 3. Fleet peer tokens and grant digests (`admin/fleet.json`).
         collect_json_file_secrets(&state_dir.join("admin/fleet.json"), false, &mut raw_secrets);
@@ -268,8 +277,7 @@ impl SecretRedactor {
         ];
         if let Some(ws) = cfg.as_ref().and_then(|c| c.web_services.as_ref()) {
             openlist_json_files.push(Path::new(&ws.openlist_data_dir).join("config.json"));
-            openlist_secret_files
-                .push(Path::new(&ws.openlist_data_dir).join("initial-password"));
+            openlist_secret_files.push(Path::new(&ws.openlist_data_dir).join("initial-password"));
         }
         for p in openlist_secret_files {
             if let Ok(text) = fs::read_to_string(&p) {
@@ -1317,9 +1325,7 @@ impl HostDiagnosticsPort for HostDiagnosticsRunner {
                 DiagnosticProbeKind::SystemdUnits => {
                     self.probe_systemd_units(managed_units, &redactor)
                 }
-                DiagnosticProbeKind::UnitFiles => {
-                    self.probe_unit_files(config.as_ref(), &redactor)
-                }
+                DiagnosticProbeKind::UnitFiles => self.probe_unit_files(config.as_ref(), &redactor),
                 DiagnosticProbeKind::AptRepos => self.probe_apt_repos(&redactor),
                 DiagnosticProbeKind::TlsCerts => {
                     self.probe_tls_certs(config.as_ref(), state_dir, &redactor)
@@ -1443,11 +1449,8 @@ impl HostDiagnosticsPort for HostDiagnosticsRunner {
                         }
                     }
                 }
-                let (code, out, err) = self.run_captured(
-                    "systemctl",
-                    &["reload-or-restart", "nodectl-share"],
-                    15,
-                );
+                let (code, out, err) =
+                    self.run_captured("systemctl", &["reload-or-restart", "nodectl-share"], 15);
                 (
                     code == 0,
                     code,
@@ -1584,12 +1587,7 @@ impl HostDiagnosticsPort for HostDiagnosticsRunner {
         build_posix_tar(&refs)
     }
 
-    fn redact_lines(
-        &self,
-        lines: Vec<String>,
-        config_dir: &Path,
-        state_dir: &Path,
-    ) -> Vec<String> {
+    fn redact_lines(&self, lines: Vec<String>, config_dir: &Path, state_dir: &Path) -> Vec<String> {
         let redactor = SecretRedactor::collect(config_dir, state_dir);
         let joined = lines.join("\n");
         let scrubbed = redactor.redact(&joined);
@@ -1781,7 +1779,10 @@ MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC
             }
         }
         let meta = fs::metadata(&log_path).unwrap();
-        assert!(meta.len() > 3 * 1024 * 1024, "expected > 3 MiB synthetic log");
+        assert!(
+            meta.len() > 3 * 1024 * 1024,
+            "expected > 3 MiB synthetic log"
+        );
 
         let tail = read_tail_lines_bounded(&log_path, 25).unwrap();
         assert_eq!(tail.len(), 25);
@@ -1809,9 +1810,21 @@ MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC
             .unwrap();
         assert!(res.ok);
         let calls = runner.seen.lock().unwrap();
-        assert!(calls.iter().all(|(prog, _)| prog != "sh" && prog != "/bin/sh"));
-        assert!(calls.iter().any(|(prog, args)| prog.contains("nginx") && args.contains(&"-t".to_owned())));
-        assert!(calls.iter().any(|(prog, args)| prog == "systemctl" && args == &["reload", "nginx"]));
+        assert!(
+            calls
+                .iter()
+                .all(|(prog, _)| prog != "sh" && prog != "/bin/sh")
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|(prog, args)| prog.contains("nginx") && args.contains(&"-t".to_owned()))
+        );
+        assert!(
+            calls
+                .iter()
+                .any(|(prog, args)| prog == "systemctl" && args == &["reload", "nginx"])
+        );
     }
 
     #[test]
@@ -1843,7 +1856,11 @@ MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC
         let bundle = diag
             .build_bundle(&cfg_dir, &state_dir, &["nginx".into()])
             .unwrap();
-        assert!(!bundle.redacted_config.contains("super-secret-reality-key-1234"));
+        assert!(
+            !bundle
+                .redacted_config
+                .contains("super-secret-reality-key-1234")
+        );
         assert!(bundle.redacted_config.contains("[REDACTED]"));
 
         let tar = diag.build_bundle_tar(&bundle).unwrap();

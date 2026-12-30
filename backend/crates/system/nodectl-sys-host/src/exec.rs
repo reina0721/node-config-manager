@@ -421,8 +421,7 @@ mod tests {
         }
         #[cfg(windows)]
         {
-            let sys_root =
-                std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
             let cmd_exe = format!("{sys_root}\\System32\\cmd.exe");
             let ping_exe = format!("{sys_root}\\System32\\ping.exe");
 

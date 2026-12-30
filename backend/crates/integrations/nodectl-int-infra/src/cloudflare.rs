@@ -197,7 +197,7 @@ impl<'a> CloudflareClient<'a> {
         let (body_part, retry_after_secs) =
             if let Some((b, ra)) = rest_part.rsplit_once("\nRETRY_AFTER:") {
                 (b.trim(), ra.trim().parse::<u64>().ok())
-            } else if let Some( stripped) = rest_part.strip_prefix("RETRY_AFTER:") {
+            } else if let Some(stripped) = rest_part.strip_prefix("RETRY_AFTER:") {
                 ("", stripped.trim().parse::<u64>().ok())
             } else {
                 (rest_part, None)
@@ -596,20 +596,34 @@ mod tests {
             http_out(200, r#"{"success":true,"result":[{"id":"zone-abc"}]}"#),
         ]);
         let client = CloudflareClient::new(&runner, "tok".into()).unwrap();
-        assert_eq!(client.discover_zone("speedtest.example.com").unwrap(), "zone-abc");
-        assert_eq!(client.discover_zone("files.example.com").unwrap(), "zone-abc");
-        assert_eq!(client.discover_zone("edge.files.example.com").unwrap(), "zone-abc");
+        assert_eq!(
+            client.discover_zone("speedtest.example.com").unwrap(),
+            "zone-abc"
+        );
+        assert_eq!(
+            client.discover_zone("files.example.com").unwrap(),
+            "zone-abc"
+        );
+        assert_eq!(
+            client.discover_zone("edge.files.example.com").unwrap(),
+            "zone-abc"
+        );
         assert_eq!(runner.calls.lock().unwrap().len(), 2);
     }
 
     #[test]
-    fn idempotent_get_and_put_retry_on_429_and_5xx_with_retry_after_and_full_jitter_while_post_does_not() {
+    fn idempotent_get_and_put_retry_on_429_and_5xx_with_retry_after_and_full_jitter_while_post_does_not()
+     {
         let sleeps: Arc<Mutex<Vec<Duration>>> = Arc::new(Mutex::new(Vec::new()));
         let sleeps_rec = Arc::clone(&sleeps);
 
         let runner = MockRunner::new(vec![
             // 1. GET existing record: 429 with Retry-After: 3 -> 503 -> 200 (found rec-1)
-            http_out_retry_after(429, "3", r#"{"success":false,"errors":[{"code":971,"message":"rate limit"}]}"#),
+            http_out_retry_after(
+                429,
+                "3",
+                r#"{"success":false,"errors":[{"code":971,"message":"rate limit"}]}"#,
+            ),
             http_out_retry_after(503, "", r#"{"success":false,"errors":[]}"#),
             http_out(
                 200,
@@ -620,7 +634,10 @@ mod tests {
             http_out(200, r#"{"success":true,"result":{"id":"rec-1"}}"#),
             // 3. Upsert missing record: GET returns empty, POST returns 500 -> MUST NOT RETRY POST!
             http_out(200, r#"{"success":true,"result":[]}"#),
-            http_out(500, r#"{"success":false,"errors":[{"code":500,"message":"internal"}]}"#),
+            http_out(
+                500,
+                r#"{"success":false,"errors":[{"code":500,"message":"internal"}]}"#,
+            ),
         ]);
 
         let client = CloudflareClient::new(&runner, "tok".into())

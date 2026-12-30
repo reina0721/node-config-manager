@@ -741,7 +741,10 @@ async fn handle_diagnostics_logs_stream(
             };
             let data = serde_json::to_string(&payload).unwrap_or_default();
             if tx
-                .send(Ok(Event::default().event("log").id(seq.to_string()).data(data)))
+                .send(Ok(Event::default()
+                    .event("log")
+                    .id(seq.to_string())
+                    .data(data)))
                 .await
                 .is_err()
             {
@@ -798,7 +801,10 @@ async fn handle_diagnostics_logs_stream(
                 };
                 let data = serde_json::to_string(&payload).unwrap_or_default();
                 if tx
-                    .send(Ok(Event::default().event("log").id(seq.to_string()).data(data)))
+                    .send(Ok(Event::default()
+                        .event("log")
+                        .id(seq.to_string())
+                        .data(data)))
                     .await
                     .is_err()
                 {
@@ -810,7 +816,11 @@ async fn handle_diagnostics_logs_stream(
     });
 
     let mut resp = Sse::new(SseReceiverStream { rx })
-        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("ping"))
+        .keep_alive(
+            KeepAlive::new()
+                .interval(Duration::from_secs(15))
+                .text("ping"),
+        )
         .into_response();
     security_headers(resp.headers_mut());
     resp.headers_mut().insert(
@@ -824,10 +834,7 @@ async fn handle_diagnostics_logs_stream(
     resp
 }
 
-async fn execute_diagnostic_probe(
-    http: Arc<HttpRuntime>,
-    probe: DiagnosticProbeKind,
-) -> Response {
+async fn execute_diagnostic_probe(http: Arc<HttpRuntime>, probe: DiagnosticProbeKind) -> Response {
     let Some(diag) = http.host_diagnostics_port.clone() else {
         return error_response(DomainError::new(
             ErrorCode::DependencyMissing,
@@ -982,11 +989,8 @@ async fn handle_diagnostics_bundle(
         .blocking
         .run(move || {
             let units = http.managed_units.managed_units();
-            let bundle = diag.build_bundle(
-                &http.store.config_dir,
-                &http.store.state_dir,
-                &units,
-            )?;
+            let bundle =
+                diag.build_bundle(&http.store.config_dir, &http.store.state_dir, &units)?;
             // best-effort: record diagnostic bundle export in audit trail.
             let _ = http.audit.append(
                 "admin",

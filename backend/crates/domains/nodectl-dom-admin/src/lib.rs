@@ -17,6 +17,9 @@ use nodectl_contracts::{DomainDescriptor, DomainModule, DowngradeFloorContributo
 use nodectl_kernel::DomainError;
 use std::{path::Path, sync::Arc};
 
+/// Effective downgrade floor tuple: `(min_semver, owner_domain_id, rationale)`.
+pub type EffectiveDowngradeFloor = ((u32, u32, u32), &'static str, &'static str);
+
 #[derive(Clone, Default)]
 pub struct AdminShellDomain {
     downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>>,
@@ -38,7 +41,7 @@ impl AdminShellDomain {
     pub fn effective_downgrade_floor(
         &self,
         state_dir: &Path,
-    ) -> Result<((u32, u32, u32), &'static str, &'static str), DomainError> {
+    ) -> Result<EffectiveDowngradeFloor, DomainError> {
         let mut floor = (0u32, 6u32, 5u32);
         let mut owner: &'static str = "dom.admin";
         let mut reason: &'static str = "baseline nodectl state format floor";
@@ -90,7 +93,10 @@ mod tests {
         fn id(&self) -> &'static str {
             self.id
         }
-        fn minimum_version(&self, _state_dir: &Path) -> Result<Option<(u32, u32, u32)>, DomainError> {
+        fn minimum_version(
+            &self,
+            _state_dir: &Path,
+        ) -> Result<Option<(u32, u32, u32)>, DomainError> {
             Ok(self.min)
         }
         fn reason(&self) -> &'static str {

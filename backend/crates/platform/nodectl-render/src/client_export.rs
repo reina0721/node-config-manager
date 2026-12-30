@@ -877,7 +877,11 @@ mod tests {
     fn emits_vless_encryption_and_vision_flow_when_enabled() {
         let (cfg, secrets) = sample_config(true);
         let yaml_bytes = mihomo_proxies_yaml(&cfg, &secrets).unwrap();
-        assert!(std::str::from_utf8(&yaml_bytes).unwrap().starts_with("proxies:\n"));
+        assert!(
+            std::str::from_utf8(&yaml_bytes)
+                .unwrap()
+                .starts_with("proxies:\n")
+        );
         let doc = mihomo_proxies_doc(&cfg, &secrets).unwrap();
         let xhttp = doc["proxies"]
             .as_array()
@@ -1011,25 +1015,30 @@ mod tests {
         ];
         let prime_slots = schedule_2d_gcd_swrr(&prime_buckets, SWRR_MAX_PERIOD);
         assert_eq!(prime_slots.len(), 256);
-        assert_eq!(prime_slots.iter().filter(|s| s.as_str() == "p1").count(), 83);
-        assert_eq!(prime_slots.iter().filter(|s| s.as_str() == "p2").count(), 85);
-        assert_eq!(prime_slots.iter().filter(|s| s.as_str() == "p3").count(), 88);
+        assert_eq!(
+            prime_slots.iter().filter(|s| s.as_str() == "p1").count(),
+            83
+        );
+        assert_eq!(
+            prime_slots.iter().filter(|s| s.as_str() == "p2").count(),
+            85
+        );
+        assert_eq!(
+            prime_slots.iter().filter(|s| s.as_str() == "p3").count(),
+            88
+        );
     }
 
     #[test]
     fn swrr_2d_gcd_breaks_ties_by_lexicographically_smallest_canonical_id() {
-        let forward = [
-            SwrrBucket {
-                protocol_weight: 10,
-                entries: vec![("zeta".into(), 1), ("alpha".into(), 1), ("mu".into(), 1)],
-            },
-        ];
-        let reversed = [
-            SwrrBucket {
-                protocol_weight: 10,
-                entries: vec![("alpha".into(), 1), ("mu".into(), 1), ("zeta".into(), 1)],
-            },
-        ];
+        let forward = [SwrrBucket {
+            protocol_weight: 10,
+            entries: vec![("zeta".into(), 1), ("alpha".into(), 1), ("mu".into(), 1)],
+        }];
+        let reversed = [SwrrBucket {
+            protocol_weight: 10,
+            entries: vec![("alpha".into(), 1), ("mu".into(), 1), ("zeta".into(), 1)],
+        }];
         let slots_a = schedule_2d_gcd_swrr(&forward, SWRR_MAX_PERIOD);
         let slots_b = schedule_2d_gcd_swrr(&reversed, SWRR_MAX_PERIOD);
         // Equal weights [1, 1, 1] must pick "alpha", then "mu", then "zeta" (never reverse max_by_key "zeta"!).

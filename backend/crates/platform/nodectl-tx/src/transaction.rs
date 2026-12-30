@@ -375,8 +375,7 @@ pub fn compute_artifact_impact_plan(
         actions.insert(0, ImpactAction::SymlinkFlip);
     }
 
-    let daemon_reload_needed =
-        !units_to_write.is_empty() || !orphan_units_reverse_topo.is_empty();
+    let daemon_reload_needed = !units_to_write.is_empty() || !orphan_units_reverse_topo.is_empty();
 
     Ok(ArtifactImpactPlan {
         actions,
@@ -902,9 +901,7 @@ impl Transaction<Checked> {
                         .ensure_runtime_prerequisites(cfg)
                         .and_then(|()| prov.ensure_ip_tls_cert(cfg))
                         .and_then(|()| prov.provision_cn_geodata(cfg, &rel_dir))
-                        .and_then(|()| {
-                            prov.provision_web_services(cfg, &rel_dir, &self.release_id)
-                        })
+                        .and_then(|()| prov.provision_web_services(cfg, &rel_dir, &self.release_id))
                         .and_then(|()| prov.provision_warp_and_cn(cfg))
                 {
                     let _ = self.ledger.rollback();
@@ -1535,7 +1532,11 @@ mod tests {
             Some("v1-unit")
         );
         assert!(
-            !prov.written.lock().unwrap().contains_key("usque-cn.service"),
+            !prov
+                .written
+                .lock()
+                .unwrap()
+                .contains_key("usque-cn.service"),
             "orphan usque-cn.service created by failed v2 must be removed on rollback"
         );
         assert!(
@@ -1584,9 +1585,18 @@ mod tests {
         let base_files = BTreeMap::from([
             ("xray.json".into(), b"{\"inbounds\":[]}".to_vec()),
             ("nginx.conf".into(), b"worker_processes auto;".to_vec()),
-            ("systemd/xray.service".into(), b"[Service]\nExecStart=/bin/xray\n".to_vec()),
-            ("systemd/nginx.service".into(), b"[Service]\nExecStart=/bin/nginx\n".to_vec()),
-            ("clients/profiles.json".into(), b"{\"weights\":[80,15,5]}".to_vec()),
+            (
+                "systemd/xray.service".into(),
+                b"[Service]\nExecStart=/bin/xray\n".to_vec(),
+            ),
+            (
+                "systemd/nginx.service".into(),
+                b"[Service]\nExecStart=/bin/nginx\n".to_vec(),
+            ),
+            (
+                "clients/profiles.json".into(),
+                b"{\"weights\":[80,15,5]}".to_vec(),
+            ),
             ("operations.json".into(), b"{\"xhttp\":80}".to_vec()),
             (
                 "source/node.toml".into(),
@@ -1679,7 +1689,10 @@ mod tests {
             ("systemd/xray.service".into(), b"xray-unit".to_vec()),
             ("systemd/nginx.service".into(), b"nginx-unit".to_vec()),
             ("systemd/usque-warp.service".into(), b"warp-unit".to_vec()),
-            ("systemd/librespeed.service".into(), b"librespeed-unit".to_vec()),
+            (
+                "systemd/librespeed.service".into(),
+                b"librespeed-unit".to_vec(),
+            ),
         ]);
         let rel1 = store
             .commit_rendered_release(&v1, "5", "0.23.0", files_v1)
@@ -1702,8 +1715,18 @@ mod tests {
             .unwrap()
             .commit(&store)
             .unwrap();
-        assert!(prov.written.lock().unwrap().contains_key("usque-warp.service"));
-        assert!(prov.written.lock().unwrap().contains_key("librespeed.service"));
+        assert!(
+            prov.written
+                .lock()
+                .unwrap()
+                .contains_key("usque-warp.service")
+        );
+        assert!(
+            prov.written
+                .lock()
+                .unwrap()
+                .contains_key("librespeed.service")
+        );
 
         sd.restarted.lock().unwrap().clear();
         sd.reloaded.lock().unwrap().clear();
@@ -1735,8 +1758,20 @@ mod tests {
         assert!(stopped.contains(&"librespeed".to_owned()));
         assert!(disabled.contains(&"usque-warp".to_owned()));
         assert!(disabled.contains(&"librespeed".to_owned()));
-        assert!(!prov.written.lock().unwrap().contains_key("usque-warp.service"));
-        assert!(!prov.written.lock().unwrap().contains_key("librespeed.service"));
+        assert!(
+            !prov
+                .written
+                .lock()
+                .unwrap()
+                .contains_key("usque-warp.service")
+        );
+        assert!(
+            !prov
+                .written
+                .lock()
+                .unwrap()
+                .contains_key("librespeed.service")
+        );
         // Unchanged xray and nginx were NOT needlessly restarted!
         assert!(sd.restarted.lock().unwrap().is_empty());
         assert!(sd.reloaded.lock().unwrap().is_empty());
@@ -1746,7 +1781,10 @@ mod tests {
     fn topological_unit_ordering_activates_usque_before_xray_before_nginx() {
         let units = BTreeMap::from([
             ("nginx.service".to_owned(), "[Unit]\n".to_owned()),
-            ("xray.service".to_owned(), "[Unit]\nAfter=usque-cn.service\n".to_owned()),
+            (
+                "xray.service".to_owned(),
+                "[Unit]\nAfter=usque-cn.service\n".to_owned(),
+            ),
             ("usque-warp.service".to_owned(), "[Unit]\n".to_owned()),
             ("usque-cn.service".to_owned(), "[Unit]\n".to_owned()),
             ("librespeed.service".to_owned(), "[Unit]\n".to_owned()),
@@ -1822,7 +1860,10 @@ mod tests {
                 "5",
                 "0.23.0",
                 BTreeMap::from([
-                    ("xray.json".into(), b"{\"release\":\"CORRUPT-PARTIAL-V2\"}".to_vec()),
+                    (
+                        "xray.json".into(),
+                        b"{\"release\":\"CORRUPT-PARTIAL-V2\"}".to_vec(),
+                    ),
                     ("nginx.conf".into(), b"nginx-v2-uncommitted".to_vec()),
                     ("systemd/xray.service".into(), b"xray-unit-v2".to_vec()),
                     ("systemd/nginx.service".into(), b"nginx-unit-v2".to_vec()),
@@ -1892,8 +1933,7 @@ mod tests {
         sd.stopped.lock().unwrap().clear();
 
         // Run crash recovery!
-        let report =
-            recover_interrupted(&store, Some(prov.as_ref()), Some(sd.as_ref())).unwrap();
+        let report = recover_interrupted(&store, Some(prov.as_ref()), Some(sd.as_ref())).unwrap();
         assert!(report.recovered);
         assert_eq!(report.restored_release.as_deref(), Some(rel1.as_str()));
 
@@ -1928,7 +1968,11 @@ mod tests {
             Some("xray-unit-v1")
         );
         assert!(
-            !prov.written.lock().unwrap().contains_key("usque-cn.service"),
+            !prov
+                .written
+                .lock()
+                .unwrap()
+                .contains_key("usque-cn.service"),
             "orphan usque-cn.service from crashed transaction must be purged"
         );
         assert!(sd.stopped.lock().unwrap().contains(&"usque-cn".to_owned()));

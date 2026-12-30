@@ -386,7 +386,12 @@ impl Assembly {
         let host = self
             .kernel_host
             .lock()
-            .map_err(|_| DomainError::new(nodectl_kernel::ErrorCode::Internal, "kernel_host lock poisoned"))?
+            .map_err(|_| {
+                DomainError::new(
+                    nodectl_kernel::ErrorCode::Internal,
+                    "kernel_host lock poisoned",
+                )
+            })?
             .take();
         if let Some(ready) = host {
             let _stopped = ready.stop(timeout)?;
@@ -587,7 +592,8 @@ impl Assembly {
             }
         };
         let (router, shutdown) = self.admin_router(allowed_origin, development, static_dir);
-        let res = nodectl_http::serve(router, shutdown, nodectl_http::ServerConfig { listen, tls }).await;
+        let res =
+            nodectl_http::serve(router, shutdown, nodectl_http::ServerConfig { listen, tls }).await;
         let stop_res = self.stop_kernel_host(Duration::from_secs(5));
         res.and(stop_res)
     }

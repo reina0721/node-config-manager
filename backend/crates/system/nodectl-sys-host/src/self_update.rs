@@ -312,7 +312,9 @@ impl SelfUpdatePort for HostSelfUpdater {
         state_dir: &Path,
         on_step: &StepObserver<'_>,
     ) -> Result<StagedReleaseBundle, DomainError> {
-        self.verify_and_stage_release_with_options(target_tag, false, config_dir, state_dir, on_step)
+        self.verify_and_stage_release_with_options(
+            target_tag, false, config_dir, state_dir, on_step,
+        )
     }
 
     fn verify_and_stage_release_with_options(
@@ -1039,7 +1041,7 @@ mod tests {
 
     #[test]
     fn rollback_script_verifies_doctor_restores_four_artifacts_restarts_companions_and_writes_result()
-    {
+     {
         let script = build_restart_rollback_script();
         assert!(script.contains("doctor --profile post-update --json"));
         assert!(script.contains("${DEST}.rollback"));
@@ -1049,7 +1051,9 @@ mod tests {
         assert!(script.contains("nodectl-admin.service.rollback"));
         assert!(script.contains("console.conf.rollback"));
         // Verify companion units are restarted BOTH on upgrade AND on rollback.
-        let companion_loops = script.matches("for svc in nodectl-share nodectl-proxy-access").count();
+        let companion_loops = script
+            .matches("for svc in nodectl-share nodectl-proxy-access")
+            .count();
         assert_eq!(companion_loops, 2);
         assert!(script.contains("write_result \"rolled_back\""));
         assert!(script.contains("write_result \"succeeded\""));
@@ -1060,11 +1064,19 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let missing = tmp.path().join("does-not-exist");
         let dst_missing = tmp.path().join("out-missing");
-        assert!(snapshot_file_atomic(&missing, &dst_missing).unwrap().is_none());
+        assert!(
+            snapshot_file_atomic(&missing, &dst_missing)
+                .unwrap()
+                .is_none()
+        );
 
         let src = tmp.path().join("console.conf");
         let dst = tmp.path().join("rollback-console.conf");
-        fs::write(&src, b"add_header Content-Security-Policy \"default-src 'none'\";").unwrap();
+        fs::write(
+            &src,
+            b"add_header Content-Security-Policy \"default-src 'none'\";",
+        )
+        .unwrap();
         let saved = snapshot_file_atomic(&src, &dst).unwrap().unwrap();
         assert_eq!(saved, dst);
         assert_eq!(fs::read(&dst).unwrap(), fs::read(&src).unwrap());
