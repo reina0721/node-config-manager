@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { reportApiErrorToast, useFleetContext } from '~/platform/data'
+import { useQueryClient } from '@tanstack/vue-query'
+import { reportApiErrorToast, useFleetContext, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -36,9 +36,10 @@ const toast = useToast()
 const queryClient = useQueryClient()
 const fleetCtx = useFleetContext()
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: ['nodectl', 'fleet'],
   queryFn: fetchFleet,
+  localOnly: true,
 })
 
 const payload = computed(() => query.data.value?.data)

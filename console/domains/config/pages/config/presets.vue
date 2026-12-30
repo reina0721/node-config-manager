@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
+import { useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import { DkAsyncBoundary, DkBadge, DkElevatedCard, DkGrid, DkKeyValue, DkWorkPage } from '~/ui'
 import { fetchPresets } from '../../api/configApi.ts'
 
 const { t } = useConsoleI18n()
-const query = useQuery({ queryKey: ['nodectl', 'config', 'presets'], queryFn: fetchPresets })
+const query = useScopedQuery({ queryKey: ['nodectl', 'config', 'presets'], queryFn: fetchPresets })
 </script>
 
 <template>

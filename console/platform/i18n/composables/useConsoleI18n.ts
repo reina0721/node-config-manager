@@ -104,10 +104,18 @@ export function translateKey(key: string, params?: Record<string, string | numbe
   )
 }
 
-export function translateErrorCode(code: string, fallback?: string): string {
+export function translateErrorCode(
+  code: string,
+  fallback?: string,
+  params?: Record<string, string | number>,
+): string {
   const key = `i18n.error.${code}`
   const found = bundles[currentLocale.value]?.[key] ?? bundles.en?.[key]
-  return found ?? fallback ?? humanizeIdentifier(code)
+  const template = found ?? fallback ?? humanizeIdentifier(code)
+  if (!params) return template
+  return template.replace(/\{([a-zA-Z0-9_]+)\}/g, (_, name: string) =>
+    params[name] !== undefined ? String(params[name]) : `{${name}}`,
+  )
 }
 
 export function useConsoleI18n() {

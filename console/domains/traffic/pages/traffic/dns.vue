@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useQueryClient } from '@tanstack/vue-query'
 import { isApiError } from '~/sdk'
-import { reportApiErrorToast, useJobTracker } from '~/platform/data'
+import { reportApiErrorToast, useJobTracker, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -34,7 +34,7 @@ const toast = useToast()
 const queryClient = useQueryClient()
 const jobTracker = useJobTracker()
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: ['nodectl', 'dns'],
   queryFn: fetchDns,
 })

@@ -1,18 +1,23 @@
 use crate::{
     AdminShellDomain,
     dto::{
-        ArchitectureDiagnosticsResponse, DiagnosticLogsQuery, DiagnosticRunRequest,
-        ReleaseSummaryDto, SelfUpdateRequest, ServiceLogsQuery, UpdateCheckQuery,
-        UpdateCheckResponse,
+        ArchitectureDiagnosticsResponse, DiagnosticActionRequest, DiagnosticBundleQuery,
+        DiagnosticLogsQuery, DiagnosticLogsStreamQuery, DiagnosticRunRequest, ReleaseSummaryDto,
+        SelfUpdateLastResultResponse, SelfUpdateRequest, SelfUpdateResultDto, ServiceLogsQuery,
+        UpdateCheckQuery, UpdateCheckResponse,
     },
 };
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
     routing::{get, post},
 };
+use futures_core::Stream;
 use nodectl_contracts::{
     AdminUnitSpec, JobStepStatus, NodePhase,
     api_dto::{
@@ -23,7 +28,8 @@ use nodectl_contracts::{
         UnlockRequest, UnlockResponse, VersionsData, VersionsResponse,
     },
     ports::{
-        DiagnosticLogReport, DiagnosticProbeKind, DiagnosticProbeResult, DiagnosticSuiteReport,
+        DiagnosticBundleReport, DiagnosticLogEvent, DiagnosticLogReport, DiagnosticProbeKind,
+        DiagnosticProbeResult, DiagnosticSuiteReport, SafeAdminAction, SafeAdminActionResult,
     },
     spi::HealthCheck,
 };
@@ -39,10 +45,55 @@ use nodectl_http::{
     install::publish_console_from_archive,
     json_ok, render_admin_service_unit, render_shared_nginx_conf, security_headers,
 };
-use nodectl_kernel::{DomainError, ErrorCode, fs_atomic::atomic_write};
+use nodectl_kernel::{
+    DomainError, ErrorCode,
+    fs_atomic::{atomic_write, private_dir},
+};
 use serde_json::json;
-use std::sync::Arc;
+use std::{
+    convert::Infallible,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::sync::mpsc;
 use utoipa::OpenApi;
+
+struct SseReceiverStream {
+    rx: mpsc::Receiver<Result<Event, Infallible>>,
+}
+
+impl Stream for SseReceiverStream {
+    type Item = Result<Event, Infallible>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+fn parse_semver_u32(raw: &str) -> Option<(u32, u32, u32)> {
+    let clean = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let mut parts = clean.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    let minor = parts.next()?.parse::<u32>().ok()?;
+    let patch = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn persist_self_update_result(
+    state_dir: &std::path::Path,
+    result: &SelfUpdateResultDto,
+) -> Result<(), DomainError> {
+    private_dir(&state_dir.join("admin"))?;
+    let bytes = serde_json::to_vec_pretty(result).map_err(|e| {
+        DomainError::new(ErrorCode::Internal, "encode self-update-result.json").with_source(e)
+    })?;
+    atomic_write(&state_dir.join("admin/self-update-result.json"), &bytes)
+}
 
 fn collect_services(http: &HttpRuntime) -> Vec<ServiceInfo> {
     let mut services = Vec::new();
@@ -621,22 +672,25 @@ async fn handle_diagnostics_logs(
 }
 
 #[utoipa::path(
-    post,
-    path = "/diagnostics/run",
+    get,
+    path = "/diagnostics/logs/stream",
     tag = "operations",
-    security(("session" = []), ("csrf" = []), ("step_up" = [])),
-    request_body = DiagnosticRunRequest,
+    security(("session" = [])),
+    params(
+        ("source" = String, Query, description = "Allowlisted log source (e.g. journal:nginx, file:nginx-error)"),
+        ("lines" = Option<usize>, Query, description = "Initial number of redacted log lines (1-200, default 50)"),
+        ("once" = Option<bool>, Query, description = "Emit initial redacted batch and close immediately")
+    ),
     responses(
-        (status = 200, body = DiagnosticSuiteReport),
+        (status = 200, description = "Server-Sent Events stream of redacted log lines", body = DiagnosticLogEvent),
         (status = 400, body = ApiErrorResponse),
-        (status = 401, body = ApiErrorResponse),
-        (status = 403, body = ApiErrorResponse)
+        (status = 401, body = ApiErrorResponse)
     )
 )]
-async fn handle_diagnostics_run(
-    _auth: StepUpWrite,
+async fn handle_diagnostics_logs_stream(
+    _auth: AuthedRead,
     State(state): State<DomainState<AdminShellDomain>>,
-    Json(req): Json<DiagnosticRunRequest>,
+    Query(query): Query<DiagnosticLogsStreamQuery>,
 ) -> Response {
     let Some(diag) = state.http.host_diagnostics_port.clone() else {
         return error_response(DomainError::new(
@@ -644,19 +698,157 @@ async fn handle_diagnostics_run(
             "host diagnostics port is unavailable",
         ));
     };
+    let source = query.source.trim().to_owned();
+    let lines = query.lines.unwrap_or(50).clamp(1, 200);
+    let once = query.once.unwrap_or(false);
     let http = Arc::clone(&state.http);
-    let probe = req.probe;
-    let res = state
-        .http
+
+    // Validate the allowlisted source and read the initial redacted tail before establishing SSE.
+    let initial = {
+        let diag_init = Arc::clone(&diag);
+        let http_init = Arc::clone(&http);
+        let src_init = source.clone();
+        http.blocking
+            .run(move || {
+                let units = http_init.managed_units.managed_units();
+                diag_init.read_logs(
+                    &src_init,
+                    lines,
+                    &http_init.store.config_dir,
+                    &http_init.store.state_dir,
+                    &units,
+                )
+            })
+            .await
+    };
+    let initial_report = match initial {
+        Ok(rep) => rep,
+        Err(err) => return error_response(err),
+    };
+
+    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(128);
+    tokio::spawn(async move {
+        let mut seq: u64 = 0;
+        let mut last_tail = initial_report.lines.clone();
+        let ts = now_secs();
+        for line in initial_report.lines {
+            seq += 1;
+            let payload = DiagnosticLogEvent {
+                source: source.clone(),
+                line,
+                seq,
+                timestamp: ts,
+            };
+            let data = serde_json::to_string(&payload).unwrap_or_default();
+            if tx
+                .send(Ok(Event::default().event("log").id(seq.to_string()).data(data)))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        if once {
+            return;
+        }
+        let mut interval = tokio::time::interval(Duration::from_millis(1500));
+        // Consume immediate first tick so we wait 1.5s before polling again.
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            if tx.is_closed() || http.shutdown.is_quiescing() {
+                break;
+            }
+            let diag_poll = Arc::clone(&diag);
+            let http_poll = Arc::clone(&http);
+            let src_poll = source.clone();
+            let polled = http
+                .blocking
+                .run(move || {
+                    let units = http_poll.managed_units.managed_units();
+                    diag_poll.read_logs(
+                        &src_poll,
+                        lines,
+                        &http_poll.store.config_dir,
+                        &http_poll.store.state_dir,
+                        &units,
+                    )
+                })
+                .await;
+            let Ok(rep) = polled else {
+                break;
+            };
+            if rep.lines == last_tail {
+                continue;
+            }
+            // Find the suffix of new lines after the last overlap with `last_tail`.
+            let new_start = last_tail
+                .last()
+                .and_then(|marker| rep.lines.iter().rposition(|l| l == marker))
+                .map(|idx| idx + 1)
+                .unwrap_or(0);
+            let poll_ts = now_secs();
+            for line in &rep.lines[new_start..] {
+                seq += 1;
+                let payload = DiagnosticLogEvent {
+                    source: source.clone(),
+                    line: line.clone(),
+                    seq,
+                    timestamp: poll_ts,
+                };
+                let data = serde_json::to_string(&payload).unwrap_or_default();
+                if tx
+                    .send(Ok(Event::default().event("log").id(seq.to_string()).data(data)))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            last_tail = rep.lines;
+        }
+    });
+
+    let mut resp = Sse::new(SseReceiverStream { rx })
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)).text("ping"))
+        .into_response();
+    security_headers(resp.headers_mut());
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-store"),
+    );
+    resp
+}
+
+async fn execute_diagnostic_probe(
+    http: Arc<HttpRuntime>,
+    probe: DiagnosticProbeKind,
+) -> Response {
+    let Some(diag) = http.host_diagnostics_port.clone() else {
+        return error_response(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "host diagnostics port is unavailable",
+        ));
+    };
+    let http_bg = Arc::clone(&http);
+    let res = http
         .blocking
         .run(move || {
-            let units = http.managed_units.managed_units();
-            let report =
-                diag.run_probe(probe, &http.store.config_dir, &http.store.state_dir, &units)?;
+            let units = http_bg.managed_units.managed_units();
+            let report = diag.run_probe(
+                probe,
+                &http_bg.store.config_dir,
+                &http_bg.store.state_dir,
+                &units,
+            )?;
             // best-effort: record diagnostic probe execution in audit log.
-            let _ = http.audit.append(
+            let _ = http_bg.audit.append(
                 "admin",
-                "diagnostics_run",
+                "diagnostics_probe",
                 report.ok,
                 Some(json!({ "probe": probe.as_str() })),
             );
@@ -665,6 +857,174 @@ async fn handle_diagnostics_run(
         .await;
     match res {
         Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/diagnostics/run",
+    tag = "operations",
+    security(("session" = [])),
+    request_body = DiagnosticRunRequest,
+    responses(
+        (status = 200, body = DiagnosticSuiteReport),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse)
+    )
+)]
+async fn handle_diagnostics_run(
+    _auth: AuthedRead,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Json(req): Json<DiagnosticRunRequest>,
+) -> Response {
+    execute_diagnostic_probe(Arc::clone(&state.http), req.probe).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/diagnostics/probe",
+    tag = "operations",
+    security(("session" = [])),
+    request_body = DiagnosticRunRequest,
+    responses(
+        (status = 200, body = DiagnosticSuiteReport),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse)
+    )
+)]
+async fn handle_diagnostics_probe(
+    _auth: AuthedRead,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Json(req): Json<DiagnosticRunRequest>,
+) -> Response {
+    execute_diagnostic_probe(Arc::clone(&state.http), req.probe).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/diagnostics/actions",
+    tag = "operations",
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
+    request_body = DiagnosticActionRequest,
+    responses(
+        (status = 200, body = SafeAdminActionResult),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse)
+    )
+)]
+async fn handle_diagnostics_actions(
+    _auth: StepUpWrite,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Json(req): Json<DiagnosticActionRequest>,
+) -> Response {
+    let Some(diag) = state.http.host_diagnostics_port.clone() else {
+        return error_response(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "host diagnostics port is unavailable",
+        ));
+    };
+    let http = Arc::clone(&state.http);
+    let action = req.action;
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let result =
+                diag.run_safe_action(action, &http.store.config_dir, &http.store.state_dir)?;
+            // best-effort: record privileged safe admin action execution in audit log.
+            let _ = http.audit.append(
+                "admin",
+                "diagnostics_action",
+                result.ok,
+                Some(json!({ "action": action.as_str(), "exit_code": result.exit_code })),
+            );
+            Ok(result)
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/diagnostics/bundle",
+    tag = "operations",
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
+    params(("format" = Option<String>, Query, description = "Output format: json (default) or tar")),
+    responses(
+        (status = 200, body = DiagnosticBundleReport),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse)
+    )
+)]
+async fn handle_diagnostics_bundle(
+    _auth: StepUpWrite,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Query(query): Query<DiagnosticBundleQuery>,
+) -> Response {
+    let Some(diag) = state.http.host_diagnostics_port.clone() else {
+        return error_response(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "host diagnostics port is unavailable",
+        ));
+    };
+    let want_tar = query
+        .format
+        .as_deref()
+        .is_some_and(|f| f.eq_ignore_ascii_case("tar"));
+    let http = Arc::clone(&state.http);
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let units = http.managed_units.managed_units();
+            let bundle = diag.build_bundle(
+                &http.store.config_dir,
+                &http.store.state_dir,
+                &units,
+            )?;
+            // best-effort: record diagnostic bundle export in audit trail.
+            let _ = http.audit.append(
+                "admin",
+                "diagnostics_bundle",
+                true,
+                Some(json!({ "format": if want_tar { "tar" } else { "json" } })),
+            );
+            if want_tar {
+                let tar_bytes = diag.build_bundle_tar(&bundle)?;
+                Ok((bundle, Some(tar_bytes)))
+            } else {
+                Ok((bundle, None))
+            }
+        })
+        .await;
+    match res {
+        Ok((_bundle, Some(tar_bytes))) => {
+            let mut resp = (
+                StatusCode::OK,
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/x-tar"),
+                    ),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        HeaderValue::from_static(
+                            "attachment; filename=\"nodectl-diagnostics-bundle.tar\"",
+                        ),
+                    ),
+                ],
+                tar_bytes,
+            )
+                .into_response();
+            security_headers(resp.headers_mut());
+            resp
+        }
+        Ok((bundle, None)) => json_ok(bundle),
         Err(err) => error_response(err),
     }
 }
@@ -722,12 +1082,16 @@ async fn handle_operations_get(
     post,
     path = "/operations",
     tag = "operations",
-    security(("session" = []), ("csrf" = [])),
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
     request_body = OperationsRequest,
-    responses((status = 200, body = TaskResponse), (status = 400, body = ApiErrorResponse))
+    responses(
+        (status = 200, body = TaskResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse)
+    )
 )]
 async fn handle_operations_post(
-    _auth: AuthedWrite,
+    _auth: StepUpWrite,
     State(state): State<DomainState<AdminShellDomain>>,
     Json(req): Json<OperationsRequest>,
 ) -> Response {
@@ -929,8 +1293,10 @@ fn parse_exec_flag(exec_line: &str, flag: &str) -> Option<String> {
 
 fn run_self_update_pipeline(
     http: &Arc<HttpRuntime>,
+    domain: &AdminShellDomain,
     job_id: &str,
     requested_target: Option<String>,
+    force_downgrade_confirmed: bool,
 ) -> Result<serde_json::Value, DomainError> {
     let Some(updater) = &http.self_updater else {
         return Err(DomainError::new(
@@ -963,6 +1329,40 @@ fn run_self_update_pipeline(
         }
     };
 
+    let current_ver = parse_semver_u32(env!("CARGO_PKG_VERSION")).unwrap_or((0, 0, 0));
+    let target_ver = parse_semver_u32(&target_tag).ok_or_else(|| {
+        DomainError::validation("release tag must be an exact stable semver (`vX.Y.Z`)")
+    })?;
+    let is_downgrade = target_ver < current_ver;
+    if is_downgrade {
+        let (floor, owner, reason) = domain.effective_downgrade_floor(&http.store.state_dir)?;
+        if target_ver < floor && !force_downgrade_confirmed {
+            let err = DomainError::new(
+                ErrorCode::PolicyViolation,
+                format!(
+                    "target {target_tag} is below downgrade floor v{}.{}.{} ({owner}: {reason}); set force_downgrade_confirmed=true to override",
+                    floor.0, floor.1, floor.2
+                ),
+            );
+            // best-effort: persist structured rejection outcome for GET /versions/last-result.
+            let _ = persist_self_update_result(
+                &http.store.state_dir,
+                &SelfUpdateResultDto {
+                    outcome: "failed".into(),
+                    ok: false,
+                    rolled_back: false,
+                    doctor_ok: false,
+                    from_version: env!("CARGO_PKG_VERSION").into(),
+                    to_version: target_tag.trim_start_matches('v').into(),
+                    target_tag: target_tag.clone(),
+                    finished_at: now_secs(),
+                    reason: Some(err.detail.clone()),
+                },
+            );
+            return Err(err);
+        }
+    }
+
     let job_ref = job_id.to_owned();
     let http_obs = Arc::clone(http);
     let observer = move |step: &str, status: JobStepStatus, detail: Option<&str>| {
@@ -972,12 +1372,33 @@ fn run_self_update_pipeline(
         }
     };
 
-    let staged = updater.verify_and_stage_release(
+    let staged = match updater.verify_and_stage_release_with_options(
         &target_tag,
+        is_downgrade,
         &http.store.config_dir,
         &http.store.state_dir,
         &observer,
-    )?;
+    ) {
+        Ok(b) => b,
+        Err(err) => {
+            // best-effort: persist failed self-update outcome for GET /versions/last-result.
+            let _ = persist_self_update_result(
+                &http.store.state_dir,
+                &SelfUpdateResultDto {
+                    outcome: "failed".into(),
+                    ok: false,
+                    rolled_back: false,
+                    doctor_ok: false,
+                    from_version: env!("CARGO_PKG_VERSION").into(),
+                    to_version: target_tag.trim_start_matches('v').into(),
+                    target_tag: target_tag.clone(),
+                    finished_at: now_secs(),
+                    reason: Some(err.detail.clone()),
+                },
+            );
+            return Err(err);
+        }
+    };
 
     observer("stage_and_publish", JobStepStatus::Running, None);
     let static_root = std::path::PathBuf::from(DEFAULT_ADMIN_STATIC_ROOT);
@@ -1066,13 +1487,44 @@ fn run_self_update_pipeline(
             );
             // best-effort: clear version-switch marker when staging fails before restart.
             let _ = std::fs::remove_file(&switch_path);
+            // best-effort: record staging failure for GET /versions/last-result.
+            let _ = persist_self_update_result(
+                &http.store.state_dir,
+                &SelfUpdateResultDto {
+                    outcome: "failed".into(),
+                    ok: false,
+                    rolled_back: false,
+                    doctor_ok: false,
+                    from_version: env!("CARGO_PKG_VERSION").into(),
+                    to_version: staged.target_version.clone(),
+                    target_tag: staged.target_tag.clone(),
+                    finished_at: now_secs(),
+                    reason: Some(err.detail.clone()),
+                },
+            );
             return Err(err);
         }
     };
 
     observer("schedule_restart", JobStepStatus::Running, None);
+    // best-effort: record in-progress handoff before detached verifier writes terminal result.
+    let _ = persist_self_update_result(
+        &http.store.state_dir,
+        &SelfUpdateResultDto {
+            outcome: "in_progress".into(),
+            ok: false,
+            rolled_back: false,
+            doctor_ok: false,
+            from_version: env!("CARGO_PKG_VERSION").into(),
+            to_version: staged.target_version.clone(),
+            target_tag: staged.target_tag.clone(),
+            finished_at: now_secs(),
+            reason: Some("restart and post-update doctor verification scheduled".into()),
+        },
+    );
     if let Err(err) = updater.schedule_restart_with_rollback(
         &receipt,
+        &http.store.config_dir,
         &http.store.state_dir,
         &staged.stage_dir,
         &static_root,
@@ -1080,6 +1532,21 @@ fn run_self_update_pipeline(
         observer("schedule_restart", JobStepStatus::Failed, Some(&err.detail));
         // best-effort: clear version-switch marker if handoff scheduling failed.
         let _ = std::fs::remove_file(&switch_path);
+        // best-effort: record handoff scheduling failure for GET /versions/last-result.
+        let _ = persist_self_update_result(
+            &http.store.state_dir,
+            &SelfUpdateResultDto {
+                outcome: "failed".into(),
+                ok: false,
+                rolled_back: false,
+                doctor_ok: false,
+                from_version: env!("CARGO_PKG_VERSION").into(),
+                to_version: staged.target_version.clone(),
+                target_tag: staged.target_tag.clone(),
+                finished_at: now_secs(),
+                reason: Some(err.detail.clone()),
+            },
+        );
         return Err(err);
     }
     observer(
@@ -1094,6 +1561,50 @@ fn run_self_update_pipeline(
         "target_tag": staged.target_tag,
         "restart_scheduled": true,
     }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/versions/last-result",
+    tag = "operations",
+    security(("session" = [])),
+    responses((status = 200, body = SelfUpdateLastResultResponse), (status = 401, body = ApiErrorResponse))
+)]
+async fn handle_versions_last_result(
+    _auth: AuthedRead,
+    State(state): State<DomainState<AdminShellDomain>>,
+) -> Response {
+    let state_dir = state.http.store.state_dir.clone();
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let path = state_dir.join("admin/self-update-result.json");
+            if !path.is_file() {
+                return Ok(SelfUpdateLastResultResponse {
+                    has_result: false,
+                    result: None,
+                });
+            }
+            let bytes = std::fs::read(&path)
+                .map_err(|e| DomainError::io("read self-update-result.json", e))?;
+            let parsed: SelfUpdateResultDto = serde_json::from_slice(&bytes).map_err(|e| {
+                DomainError::new(
+                    ErrorCode::ValidationFailed,
+                    "corrupt self-update-result.json",
+                )
+                .with_source(e)
+            })?;
+            Ok(SelfUpdateLastResultResponse {
+                has_result: true,
+                result: Some(parsed),
+            })
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
 }
 
 #[utoipa::path(
@@ -1181,9 +1692,16 @@ async fn handle_versions_upgrade(
     };
     let job_id = job.id.clone();
     let bg_http = Arc::clone(&http);
+    let bg_domain = Arc::clone(&state.domain);
     let bg_job = job_id.clone();
     if let Err(err) = http.blocking.spawn_background(move || {
-        let outcome = run_self_update_pipeline(&bg_http, &bg_job, req.target_version);
+        let outcome = run_self_update_pipeline(
+            &bg_http,
+            &bg_domain,
+            &bg_job,
+            req.target_version,
+            req.force_downgrade_confirmed,
+        );
         if let Ok(mut jobs) = bg_http.jobs.lock() {
             match outcome {
                 Ok(val) => {
@@ -1273,13 +1791,18 @@ async fn handle_architecture(
         handle_services,
         handle_service_logs,
         handle_diagnostics_logs,
+        handle_diagnostics_logs_stream,
         handle_diagnostics_run,
+        handle_diagnostics_probe,
+        handle_diagnostics_actions,
+        handle_diagnostics_bundle,
         handle_operations_get,
         handle_operations_post,
         handle_job_status,
         handle_audit_get,
         handle_versions_get,
         handle_versions_check,
+        handle_versions_last_result,
         handle_versions_upgrade,
         handle_openapi,
         handle_architecture,
@@ -1301,7 +1824,12 @@ async fn handle_architecture(
         DiagnosticProbeResult,
         DiagnosticSuiteReport,
         DiagnosticLogReport,
+        DiagnosticLogEvent,
+        DiagnosticBundleReport,
         DiagnosticRunRequest,
+        SafeAdminAction,
+        SafeAdminActionResult,
+        DiagnosticActionRequest,
         OperationsListData,
         OperationsListResponse,
         OperationsRequest,
@@ -1314,6 +1842,8 @@ async fn handle_architecture(
         ReleaseSummaryDto,
         UpdateCheckResponse,
         SelfUpdateRequest,
+        SelfUpdateResultDto,
+        SelfUpdateLastResultResponse,
         GenericPayloadResponse,
     ))
 )]
@@ -1351,7 +1881,14 @@ impl DomainHttpContributor for AdminShellHttpContributor {
             .route("/services", get(handle_services))
             .route("/services/{unit}/logs", get(handle_service_logs))
             .route("/diagnostics/logs", get(handle_diagnostics_logs))
+            .route(
+                "/diagnostics/logs/stream",
+                get(handle_diagnostics_logs_stream),
+            )
             .route("/diagnostics/run", post(handle_diagnostics_run))
+            .route("/diagnostics/probe", post(handle_diagnostics_probe))
+            .route("/diagnostics/actions", post(handle_diagnostics_actions))
+            .route("/diagnostics/bundle", get(handle_diagnostics_bundle))
             .route(
                 "/operations",
                 get(handle_operations_get).post(handle_operations_post),
@@ -1360,6 +1897,7 @@ impl DomainHttpContributor for AdminShellHttpContributor {
             .route("/audit", get(handle_audit_get))
             .route("/versions", get(handle_versions_get))
             .route("/versions/check", get(handle_versions_check))
+            .route("/versions/last-result", get(handle_versions_last_result))
             .route("/versions/upgrade", post(handle_versions_upgrade))
             .route("/openapi", get(handle_openapi))
             .route("/system/architecture", get(handle_architecture))

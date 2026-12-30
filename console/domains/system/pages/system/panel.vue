@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
 import { HighSecSessionBanner, useAuth } from '~/platform/auth'
-import { reportApiErrorToast } from '~/platform/data'
+import { reportApiErrorToast, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -30,17 +29,17 @@ const { t, formatDateTime } = useConsoleI18n()
 const toast = useToast()
 const auth = useAuth()
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: ['nodectl', 'panel'],
   queryFn: fetchPanelStatus,
 })
 
-const auditQuery = useQuery({
+const auditQuery = useScopedQuery({
   queryKey: ['nodectl', 'audit'],
   queryFn: () => fetchAuditLogs(100),
 })
 
-const archQuery = useQuery({
+const archQuery = useScopedQuery({
   queryKey: ['nodectl', 'architecture'],
   queryFn: fetchArchitectureDiagnostics,
 })

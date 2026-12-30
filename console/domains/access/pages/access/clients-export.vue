@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
-import { useRouteQueryState } from '~/platform/data'
+import { useRouteQueryState, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -32,7 +31,7 @@ const formatOptions = computed<DkSegmentOption[]>(() => [
   { value: 'xray', label: t('access.export.formatXray') },
 ])
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: computed(() => ['nodectl', 'clients-export', format.value]),
   queryFn: () => fetchClientExport(format.value),
 })

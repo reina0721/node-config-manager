@@ -9,7 +9,11 @@ use nodectl_contracts::{
         StagedReleaseBundle, StepObserver, UpdateCheckReport,
     },
 };
-use nodectl_kernel::{DomainError, ErrorCode, digest_bytes, fs_atomic::private_dir, versions_lock};
+use nodectl_kernel::{
+    DomainError, ErrorCode, digest_bytes,
+    fs_atomic::{atomic_write, private_dir},
+    versions_lock,
+};
 use serde::Deserialize;
 use std::{
     fs,
@@ -308,14 +312,31 @@ impl SelfUpdatePort for HostSelfUpdater {
         state_dir: &Path,
         on_step: &StepObserver<'_>,
     ) -> Result<StagedReleaseBundle, DomainError> {
+        self.verify_and_stage_release_with_options(target_tag, false, config_dir, state_dir, on_step)
+    }
+
+    fn verify_and_stage_release_with_options(
+        &self,
+        target_tag: &str,
+        allow_downgrade: bool,
+        config_dir: &Path,
+        state_dir: &Path,
+        on_step: &StepObserver<'_>,
+    ) -> Result<StagedReleaseBundle, DomainError> {
         on_step("preflight", JobStepStatus::Running, None);
         let preflight_res =
             (|| -> Result<(&'static str, &'static str, &'static str, String), DomainError> {
                 linux_root()?;
-                validate_release_tag(target_tag)?;
+                let target_ver_tuple = validate_release_tag(target_tag)?;
                 let target_version = target_tag.trim_start_matches('v').to_owned();
                 let current_version = env!("CARGO_PKG_VERSION");
-                if !is_newer_semver(current_version, &target_version) {
+                if allow_downgrade {
+                    if parse_semver(current_version) == Some(target_ver_tuple) {
+                        return Err(DomainError::validation(format!(
+                            "target {target_tag} matches running version v{current_version}"
+                        )));
+                    }
+                } else if !is_newer_semver(current_version, &target_version) {
                     return Err(DomainError::validation(format!(
                         "target {target_tag} must be newer than running version v{current_version}"
                     )));
@@ -555,26 +576,16 @@ impl SelfUpdatePort for HostSelfUpdater {
 
         let previous_webui_target = fs::read_link(static_root.join("current")).ok();
 
-        // Snapshot mutable admin unit + shared Nginx CSP fragment before the caller updates
-        // them so an unhealthy self-update rollback restores matching CSP hashes cleanly.
-        for (src, backup_name) in [
-            (
-                Path::new("/etc/systemd/system/nodectl-admin.service"),
-                "rollback-nodectl-admin.service",
-            ),
-            (
-                Path::new("/etc/nodectl-admin/shared.d/console.conf"),
-                "rollback-console.conf",
-            ),
-        ] {
-            if src.is_file()
-                && !fs::symlink_metadata(src)
-                    .map(|m| m.file_type().is_symlink())
-                    .unwrap_or(true)
-            {
-                let _ = fs::copy(src, staged.stage_dir.join(backup_name)); // best-effort pre-update rollback snapshot.
-            }
-        }
+        // Atomically snapshot mutable admin unit + shared Nginx CSP fragment before the caller
+        // updates them so an unhealthy self-update rollback restores all 4 artifacts consistently.
+        let previous_admin_unit_backup = snapshot_file_atomic(
+            Path::new("/etc/systemd/system/nodectl-admin.service"),
+            &staged.stage_dir.join("rollback-nodectl-admin.service"),
+        )?;
+        let previous_console_conf_backup = snapshot_file_atomic(
+            Path::new("/etc/nodectl-admin/shared.d/console.conf"),
+            &staged.stage_dir.join("rollback-console.conf"),
+        )?;
 
         let previous_binary_backup = if dest.exists() {
             let meta = fs::symlink_metadata(&dest)
@@ -646,12 +657,18 @@ impl SelfUpdatePort for HostSelfUpdater {
             previous_binary_backup,
             installed_binary: dest,
             previous_webui_target,
+            previous_admin_unit_backup,
+            previous_console_conf_backup,
+            from_version: env!("CARGO_PKG_VERSION").to_owned(),
+            to_version: staged.target_version.clone(),
+            target_tag: staged.target_tag.clone(),
         })
     }
 
     fn schedule_restart_with_rollback(
         &self,
         receipt: &BinarySwapReceipt,
+        config_dir: &Path,
         state_dir: &Path,
         stage_dir: &Path,
         static_root: &Path,
@@ -682,62 +699,14 @@ impl SelfUpdatePort for HostSelfUpdater {
             .display()
             .to_string();
         let stage_dir_s = stage_dir.display().to_string();
+        let result_file_s = state_dir
+            .join("admin/self-update-result.json")
+            .display()
+            .to_string();
+        let config_dir_s = config_dir.display().to_string();
+        let state_dir_s = state_dir.display().to_string();
 
-        // Positional arguments ($1..$6) eliminate any shell-interpolation injection risk.
-        let script = r#"DEST="$1"
-BACKUP="$2"
-WEBUI_CUR="$3"
-PREV_WEBUI="$4"
-SWITCH_FILE="$5"
-STAGE_DIR="$6"
-
-sleep 2
-systemctl daemon-reload || true
-if systemctl is-active --quiet nginx; then
-  systemctl reload nginx || true
-fi
-systemctl restart nodectl-admin || true
-for svc in nodectl-share nodectl-proxy-access; do
-  if systemctl is-active --quiet "$svc"; then
-    systemctl restart "$svc" || true
-  fi
-done
-
-healthy=0
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if systemctl is-active --quiet nodectl-admin; then
-    sleep 2
-    if systemctl is-active --quiet nodectl-admin; then
-      healthy=1
-      break
-    fi
-  fi
-  sleep 1
-done
-
-if [ "$healthy" -ne 1 ]; then
-  if [ -n "$BACKUP" ] && [ -f "$BACKUP" ]; then
-    install -m 0755 "$BACKUP" "${DEST}.rollback"
-    mv -f "${DEST}.rollback" "$DEST"
-  fi
-  if [ -n "$PREV_WEBUI" ] && [ -d "$PREV_WEBUI" ]; then
-    ln -sfn "$PREV_WEBUI" "$WEBUI_CUR"
-  fi
-  if [ -f "${STAGE_DIR}/rollback-nodectl-admin.service" ]; then
-    install -m 0644 "${STAGE_DIR}/rollback-nodectl-admin.service" "/etc/systemd/system/nodectl-admin.service"
-  fi
-  if [ -f "${STAGE_DIR}/rollback-console.conf" ]; then
-    install -m 0644 "${STAGE_DIR}/rollback-console.conf" "/etc/nodectl-admin/shared.d/console.conf"
-  fi
-  systemctl daemon-reload || true
-  systemctl restart nodectl-admin || true
-  if systemctl is-active --quiet nginx; then
-    systemctl reload nginx || true
-  fi
-fi
-
-rm -f "$SWITCH_FILE"
-rm -rf "$STAGE_DIR""#;
+        let script = build_restart_rollback_script();
 
         self.runner.run(&CommandSpec::new(
             "systemd-run",
@@ -757,10 +726,133 @@ rm -rf "$STAGE_DIR""#;
                 &prev_webui_s,
                 &switch_file_s,
                 &stage_dir_s,
+                &result_file_s,
+                &config_dir_s,
+                &state_dir_s,
+                &receipt.from_version,
+                &receipt.to_version,
+                &receipt.target_tag,
             ],
         ))?;
         Ok(())
     }
+}
+
+pub fn snapshot_file_atomic(src: &Path, dst: &Path) -> Result<Option<PathBuf>, DomainError> {
+    let Ok(meta) = fs::symlink_metadata(src) else {
+        return Ok(None);
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return Ok(None);
+    }
+    let bytes = fs::read(src).map_err(|e| DomainError::io("read rollback snapshot source", e))?;
+    atomic_write(dst, &bytes)?;
+    Ok(Some(dst.to_path_buf()))
+}
+
+pub fn build_restart_rollback_script() -> &'static str {
+    // Positional arguments ($1..$12) eliminate any shell-interpolation injection risk.
+    r#"DEST="$1"
+BACKUP="$2"
+WEBUI_CUR="$3"
+PREV_WEBUI="$4"
+SWITCH_FILE="$5"
+STAGE_DIR="$6"
+RESULT_FILE="$7"
+CONFIG_DIR="$8"
+STATE_DIR="$9"
+shift 9
+FROM_VER="$1"
+TO_VER="$2"
+TARGET_TAG="$3"
+
+write_result() {
+  OUTCOME="$1"
+  OK_BOOL="$2"
+  ROLLED_BOOL="$3"
+  DOCTOR_BOOL="$4"
+  REASON="$5"
+  NOW_TS="$(date +%s 2>/dev/null || echo 0)"
+  RES_DIR="$(dirname "$RESULT_FILE")"
+  mkdir -p "$RES_DIR"
+  cat > "${RESULT_FILE}.tmp" <<EOF
+{
+  "outcome": "${OUTCOME}",
+  "ok": ${OK_BOOL},
+  "rolled_back": ${ROLLED_BOOL},
+  "doctor_ok": ${DOCTOR_BOOL},
+  "from_version": "${FROM_VER}",
+  "to_version": "${TO_VER}",
+  "target_tag": "${TARGET_TAG}",
+  "finished_at": ${NOW_TS},
+  "reason": "${REASON}"
+}
+EOF
+  chmod 0600 "${RESULT_FILE}.tmp" || true
+  mv -f "${RESULT_FILE}.tmp" "$RESULT_FILE"
+}
+
+sleep 2
+systemctl daemon-reload || true
+if systemctl is-active --quiet nginx; then
+  systemctl reload nginx || true
+fi
+systemctl restart nodectl-admin || true
+for svc in nodectl-share nodectl-proxy-access; do
+  if systemctl is-active --quiet "$svc"; then
+    systemctl restart "$svc" || true
+  fi
+done
+
+healthy=0
+doctor_ok=0
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if systemctl is-active --quiet nodectl-admin; then
+    if "$DEST" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" doctor --profile post-update --json > "${STAGE_DIR}/doctor.json" 2>&1; then
+      doctor_ok=1
+      sleep 2
+      if systemctl is-active --quiet nodectl-admin; then
+        healthy=1
+        break
+      fi
+    fi
+  fi
+  sleep 1
+done
+
+if [ "$healthy" -ne 1 ]; then
+  if [ -n "$BACKUP" ] && [ -f "$BACKUP" ]; then
+    install -m 0755 "$BACKUP" "${DEST}.rollback"
+    mv -f "${DEST}.rollback" "$DEST"
+  fi
+  if [ -n "$PREV_WEBUI" ] && [ -d "$PREV_WEBUI" ]; then
+    ln -sfn "$PREV_WEBUI" "$WEBUI_CUR"
+  fi
+  if [ -f "${STAGE_DIR}/rollback-nodectl-admin.service" ]; then
+    install -m 0644 "${STAGE_DIR}/rollback-nodectl-admin.service" "/etc/systemd/system/nodectl-admin.service.rollback"
+    mv -f "/etc/systemd/system/nodectl-admin.service.rollback" "/etc/systemd/system/nodectl-admin.service"
+  fi
+  if [ -f "${STAGE_DIR}/rollback-console.conf" ]; then
+    install -m 0644 "${STAGE_DIR}/rollback-console.conf" "/etc/nodectl-admin/shared.d/console.conf.rollback"
+    mv -f "/etc/nodectl-admin/shared.d/console.conf.rollback" "/etc/nodectl-admin/shared.d/console.conf"
+  fi
+  systemctl daemon-reload || true
+  systemctl restart nodectl-admin || true
+  for svc in nodectl-share nodectl-proxy-access; do
+    if systemctl is-active --quiet "$svc" || systemctl is-enabled --quiet "$svc" 2>/dev/null; then
+      systemctl restart "$svc" || true
+    fi
+  done
+  if systemctl is-active --quiet nginx; then
+    systemctl reload nginx || true
+  fi
+  write_result "rolled_back" "false" "true" "false" "post-update doctor or service health check failed; restored all 4 artifacts"
+else
+  write_result "succeeded" "true" "false" "true" "post-update doctor checks passed"
+fi
+
+rm -f "$SWITCH_FILE"
+rm -rf "$STAGE_DIR""#
 }
 
 pub fn validate_release_tag(tag: &str) -> Result<(u64, u64, u64), DomainError> {
@@ -943,5 +1035,38 @@ mod tests {
         fs::write(tmp.path().join("transaction.json"), b"{}").unwrap();
         let err = check_no_active_transactions(tmp.path()).unwrap_err();
         assert_eq!(err.code, ErrorCode::Busy);
+    }
+
+    #[test]
+    fn rollback_script_verifies_doctor_restores_four_artifacts_restarts_companions_and_writes_result()
+    {
+        let script = build_restart_rollback_script();
+        assert!(script.contains("doctor --profile post-update --json"));
+        assert!(script.contains("${DEST}.rollback"));
+        assert!(script.contains("ln -sfn \"$PREV_WEBUI\" \"$WEBUI_CUR\""));
+        assert!(script.contains("rollback-nodectl-admin.service"));
+        assert!(script.contains("rollback-console.conf"));
+        assert!(script.contains("nodectl-admin.service.rollback"));
+        assert!(script.contains("console.conf.rollback"));
+        // Verify companion units are restarted BOTH on upgrade AND on rollback.
+        let companion_loops = script.matches("for svc in nodectl-share nodectl-proxy-access").count();
+        assert_eq!(companion_loops, 2);
+        assert!(script.contains("write_result \"rolled_back\""));
+        assert!(script.contains("write_result \"succeeded\""));
+    }
+
+    #[test]
+    fn snapshot_file_atomic_copies_regular_file_and_skips_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("does-not-exist");
+        let dst_missing = tmp.path().join("out-missing");
+        assert!(snapshot_file_atomic(&missing, &dst_missing).unwrap().is_none());
+
+        let src = tmp.path().join("console.conf");
+        let dst = tmp.path().join("rollback-console.conf");
+        fs::write(&src, b"add_header Content-Security-Policy \"default-src 'none'\";").unwrap();
+        let saved = snapshot_file_atomic(&src, &dst).unwrap().unwrap();
+        assert_eq!(saved, dst);
+        assert_eq!(fs::read(&dst).unwrap(), fs::read(&src).unwrap());
     }
 }

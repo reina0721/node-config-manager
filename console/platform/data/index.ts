@@ -2,3 +2,4 @@ export { bindApiClientHooks, reportApiErrorToast, useApiClient, type ApiClientHo
 export { getActivePeerId, useFleetContext, type FleetPeerOption } from './composables/useFleetContext.ts'
 export { useJobTracker, type JobStatus } from './composables/useJobTracker.ts'
 export { useRouteQueryState, type RouteQueryStateOptions } from './composables/useRouteQueryState.ts'
+export { scopedQueryKey, useScopedQuery, type ScopedQueryOptions } from './composables/useScopedQuery.ts'

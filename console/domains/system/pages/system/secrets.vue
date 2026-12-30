@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useQueryClient } from '@tanstack/vue-query'
 import { HighSecSessionBanner, useAuth } from '~/platform/auth'
-import { reportApiErrorToast, useJobTracker } from '~/platform/data'
+import { reportApiErrorToast, useJobTracker, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -40,7 +40,7 @@ onBeforeUnmount(() => {
   purgeSecretsFromMemory()
 })
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: ['nodectl', 'credentials'],
   queryFn: fetchCredentials,
   enabled: computed(() => auth.stepUpUnlocked.value),

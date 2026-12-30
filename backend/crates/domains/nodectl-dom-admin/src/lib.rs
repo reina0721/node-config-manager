@@ -13,14 +13,45 @@ pub mod http;
 pub use dto::ArchitectureDiagnosticsResponse;
 pub use http::{AdminShellApiDoc, AdminShellHttpContributor};
 
-use nodectl_contracts::{DomainDescriptor, DomainModule};
+use nodectl_contracts::{DomainDescriptor, DomainModule, DowngradeFloorContributor};
+use nodectl_kernel::DomainError;
+use std::{path::Path, sync::Arc};
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct AdminShellDomain;
+#[derive(Clone, Default)]
+pub struct AdminShellDomain {
+    downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>>,
+}
 
 impl AdminShellDomain {
-    pub const fn new() -> Self {
-        Self
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_downgrade_floors(
+        downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>>,
+    ) -> Self {
+        Self { downgrade_floors }
+    }
+
+    /// Compute the highest minimum compatible downgrade version across all registered
+    /// `DowngradeFloorContributor`s along with its owning domain ID and rationale.
+    pub fn effective_downgrade_floor(
+        &self,
+        state_dir: &Path,
+    ) -> Result<((u32, u32, u32), &'static str, &'static str), DomainError> {
+        let mut floor = (0u32, 6u32, 5u32);
+        let mut owner: &'static str = "dom.admin";
+        let mut reason: &'static str = "baseline nodectl state format floor";
+        for contributor in &self.downgrade_floors {
+            if let Some(candidate) = contributor.minimum_version(state_dir)?
+                && candidate > floor
+            {
+                floor = candidate;
+                owner = contributor.id();
+                reason = contributor.reason();
+            }
+        }
+        Ok((floor, owner, reason))
     }
 }
 
@@ -36,10 +67,55 @@ impl DomainModule for AdminShellDomain {
                 "admin/jobs.json",
                 "admin/audit.log",
                 "admin/version-switch.json",
+                "admin/self-update-result.json",
                 "admin/update-stage",
             ],
             managed_systemd_units: &["nodectl-admin"],
             config_sections: &[],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestFloor {
+        id: &'static str,
+        min: Option<(u32, u32, u32)>,
+        why: &'static str,
+    }
+
+    impl DowngradeFloorContributor for TestFloor {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn minimum_version(&self, _state_dir: &Path) -> Result<Option<(u32, u32, u32)>, DomainError> {
+            Ok(self.min)
+        }
+        fn reason(&self) -> &'static str {
+            self.why
+        }
+    }
+
+    #[test]
+    fn effective_downgrade_floor_selects_highest_contributor_version() {
+        let dir = std::env::temp_dir().join("nodectl-dom-admin-floor-test");
+        let dom = AdminShellDomain::with_downgrade_floors(vec![
+            Arc::new(TestFloor {
+                id: "dom.proxy_access",
+                min: Some((0, 7, 0)),
+                why: "proxy-access v2 state",
+            }),
+            Arc::new(TestFloor {
+                id: "dom.fleet",
+                min: Some((0, 19, 0)),
+                why: "fleet federation grants",
+            }),
+        ]);
+        let (ver, owner, why) = dom.effective_downgrade_floor(&dir).unwrap();
+        assert_eq!(ver, (0, 19, 0));
+        assert_eq!(owner, "dom.fleet");
+        assert_eq!(why, "fleet federation grants");
     }
 }

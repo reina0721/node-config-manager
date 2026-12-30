@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { reportApiErrorToast, useJobTracker } from '~/platform/data'
+import { useQueryClient } from '@tanstack/vue-query'
+import { reportApiErrorToast, scopedQueryKey, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -19,33 +19,59 @@ import {
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   checkVersionUpdate,
+  fetchLastSelfUpdateResult,
   fetchOperationJobStatus,
   fetchOperations,
   fetchVersions,
   triggerSelfUpdate,
   type JobStatusResponse,
+  type SelfUpdateResultDto,
   type UpdateCheckResponse,
 } from '../../api/operationsApi.ts'
 
 const { t, formatDateTime } = useConsoleI18n()
 const toast = useToast()
-const jobTracker = useJobTracker()
 const queryClient = useQueryClient()
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: ['nodectl', 'versions'],
   queryFn: fetchVersions,
 })
 
-const updateQuery = useQuery({
+const updateQuery = useScopedQuery({
   queryKey: ['nodectl', 'versions-check'],
   queryFn: () => checkVersionUpdate(false),
   staleTime: 10 * 60 * 1000,
   retry: false,
 })
 
+const lastResultQuery = useScopedQuery({
+  queryKey: ['nodectl', 'versions-last-result'],
+  queryFn: fetchLastSelfUpdateResult,
+  retry: false,
+})
+
 const payload = computed(() => query.data.value?.data)
 const updateReport = computed<UpdateCheckResponse | null>(() => updateQuery.data.value ?? null)
+const lastUpdateResult = computed<SelfUpdateResultDto | null>(() =>
+  lastResultQuery.data.value?.has_result ? (lastResultQuery.data.value.result ?? null) : null,
+)
+
+const lastResultTone = computed<'success' | 'warning' | 'danger' | 'info'>(() => {
+  const outcome = lastUpdateResult.value?.outcome
+  if (outcome === 'succeeded') return 'success'
+  if (outcome === 'rolled_back') return 'warning'
+  if (outcome === 'in_progress') return 'info'
+  return 'danger'
+})
+
+const lastResultLabel = computed(() => {
+  const outcome = lastUpdateResult.value?.outcome
+  if (outcome === 'succeeded') return t('operations.versions.lastResultSucceeded')
+  if (outcome === 'rolled_back') return t('operations.versions.lastResultRolledBack')
+  if (outcome === 'in_progress') return t('operations.versions.lastResultInProgress')
+  return t('operations.versions.lastResultFailed')
+})
 
 const componentsList = computed(() =>
   Object.entries(payload.value?.components ?? {}).map(([name, version]) => ({ name, version })),
@@ -207,7 +233,7 @@ async function onForceCheck() {
   checkingForce.value = true
   try {
     const fresh = await checkVersionUpdate(true)
-    queryClient.setQueryData(['nodectl', 'versions-check'], fresh)
+    queryClient.setQueryData(scopedQueryKey(['nodectl', 'versions-check']), fresh)
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
@@ -222,7 +248,6 @@ async function onConfirmUpgrade() {
   try {
     const res = await triggerSelfUpdate({ target_version: target })
     confirmOpen.value = false
-    void jobTracker.pollJob(res.job)
     toast.success(t('operations.versions.upgradeStartedToast', { id: res.job }))
     const snap = await fetchOperationJobStatus(res.job)
     activeJob.value = snap
@@ -350,6 +375,43 @@ const jobBadgeText = computed(() => {
           </div>
           <DkCodeBlock :code="updateReport.notes" language="markdown" max-height="220px" />
         </div>
+      </DkSettingGroup>
+
+      <DkSettingGroup
+        v-if="lastUpdateResult"
+        icon="history"
+        :title="t('operations.versions.lastResultTitle')"
+      >
+        <template #badge>
+          <DkBadge :tone="lastResultTone" size="sm">{{ lastResultLabel }}</DkBadge>
+        </template>
+        <DkKeyValue
+          :columns="2"
+          :items="[
+            {
+              key: 'transition',
+              label: t('operations.versions.lastResultTransition'),
+              value: `v${lastUpdateResult.from_version} -> ${lastUpdateResult.target_tag}`,
+              mono: true,
+            },
+            {
+              key: 'doctor',
+              label: t('operations.versions.lastResultDoctor'),
+              value: lastUpdateResult.doctor_ok ? t('operations.common.yes') : t('operations.common.no'),
+            },
+            {
+              key: 'finished',
+              label: t('operations.versions.lastResultFinishedAt'),
+              value: lastUpdateResult.finished_at ? formatDateTime(lastUpdateResult.finished_at * 1000) : '—',
+              tabular: true,
+            },
+            {
+              key: 'reason',
+              label: t('operations.versions.lastResultReason'),
+              value: lastUpdateResult.reason || '—',
+            },
+          ]"
+        />
       </DkSettingGroup>
 
       <DkSettingGroup

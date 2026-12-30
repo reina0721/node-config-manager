@@ -112,6 +112,21 @@ enum CliCnRoutePhase {
     Block,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum CliDoctorProfile {
+    PostUpdate,
+    Full,
+}
+
+impl CliDoctorProfile {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::PostUpdate => "post-update",
+            Self::Full => "full",
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum WebAction {
     /// Show managed camouflage website URLs without printing credentials.
@@ -241,6 +256,13 @@ enum Action {
         #[command(subcommand)]
         action: UpdateAction,
     },
+    /// Verify node health, admin unit/socket consistency, and WebUI/CSP manifest integrity.
+    Doctor {
+        #[arg(long, value_enum, default_value = "post-update")]
+        profile: CliDoctorProfile,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -316,6 +338,259 @@ fn parse_exec_flag(exec_line: &str, flag: &str) -> Option<String> {
         .windows(2)
         .find(|w| w[0] == flag)
         .map(|w| w[1].to_owned())
+}
+
+fn check_webui_and_csp(
+    static_dir: &std::path::Path,
+    shared_console: bool,
+    shared_conf_path: &std::path::Path,
+) -> nodectl_contracts::spi::HealthCheck {
+    if !static_dir.is_dir() {
+        return nodectl_contracts::spi::HealthCheck {
+            component: "webui_manifest_and_csp".into(),
+            ok: !shared_console,
+            summary: format!("static directory `{}` absent", static_dir.display()),
+        };
+    }
+    let has_entry = static_dir.join("200.html").is_file() || static_dir.join("index.html").is_file();
+    if !has_entry {
+        return nodectl_contracts::spi::HealthCheck {
+            component: "webui_manifest_and_csp".into(),
+            ok: false,
+            summary: format!(
+                "missing 200.html/index.html in `{}`",
+                static_dir.display()
+            ),
+        };
+    }
+    let manifest_path = static_dir
+        .parent()
+        .map(|p| p.join("webui-manifest.json"))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let p = static_dir.join("webui-manifest.json");
+            p.is_file().then_some(p)
+        });
+    if let Some(mp) = &manifest_path
+        && std::fs::read(mp)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .is_none()
+    {
+        return nodectl_contracts::spi::HealthCheck {
+            component: "webui_manifest_and_csp".into(),
+            ok: false,
+            summary: format!("corrupt webui-manifest.json at `{}`", mp.display()),
+        };
+    }
+    let hashes = Assembly::compute_static_dir_csp_hashes(static_dir);
+    if shared_console && shared_conf_path.is_file() {
+        let Ok(conf_text) = std::fs::read_to_string(shared_conf_path) else {
+            return nodectl_contracts::spi::HealthCheck {
+                component: "webui_manifest_and_csp".into(),
+                ok: false,
+                summary: format!(
+                    "unable to read shared console config `{}`",
+                    shared_conf_path.display()
+                ),
+            };
+        };
+        let missing: Vec<&String> = hashes
+            .iter()
+            .filter(|h| !conf_text.contains(h.as_str()))
+            .collect();
+        if !missing.is_empty() {
+            return nodectl_contracts::spi::HealthCheck {
+                component: "webui_manifest_and_csp".into(),
+                ok: false,
+                summary: format!(
+                    "CSP hash mismatch in {}: {} hash(es) missing",
+                    shared_conf_path.display(),
+                    missing.len()
+                ),
+            };
+        }
+    }
+    nodectl_contracts::spi::HealthCheck {
+        component: "webui_manifest_and_csp".into(),
+        ok: true,
+        summary: format!(
+            "static entry verified ({} CSP script hash(es))",
+            hashes.len()
+        ),
+    }
+}
+
+fn run_doctor(app: &Assembly, profile: CliDoctorProfile, json_out: bool) -> Result<()> {
+    let mut checks: Vec<nodectl_contracts::spi::HealthCheck> = Vec::new();
+    checks.push(nodectl_contracts::spi::HealthCheck {
+        component: "binary".into(),
+        ok: true,
+        summary: format!("nodectl v{}", env!("CARGO_PKG_VERSION")),
+    });
+
+    let cfg_path = app.store.config_dir.join("node.toml");
+    let validated_cfg = if cfg_path.is_file() {
+        match app.store.load_validated_inputs() {
+            Ok(v) => {
+                checks.push(nodectl_contracts::spi::HealthCheck {
+                    component: "config_valid".into(),
+                    ok: true,
+                    summary: format!("valid node.toml for {}", v.config().node.domain),
+                });
+                Some(v)
+            }
+            Err(err) => {
+                checks.push(nodectl_contracts::spi::HealthCheck {
+                    component: "config_valid".into(),
+                    ok: false,
+                    summary: err.detail,
+                });
+                None
+            }
+        }
+    } else {
+        checks.push(nodectl_contracts::spi::HealthCheck {
+            component: "config_valid".into(),
+            ok: true,
+            summary: "uninitialized (no node.toml yet)".into(),
+        });
+        None
+    };
+
+    let mut effective_static_dir =
+        PathBuf::from(format!("{}/current", Assembly::default_admin_static_root()));
+
+    if cfg!(target_os = "linux") {
+        let admin_status = app.systemd.status("nodectl-admin");
+        let admin_active = admin_status
+            .as_ref()
+            .is_ok_and(|s| s.active_state == "active");
+        checks.push(nodectl_contracts::spi::HealthCheck {
+            component: "admin_service".into(),
+            ok: admin_active,
+            summary: match admin_status {
+                Ok(s) => format!("{} ({})", s.active_state, s.sub_state),
+                Err(e) => e.detail,
+            },
+        });
+
+        let unit_path = std::path::Path::new("/etc/systemd/system/nodectl-admin.service");
+        if let Ok(unit_raw) = std::fs::read_to_string(unit_path) {
+            let exec_line = unit_raw
+                .lines()
+                .find(|l| l.trim_start().starts_with("ExecStart="))
+                .unwrap_or_default();
+            let listen = parse_exec_flag(exec_line, "--listen")
+                .unwrap_or_else(|| "127.0.0.1:9080".to_owned());
+            if let Some(sd) = parse_exec_flag(exec_line, "--static-dir") {
+                effective_static_dir = PathBuf::from(sd);
+            }
+            let cfg_flag = parse_exec_flag(exec_line, "--config-dir");
+            let state_flag = parse_exec_flag(exec_line, "--state-dir");
+            let dirs_match = cfg_flag
+                .as_deref()
+                .is_none_or(|d| PathBuf::from(d) == app.store.config_dir)
+                && state_flag
+                    .as_deref()
+                    .is_none_or(|d| PathBuf::from(d) == app.store.state_dir);
+
+            let probe_addr = listen.replace("0.0.0.0:", "127.0.0.1:");
+            let socket_ok = probe_addr
+                .parse::<std::net::SocketAddr>()
+                .ok()
+                .is_some_and(|addr| {
+                    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2))
+                        .is_ok()
+                });
+            checks.push(nodectl_contracts::spi::HealthCheck {
+                component: "admin_socket_and_unit".into(),
+                ok: dirs_match && socket_ok,
+                summary: format!(
+                    "listen={listen} reachable={socket_ok} dirs_match={dirs_match}"
+                ),
+            });
+        }
+
+        if validated_cfg.is_some() && app.store.pointer_raw("current").ok().flatten().is_some() {
+            for svc in ["nginx", "xray"] {
+                if let Ok(st) = app.systemd.status(svc)
+                    && st.load_state == "loaded"
+                {
+                    checks.push(nodectl_contracts::spi::HealthCheck {
+                        component: format!("service:{svc}"),
+                        ok: st.active_state == "active",
+                        summary: format!("{} ({})", st.active_state, st.sub_state),
+                    });
+                }
+            }
+        }
+    }
+
+    let shared_console = validated_cfg
+        .as_ref()
+        .is_some_and(|v| v.config().shared_console);
+    checks.push(check_webui_and_csp(
+        &effective_static_dir,
+        shared_console,
+        std::path::Path::new("/etc/nodectl-admin/shared.d/console.conf"),
+    ));
+
+    if matches!(profile, CliDoctorProfile::Full)
+        && let Ok(suite) = app.host_diagnostics_port.run_probe(
+            nodectl_contracts::ports::DiagnosticProbeKind::FullSmoke,
+            &app.store.config_dir,
+            &app.store.state_dir,
+            &app.managed_systemd_units,
+        )
+    {
+        for res in suite.results {
+            checks.push(nodectl_contracts::spi::HealthCheck {
+                component: format!("probe:{}", res.probe),
+                ok: res.ok,
+                summary: res.summary,
+            });
+        }
+    }
+
+    let ok = checks.iter().all(|c| c.ok);
+    let checked_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let payload = serde_json::json!({
+        "profile": profile.as_str(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "ok": ok,
+        "checked_at": checked_at,
+        "checks": checks,
+    });
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&payload)?);
+    } else {
+        println!(
+            "nodectl doctor ({}) v{}: {}",
+            profile.as_str(),
+            env!("CARGO_PKG_VERSION"),
+            if ok { "OK" } else { "FAILED" }
+        );
+        for c in payload["checks"].as_array().into_iter().flatten() {
+            println!(
+                "  [{}] {}: {}",
+                if c["ok"].as_bool().unwrap_or(false) {
+                    "PASS"
+                } else {
+                    "FAIL"
+                },
+                c["component"].as_str().unwrap_or(""),
+                c["summary"].as_str().unwrap_or("")
+            );
+        }
+    }
+    if !ok {
+        anyhow::bail!("doctor checks failed for profile `{}`", profile.as_str());
+    }
+    Ok(())
 }
 
 fn run_bootstrap(
@@ -834,6 +1109,7 @@ fn run() -> Result<()> {
                 }
                 app.self_updater.schedule_restart_with_rollback(
                     &receipt,
+                    &app.store.config_dir,
                     &app.store.state_dir,
                     &staged.stage_dir,
                     &static_root,
@@ -843,6 +1119,9 @@ fn run() -> Result<()> {
                 );
             }
         },
+        Action::Doctor { profile, json } => {
+            run_doctor(&app, profile, json)?;
+        }
     }
     Ok(())
 }
@@ -851,5 +1130,46 @@ fn main() {
     if let Err(err) = run() {
         eprintln!("nodectl: {err:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doctor_webui_csp_check_detects_hash_mismatch_and_passes_when_matching() {
+        let root = std::env::temp_dir().join(format!(
+            "nodectl-doctor-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let static_dir = root.join("current");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        std::fs::write(
+            static_dir.join("200.html"),
+            "<!doctype html><html><head><script>window.__NUXT__={};</script></head></html>",
+        )
+        .unwrap();
+        let hashes = Assembly::compute_static_dir_csp_hashes(&static_dir);
+        assert!(!hashes.is_empty());
+
+        let conf = root.join("console.conf");
+        std::fs::write(&conf, "add_header Content-Security-Policy \"default-src 'none'; script-src 'self'\";").unwrap();
+        let bad = check_webui_and_csp(&static_dir, true, &conf);
+        assert!(!bad.ok);
+        assert!(bad.summary.contains("CSP hash mismatch"));
+
+        std::fs::write(
+            &conf,
+            format!(
+                "add_header Content-Security-Policy \"default-src 'none'; script-src 'self' {}\";",
+                hashes.join(" ")
+            ),
+        )
+        .unwrap();
+        let good = check_webui_and_csp(&static_dir, true, &conf);
+        assert!(good.ok);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

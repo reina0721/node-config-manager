@@ -64,7 +64,7 @@ export function createNodectlClient(opts: NodectlClientOptions = {}): NodectlCli
       Accept: 'application/json',
       ...options.headers,
     }
-    if (method !== 'GET' && method !== 'HEAD') {
+    if ((method !== 'GET' && method !== 'HEAD') || options.injectUnlock) {
       const csrf = opts.getCsrfToken?.()
       if (csrf && !headers['X-CSRF-Token']) {
         headers['X-CSRF-Token'] = csrf

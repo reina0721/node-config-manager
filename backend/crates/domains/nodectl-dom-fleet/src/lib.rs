@@ -12,7 +12,7 @@ pub use http::{FleetApiDoc, FleetHttpContributor};
 pub use nodectl_contracts::ports::PeerScope;
 
 use nodectl_contracts::{
-    DomainDescriptor, DomainModule,
+    DomainDescriptor, DomainModule, DowngradeFloorContributor,
     ports::{CommandSpec, FleetAuthPort, FleetForwardPort, ProcessRunner},
 };
 use nodectl_kernel::{
@@ -186,6 +186,29 @@ impl FleetDomain {
     }
 }
 
+struct FleetDowngradeFloor;
+
+impl DowngradeFloorContributor for FleetDowngradeFloor {
+    fn id(&self) -> &'static str {
+        "dom.fleet"
+    }
+
+    fn minimum_version(
+        &self,
+        state_dir: &std::path::Path,
+    ) -> Result<Option<(u32, u32, u32)>, DomainError> {
+        if state_dir.join("admin/fleet.json").exists() {
+            Ok(Some((0, 19, 0)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn reason(&self) -> &'static str {
+        "persisted fleet grants/peers require nodectl >= v0.19.0"
+    }
+}
+
 impl DomainModule for FleetDomain {
     fn descriptor(&self) -> DomainDescriptor {
         DomainDescriptor {
@@ -195,6 +218,10 @@ impl DomainModule for FleetDomain {
             managed_systemd_units: &[],
             config_sections: &[],
         }
+    }
+
+    fn downgrade_floor(&self) -> Option<Arc<dyn DowngradeFloorContributor>> {
+        Some(Arc::new(FleetDowngradeFloor))
     }
 }
 

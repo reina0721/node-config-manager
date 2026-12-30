@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
-import { useRouteQueryState } from '~/platform/data'
+import { useRouteQueryState, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -21,7 +20,7 @@ const { t, formatDateTime } = useConsoleI18n()
 
 const selectedJobId = useRouteQueryState<string>('id', '')
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: ['nodectl', 'operations'],
   queryFn: fetchOperations,
   refetchInterval: 4_000,

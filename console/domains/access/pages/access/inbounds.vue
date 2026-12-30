@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
+import { useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -19,7 +19,7 @@ import { fetchAccessConfig } from '../../api/accessApi.ts'
 const { t } = useConsoleI18n()
 const router = useRouter()
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: ['nodectl', 'config'],
   queryFn: fetchAccessConfig,
 })

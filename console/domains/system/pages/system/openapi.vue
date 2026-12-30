@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
-import { useRouteQueryState } from '~/platform/data'
+import { useRouteQueryState, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -22,7 +21,7 @@ const toast = useToast()
 const search = useRouteQueryState<string>('q', '')
 const methodFilter = useRouteQueryState<string>('method', 'ALL')
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: ['nodectl', 'openapi'],
   queryFn: fetchOpenApiSpec,
 })

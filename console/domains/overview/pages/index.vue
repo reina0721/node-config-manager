@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
+import { useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import { DkExtensionSlot } from '~/platform/shell'
 import {
@@ -24,7 +24,7 @@ import { fetchOverview } from '../api/overviewApi.ts'
 const { t, formatBytes } = useConsoleI18n()
 const router = useRouter()
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: ['nodectl', 'overview'],
   queryFn: fetchOverview,
   refetchInterval: 10_000,

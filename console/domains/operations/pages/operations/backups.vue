@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { reportApiErrorToast, useJobTracker } from '~/platform/data'
+import { useQueryClient } from '@tanstack/vue-query'
+import { reportApiErrorToast, useJobTracker, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -50,7 +50,7 @@ const previewBusy = ref(false)
 const restoreTarget = ref<BackupSnapshotItem | null>(null)
 const restoreBusy = ref(false)
 
-const backupsQuery = useQuery({
+const backupsQuery = useScopedQuery({
   queryKey: ['nodectl', 'backups'],
   queryFn: fetchBackups,
 })

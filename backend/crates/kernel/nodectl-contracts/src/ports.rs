@@ -452,6 +452,11 @@ pub struct BinarySwapReceipt {
     pub previous_binary_backup: Option<PathBuf>,
     pub installed_binary: PathBuf,
     pub previous_webui_target: Option<PathBuf>,
+    pub previous_admin_unit_backup: Option<PathBuf>,
+    pub previous_console_conf_backup: Option<PathBuf>,
+    pub from_version: String,
+    pub to_version: String,
+    pub target_tag: String,
 }
 
 /// Narrow OS/supply-chain port for cryptographically verified online self-updates.
@@ -466,6 +471,17 @@ pub trait SelfUpdatePort: Send + Sync {
         on_step: &StepObserver<'_>,
     ) -> Result<StagedReleaseBundle, DomainError>;
 
+    fn verify_and_stage_release_with_options(
+        &self,
+        target_tag: &str,
+        _allow_downgrade: bool,
+        config_dir: &std::path::Path,
+        state_dir: &std::path::Path,
+        on_step: &StepObserver<'_>,
+    ) -> Result<StagedReleaseBundle, DomainError> {
+        self.verify_and_stage_release(target_tag, config_dir, state_dir, on_step)
+    }
+
     fn swap_binary_and_record_backup(
         &self,
         staged: &StagedReleaseBundle,
@@ -475,6 +491,7 @@ pub trait SelfUpdatePort: Send + Sync {
     fn schedule_restart_with_rollback(
         &self,
         receipt: &BinarySwapReceipt,
+        config_dir: &std::path::Path,
         state_dir: &std::path::Path,
         stage_dir: &std::path::Path,
         static_root: &std::path::Path,
@@ -514,6 +531,44 @@ impl DiagnosticProbeKind {
     }
 }
 
+/// Typed, allowlisted administrative recovery & inspection actions executed strictly via argv.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SafeAdminAction {
+    NginxTestAndReload,
+    XrayConfigTest,
+    DumpNftRules,
+    InspectWarpRouting,
+    VerifyAcmeCert,
+    FlushShareCache,
+}
+
+impl SafeAdminAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NginxTestAndReload => "nginx_test_and_reload",
+            Self::XrayConfigTest => "xray_config_test",
+            Self::DumpNftRules => "dump_nft_rules",
+            Self::InspectWarpRouting => "inspect_warp_routing",
+            Self::VerifyAcmeCert => "verify_acme_cert",
+            Self::FlushShareCache => "flush_share_cache",
+        }
+    }
+}
+
+/// Structured result of executing a typed `SafeAdminAction`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SafeAdminActionResult {
+    pub action: SafeAdminAction,
+    pub ok: bool,
+    pub exit_code: i32,
+    pub duration_ms: u64,
+    pub summary: String,
+    pub stdout: String,
+    pub stderr: String,
+    pub ran_at: u64,
+}
+
 /// Result of a single allowlisted diagnostic probe with redacted, bounded output.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct DiagnosticProbeResult {
@@ -526,7 +581,7 @@ pub struct DiagnosticProbeResult {
     pub stderr: String,
 }
 
-/// Aggregated result returned by `POST /diagnostics/run`.
+/// Aggregated result returned by `POST /diagnostics/run` and `POST /diagnostics/probe`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct DiagnosticSuiteReport {
     pub probe: DiagnosticProbeKind,
@@ -541,6 +596,26 @@ pub struct DiagnosticLogReport {
     pub source: String,
     pub lines: Vec<String>,
     pub available_sources: Vec<String>,
+}
+
+/// Single Server-Sent Event payload emitted by `GET /diagnostics/logs/stream`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DiagnosticLogEvent {
+    pub source: String,
+    pub line: String,
+    pub seq: u64,
+    pub timestamp: u64,
+}
+
+/// Double-redacted diagnostic support bundle containing doctor summary, config, services, and logs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DiagnosticBundleReport {
+    pub version: String,
+    pub generated_at: u64,
+    pub doctor_summary: DiagnosticSuiteReport,
+    pub redacted_config: String,
+    pub services_summary: String,
+    pub logs: Vec<DiagnosticLogReport>,
 }
 
 /// Narrow OS observability & diagnostics port implemented strictly by `nodectl-sys-host`.
@@ -561,4 +636,27 @@ pub trait HostDiagnosticsPort: Send + Sync {
         state_dir: &std::path::Path,
         managed_units: &[String],
     ) -> Result<DiagnosticSuiteReport, DomainError>;
+
+    fn run_safe_action(
+        &self,
+        action: SafeAdminAction,
+        config_dir: &std::path::Path,
+        state_dir: &std::path::Path,
+    ) -> Result<SafeAdminActionResult, DomainError>;
+
+    fn build_bundle(
+        &self,
+        config_dir: &std::path::Path,
+        state_dir: &std::path::Path,
+        managed_units: &[String],
+    ) -> Result<DiagnosticBundleReport, DomainError>;
+
+    fn build_bundle_tar(&self, bundle: &DiagnosticBundleReport) -> Result<Vec<u8>, DomainError>;
+
+    fn redact_lines(
+        &self,
+        lines: Vec<String>,
+        config_dir: &std::path::Path,
+        state_dir: &std::path::Path,
+    ) -> Vec<String>;
 }

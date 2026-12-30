@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
 import { HighSecSessionBanner } from '~/platform/auth'
-import { reportApiErrorToast } from '~/platform/data'
+import { reportApiErrorToast, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -19,10 +18,14 @@ import {
 import { computed, ref } from 'vue'
 import {
   fetchDiagnosticLogs,
+  fetchDiagnosticsBundle,
   runDiagnosticProbe,
+  runSafeDiagnosticAction,
   type DiagnosticProbeKind,
   type DiagnosticProbeResult,
   type DiagnosticSuiteReport,
+  type SafeAdminAction,
+  type SafeAdminActionResult,
 } from '../../api/operationsApi.ts'
 
 const { t, formatDateTime } = useConsoleI18n()
@@ -31,10 +34,13 @@ const toast = useToast()
 const selectedSource = ref('journal:nodectl-admin')
 const selectedLines = ref('150')
 const runningProbe = ref<DiagnosticProbeKind | null>(null)
+const runningAction = ref<SafeAdminAction | null>(null)
+const exportingBundle = ref(false)
 const lastSuite = ref<DiagnosticSuiteReport | null>(null)
+const lastActionResult = ref<SafeAdminActionResult | null>(null)
 const expandedProbes = ref<Record<string, boolean>>({})
 
-const logsQuery = useQuery({
+const logsQuery = useScopedQuery({
   queryKey: computed(() => ['nodectl', 'diag-logs', selectedSource.value, selectedLines.value]),
   queryFn: () => fetchDiagnosticLogs(selectedSource.value, Number(selectedLines.value) || 150),
 })
@@ -103,6 +109,51 @@ function toggleExpanded(probe: string) {
   }
 }
 
+const SAFE_ACTIONS: readonly { action: SafeAdminAction; labelKey: string }[] = [
+  { action: 'nginx_test_and_reload', labelKey: 'operations.diagnostics.actionNginxReload' },
+  { action: 'xray_config_test', labelKey: 'operations.diagnostics.actionXrayTest' },
+  { action: 'dump_nft_rules', labelKey: 'operations.diagnostics.actionDumpNft' },
+  { action: 'inspect_warp_routing', labelKey: 'operations.diagnostics.actionInspectWarp' },
+  { action: 'verify_acme_cert', labelKey: 'operations.diagnostics.actionVerifyAcme' },
+  { action: 'flush_share_cache', labelKey: 'operations.diagnostics.actionFlushShare' },
+]
+
+async function onRunSafeAction(action: SafeAdminAction) {
+  runningAction.value = action
+  try {
+    const res = await runSafeDiagnosticAction(action)
+    lastActionResult.value = res
+    if (res.ok) {
+      toast.success(t('operations.diagnostics.actionSuccessToast'))
+    } else {
+      toast.warning(t('operations.diagnostics.actionFailedToast'))
+    }
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    runningAction.value = null
+  }
+}
+
+async function onDownloadBundle() {
+  exportingBundle.value = true
+  try {
+    const bundle = await fetchDiagnosticsBundle()
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `nodectl-diagnostics-v${bundle.version}-${bundle.generated_at}.json`
+    link.click()
+    URL.revokeObjectURL(url)
+    toast.success(t('operations.diagnostics.bundleExportedToast'))
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    exportingBundle.value = false
+  }
+}
+
 function formatProbeOutput(item: DiagnosticProbeResult): string {
   const parts: string[] = []
   if (item.stdout.trim()) parts.push(item.stdout.trim())
@@ -125,6 +176,14 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
         @click="onRunProbe('full_smoke')"
       >
         {{ t('operations.diagnostics.runFullSmokeAction') }}
+      </DkButton>
+      <DkButton
+        variant="tonal"
+        icon="download"
+        :loading="exportingBundle"
+        @click="onDownloadBundle"
+      >
+        {{ t('operations.diagnostics.downloadBundleAction') }}
       </DkButton>
       <DkButton
         variant="tonal"
@@ -196,6 +255,42 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
             max-height="320px"
           />
         </div>
+      </div>
+    </DkSettingGroup>
+
+    <DkSettingGroup
+      icon="shield"
+      :title="t('operations.diagnostics.actionsTitle')"
+      :description="t('operations.diagnostics.actionsDesc')"
+    >
+      <div class="nc-probe-grid">
+        <DkButton
+          v-for="item in SAFE_ACTIONS"
+          :key="item.action"
+          variant="tonal"
+          size="sm"
+          :loading="runningAction === item.action"
+          :disabled="Boolean(runningAction)"
+          @click="onRunSafeAction(item.action)"
+        >
+          {{ t(item.labelKey) }}
+        </DkButton>
+      </div>
+      <div v-if="lastActionResult" class="nc-probe-card">
+        <DkTonalRow
+          :label="lastActionResult.action"
+          :description="`${lastActionResult.summary} · ${lastActionResult.duration_ms} ms (exit ${lastActionResult.exit_code})`"
+        >
+          <DkBadge :tone="lastActionResult.ok ? 'success' : 'danger'" size="sm">
+            {{ lastActionResult.ok ? t('operations.diagnostics.passBadge') : t('operations.diagnostics.failBadge') }}
+          </DkBadge>
+        </DkTonalRow>
+        <DkCodeBlock
+          v-if="lastActionResult.stdout || lastActionResult.stderr"
+          :code="[lastActionResult.stdout, lastActionResult.stderr].filter(Boolean).join('\n--- stderr ---\n')"
+          language="text"
+          max-height="260px"
+        />
       </div>
     </DkSettingGroup>
 

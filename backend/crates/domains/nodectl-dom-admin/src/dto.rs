@@ -1,8 +1,9 @@
 use nodectl_contracts::{
     DomainDescriptorSnapshot,
     ports::{
-        DiagnosticLogReport, DiagnosticProbeKind, DiagnosticProbeResult, DiagnosticSuiteReport,
-        ReleaseSummary, UpdateCheckReport,
+        DiagnosticBundleReport, DiagnosticLogEvent, DiagnosticLogReport, DiagnosticProbeKind,
+        DiagnosticProbeResult, DiagnosticSuiteReport, ReleaseSummary, SafeAdminAction,
+        SafeAdminActionResult, UpdateCheckReport,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,9 @@ use utoipa::ToSchema;
 pub type DiagnosticLogResponse = DiagnosticLogReport;
 pub type DiagnosticProbeResultDto = DiagnosticProbeResult;
 pub type DiagnosticSuiteResponse = DiagnosticSuiteReport;
+pub type DiagnosticBundleResponse = DiagnosticBundleReport;
+pub type DiagnosticLogEventDto = DiagnosticLogEvent;
+pub type SafeAdminActionResultDto = SafeAdminActionResult;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct ServiceLogsQuery {
@@ -25,9 +29,29 @@ pub struct DiagnosticLogsQuery {
     pub lines: Option<usize>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+pub struct DiagnosticLogsStreamQuery {
+    pub source: String,
+    #[serde(default)]
+    pub lines: Option<usize>,
+    #[serde(default)]
+    pub once: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct DiagnosticBundleQuery {
+    #[serde(default)]
+    pub format: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct DiagnosticRunRequest {
     pub probe: DiagnosticProbeKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct DiagnosticActionRequest {
+    pub action: SafeAdminAction,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -105,4 +129,27 @@ pub struct UpdateCheckQuery {
 pub struct SelfUpdateRequest {
     #[serde(default)]
     pub target_version: Option<String>,
+    #[serde(default)]
+    pub force_downgrade_confirmed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SelfUpdateResultDto {
+    pub outcome: String,
+    pub ok: bool,
+    pub rolled_back: bool,
+    pub doctor_ok: bool,
+    pub from_version: String,
+    pub to_version: String,
+    pub target_tag: String,
+    pub finished_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SelfUpdateLastResultResponse {
+    pub has_result: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<SelfUpdateResultDto>,
 }

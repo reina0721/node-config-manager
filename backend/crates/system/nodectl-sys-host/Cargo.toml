@@ -14,6 +14,7 @@ libc.workspace = true
 nodectl-contracts.workspace = true
 nodectl-kernel.workspace = true
 rand.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

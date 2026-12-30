@@ -175,6 +175,9 @@ pub trait DowngradeFloorContributor: Send + Sync {
         &self,
         state_dir: &std::path::Path,
     ) -> Result<Option<(u32, u32, u32)>, DomainError>;
+    fn reason(&self) -> &'static str {
+        "persisted domain state requires a newer minimum nodectl version"
+    }
 }
 
 /// Extension SPI letting `dom-admin` hook into `nodectl renew-hook` without cyclic `host -> admin_install`.

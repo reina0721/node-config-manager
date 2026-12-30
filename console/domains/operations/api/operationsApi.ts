@@ -23,6 +23,8 @@ export type VersionsResponse = ApiSchemas['VersionsResponse']
 export type UpdateCheckResponse = ApiSchemas['UpdateCheckResponse']
 export type ReleaseSummaryDto = ApiSchemas['ReleaseSummaryDto']
 export type SelfUpdateRequest = ApiSchemas['SelfUpdateRequest']
+export type SelfUpdateResultDto = ApiSchemas['SelfUpdateResultDto']
+export type SelfUpdateLastResultResponse = ApiSchemas['SelfUpdateLastResultResponse']
 export type OperationsRequest = ApiSchemas['OperationsRequest']
 export type ConfigRollbackRequest = ApiSchemas['ConfigRollbackRequest']
 export type TaskResponse = ApiSchemas['TaskResponse']
@@ -31,6 +33,9 @@ export type DiagnosticProbeKind = ApiSchemas['DiagnosticProbeKind']
 export type DiagnosticProbeResult = ApiSchemas['DiagnosticProbeResult']
 export type DiagnosticSuiteReport = ApiSchemas['DiagnosticSuiteReport']
 export type DiagnosticLogReport = ApiSchemas['DiagnosticLogReport']
+export type SafeAdminAction = ApiSchemas['SafeAdminAction']
+export type SafeAdminActionResult = ApiSchemas['SafeAdminActionResult']
+export type DiagnosticBundleReport = ApiSchemas['DiagnosticBundleReport']
 
 export function fetchServices(): Promise<ServiceInfo[]> {
   return useApiClient().get<ServiceInfo[]>('/services')
@@ -45,7 +50,7 @@ export function fetchOperations(): Promise<OperationsListResponse> {
 }
 
 export function runOperation(req: OperationsRequest): Promise<TaskResponse> {
-  return useApiClient().post<TaskResponse>('/operations', req)
+  return useApiClient().post<TaskResponse>('/operations', req, { injectUnlock: true })
 }
 
 export function rollbackRelease(req: ConfigRollbackRequest): Promise<TaskResponse> {
@@ -100,6 +105,10 @@ export function checkVersionUpdate(force = false): Promise<UpdateCheckResponse> 
   return useApiClient().get<UpdateCheckResponse>(force ? '/versions/check?force=true' : '/versions/check')
 }
 
+export function fetchLastSelfUpdateResult(): Promise<SelfUpdateLastResultResponse> {
+  return useApiClient().get<SelfUpdateLastResultResponse>('/versions/last-result')
+}
+
 export function triggerSelfUpdate(req: SelfUpdateRequest = {}): Promise<TaskResponse> {
   return useApiClient().post<TaskResponse>('/versions/upgrade', req, { injectUnlock: true })
 }
@@ -115,9 +124,20 @@ export function fetchDiagnosticLogs(source: string, lines = 150): Promise<Diagno
 }
 
 export function runDiagnosticProbe(probe: DiagnosticProbeKind): Promise<DiagnosticSuiteReport> {
-  return useApiClient().post<DiagnosticSuiteReport>(
-    '/diagnostics/run',
-    { probe },
+  return useApiClient().post<DiagnosticSuiteReport>('/diagnostics/probe', { probe })
+}
+
+export function runSafeDiagnosticAction(action: SafeAdminAction): Promise<SafeAdminActionResult> {
+  return useApiClient().post<SafeAdminActionResult>(
+    '/diagnostics/actions',
+    { action },
     { injectUnlock: true },
   )
+}
+
+export function fetchDiagnosticsBundle(): Promise<DiagnosticBundleReport> {
+  return useApiClient().get<DiagnosticBundleReport>('/diagnostics/bundle', {
+    injectUnlock: true,
+    noDedup: true,
+  })
 }

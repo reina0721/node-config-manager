@@ -9,12 +9,14 @@ description = "Quadrant 3 autonomous system-shell domain: session lifecycle, ove
 
 [dependencies]
 axum.workspace = true
+futures-core = "0.3"
 nodectl-contracts.workspace = true
 nodectl-http.workspace = true
 nodectl-kernel.workspace = true
 nodectl-render.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 utoipa.workspace = true
 
 [lints]

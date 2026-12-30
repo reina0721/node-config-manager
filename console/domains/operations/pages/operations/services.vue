@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { reportApiErrorToast, useJobTracker } from '~/platform/data'
+import { useQueryClient } from '@tanstack/vue-query'
+import { reportApiErrorToast, useJobTracker, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -27,13 +27,13 @@ const restartTarget = ref<string | null>(null)
 const restarting = ref(false)
 const logUnit = ref<string | null>(null)
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: ['nodectl', 'services'],
   queryFn: fetchServices,
   refetchInterval: 10_000,
 })
 
-const logsQuery = useQuery({
+const logsQuery = useScopedQuery({
   queryKey: computed(() => ['nodectl', 'service-logs', logUnit.value]),
   queryFn: () => fetchServiceLogs(logUnit.value!, 120),
   enabled: computed(() => Boolean(logUnit.value)),

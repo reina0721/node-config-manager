@@ -709,12 +709,14 @@ name = "nodectl-dom-admin"
 version = "0.23.1"
 dependencies = [
  "axum",
+ "futures-core",
  "nodectl-contracts",
  "nodectl-http",
  "nodectl-kernel",
  "nodectl-render",
  "serde",
  "serde_json",
+ "tokio",
  "utoipa",
 ]
 
@@ -966,6 +968,7 @@ dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
  "rand",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

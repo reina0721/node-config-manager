@@ -24,13 +24,33 @@ use nodectl_http::{
 };
 use nodectl_kernel::{
     DomainError, HostDiagnostics, HostMode, HostUnit, KernelHost, ShutdownCoordinator,
+    host::Ready as KernelReady,
 };
 use nodectl_sys_host::{
     HostDiagnosticsRunner, HostProcessRunner, HostProvisioner, HostSelfUpdater, HostSystemd,
 };
 use nodectl_sys_store::ReleaseStore;
 use nodectl_tx::ApplyHooks;
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+/// Lightweight store-backed `UpgradeStatusPort` eliminating circular/duplicate `DeployDomain`
+/// construction during static assembly.
+#[cfg(feature = "dom-proxy-access")]
+struct StoreUpgradeStatus {
+    state_dir: PathBuf,
+}
+
+#[cfg(feature = "dom-proxy-access")]
+impl nodectl_contracts::ports::UpgradeStatusPort for StoreUpgradeStatus {
+    fn upgrade_pending(&self) -> bool {
+        self.state_dir.join("admin/version-switch.json").exists()
+    }
+}
 
 /// Explicitly assembled immutable application graph.
 pub struct Assembly {
@@ -41,6 +61,7 @@ pub struct Assembly {
     pub host_diagnostics_port: Arc<dyn HostDiagnosticsPort>,
     pub self_updater: Arc<dyn SelfUpdatePort>,
     pub shutdown: ShutdownCoordinator,
+    pub kernel_host: Mutex<Option<KernelHost<KernelReady>>>,
     pub presets: Vec<Arc<dyn PresetProvider>>,
     pub render_contributors: Vec<Arc<dyn RenderContributor>>,
     pub lifecycle_contributors: Vec<Arc<dyn LifecycleContributor>>,
@@ -243,33 +264,15 @@ impl Assembly {
             dom
         };
 
-        // Pre-construct deploy so `UpgradeStatusPort` can be injected into `dom-proxy-access`
-        // without creating any cross-leaf dependency.
-        #[cfg(feature = "dom-deploy")]
-        let deploy = Arc::new(
-            nodectl_dom_deploy::DeployDomain::new(
-                store.clone(),
-                presets.clone(),
-                collector.downgrade_floors.clone(),
-                collector.render.clone(),
-                key_generator.clone(),
-                Some(Arc::clone(&network)),
-                Some(Arc::clone(&provisioner)),
-                Some(Arc::clone(&systemd)),
-            )
-            .with_dns_tls(dns_tls.clone()),
-        );
-
+        // Construct `ProxyAccessDomain` with a lightweight `StoreUpgradeStatus` port first so
+        // `DeployDomain` is constructed strictly once with the complete set of downgrade floors
+        // and render contributors.
         #[cfg(feature = "dom-proxy-access")]
         let proxy_access = {
-            #[cfg(feature = "dom-deploy")]
-            let upgrade_port: Option<
-                Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>,
-            > = Some(Arc::clone(&deploy) as Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>);
-            #[cfg(not(feature = "dom-deploy"))]
-            let upgrade_port: Option<
-                Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>,
-            > = None;
+            let upgrade_port: Option<Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>> =
+                Some(Arc::new(StoreUpgradeStatus {
+                    state_dir: store.state_dir.clone(),
+                }));
 
             let dom = Arc::new(nodectl_dom_proxy_access::ProxyAccessDomain::new(
                 store.clone(),
@@ -282,8 +285,6 @@ impl Assembly {
             dom
         };
 
-        // Rebuild deploy with the final complete downgrade_floors and render_contributors
-        // (including `dom-proxy-access` Xray client injection and downgrade floor).
         #[cfg(feature = "dom-deploy")]
         let deploy = {
             let dom = Arc::new(
@@ -308,16 +309,19 @@ impl Assembly {
 
         #[cfg(feature = "dom-admin")]
         {
-            let dom = Arc::new(nodectl_dom_admin::AdminShellDomain::new());
+            let dom = Arc::new(nodectl_dom_admin::AdminShellDomain::with_downgrade_floors(
+                collector.downgrade_floors.clone(),
+            ));
             collector.register(dom.as_ref());
             http_contributors.push(Arc::new(nodectl_dom_admin::AdminShellHttpContributor::new(
                 dom,
             )));
         }
 
-        // Validate topological order and build deterministic KernelHost diagnostics!
+        // Validate topological order and retain the live `KernelHost<Ready>` as the runtime
+        // lifecycle governor on `Assembly` for deterministic reverse-topological shutdown.
         let bound_host = KernelHost::build(collector.units)?;
-        let ready_host = bound_host.start(HostMode::OneShot)?;
+        let ready_host = bound_host.start(HostMode::Daemon)?;
         let host_diagnostics = ready_host.diagnostics();
 
         #[cfg(feature = "http-platform")]
@@ -351,6 +355,7 @@ impl Assembly {
             host_diagnostics_port,
             self_updater,
             shutdown,
+            kernel_host: Mutex::new(Some(ready_host)),
             presets,
             render_contributors: collector.render,
             lifecycle_contributors: collector.lifecycle,
@@ -374,6 +379,19 @@ impl Assembly {
             #[cfg(feature = "dom-share")]
             share,
         })
+    }
+
+    /// Stop the retained `KernelHost<Ready>` in reverse-topological LIFO order.
+    pub fn stop_kernel_host(&self, timeout: Duration) -> Result<(), DomainError> {
+        let host = self
+            .kernel_host
+            .lock()
+            .map_err(|_| DomainError::new(nodectl_kernel::ErrorCode::Internal, "kernel_host lock poisoned"))?
+            .take();
+        if let Some(ready) = host {
+            let _stopped = ready.stop(timeout)?;
+        }
+        Ok(())
     }
 
     pub fn default_preset_id(&self) -> String {
@@ -489,6 +507,11 @@ impl Assembly {
     }
 
     #[cfg(feature = "http-platform")]
+    pub fn compute_static_dir_csp_hashes(static_dir: &std::path::Path) -> Vec<String> {
+        nodectl_http::compute_static_dir_csp_hashes(static_dir)
+    }
+
+    #[cfg(feature = "http-platform")]
     pub fn issue_setup_claim(&self) -> Result<String, DomainError> {
         nodectl_http::issue_setup_claim(&self.store)
     }
@@ -564,7 +587,9 @@ impl Assembly {
             }
         };
         let (router, shutdown) = self.admin_router(allowed_origin, development, static_dir);
-        nodectl_http::serve(router, shutdown, nodectl_http::ServerConfig { listen, tls }).await
+        let res = nodectl_http::serve(router, shutdown, nodectl_http::ServerConfig { listen, tls }).await;
+        let stop_res = self.stop_kernel_host(Duration::from_secs(5));
+        res.and(stop_res)
     }
 
     #[cfg(feature = "dom-share")]
@@ -610,7 +635,9 @@ impl Assembly {
     #[cfg(all(feature = "dom-share", unix))]
     pub async fn serve_share(&self, socket_path: &std::path::Path) -> Result<(), DomainError> {
         let (router, shutdown) = self.share_router();
-        nodectl_http::serve_unix(router, shutdown, socket_path).await
+        let res = nodectl_http::serve_unix(router, shutdown, socket_path).await;
+        let stop_res = self.stop_kernel_host(Duration::from_secs(5));
+        res.and(stop_res)
     }
 }
 
@@ -624,11 +651,18 @@ mod tests {
         let app = Assembly::build(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
         assert!(!app.shutdown.is_quiescing());
         assert_eq!(app.host_diagnostics.state, "ready");
+        assert_eq!(app.host_diagnostics.mode, HostMode::Daemon);
+        assert!(
+            app.kernel_host.lock().unwrap().is_some(),
+            "KernelHost<Ready> must be retained on Assembly"
+        );
         assert!(
             app.host_diagnostics
                 .topo_order
                 .contains(&"sys.store".to_owned())
         );
+        app.stop_kernel_host(Duration::from_secs(2)).unwrap();
+        assert!(app.kernel_host.lock().unwrap().is_none());
     }
 
     #[cfg(all(feature = "http-platform", not(feature = "dom-fleet")))]

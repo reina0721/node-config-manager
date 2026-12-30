@@ -47,6 +47,58 @@ use std::{path::PathBuf, sync::Arc};
 use utoipa::OpenApi;
 use uuid::Uuid;
 
+/// RAII guard guaranteeing a started job in `JobRunner` is always finalized on drop,
+/// preventing `JobRunner::is_busy()` leaks if `spawn_background` rejects admission or
+/// the background task panics before finishing.
+struct JobSlotGuard {
+    http: Arc<HttpRuntime>,
+    job_id: String,
+    audit_action: &'static str,
+    disarmed: bool,
+}
+
+impl JobSlotGuard {
+    fn new(http: Arc<HttpRuntime>, job_id: String, audit_action: &'static str) -> Self {
+        Self {
+            http,
+            job_id,
+            audit_action,
+            disarmed: false,
+        }
+    }
+
+    fn finish(mut self, outcome: Result<serde_json::Value, DomainError>) {
+        let ok = outcome.is_ok();
+        if let Ok(mut jobs) = self.http.jobs.lock() {
+            // best-effort: persist terminal job outcome for polling UI.
+            let _ = jobs.finish(&self.job_id, outcome);
+        }
+        // best-effort: append-only audit trail after background job completion.
+        let _ = self.http.audit.append("admin", self.audit_action, ok, None);
+        self.disarmed = true;
+    }
+}
+
+impl Drop for JobSlotGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        if let Ok(mut jobs) = self.http.jobs.lock() {
+            // best-effort: release busy slot when spawn_background fails or task panics.
+            let _ = jobs.finish(
+                &self.job_id,
+                Err(DomainError::new(
+                    ErrorCode::Internal,
+                    "background job terminated before completion",
+                )),
+            );
+        }
+        // best-effort: record abnormal job termination in audit trail.
+        let _ = self.http.audit.append("admin", self.audit_action, false, None);
+    }
+}
+
 fn default_reference_client() -> ReferenceClient {
     ReferenceClient {
         binary: PathBuf::from("nodectl"),
@@ -615,8 +667,10 @@ async fn handle_config_apply(
     let http_bg = Arc::clone(&http);
     let domain_bg = Arc::clone(&state.domain);
     let jid_bg = job_id.clone();
+    let job_guard = JobSlotGuard::new(Arc::clone(&http), job_id.clone(), "config_apply");
 
     if let Err(err) = http.blocking.spawn_background(move || {
+        let _guard = job_guard;
         let mark_step = |step: &str, status: JobStepStatus, detail: Option<String>| {
             if let Ok(mut jobs) = http_bg.jobs.lock() {
                 // best-effort: progress telemetry update for polling UI.
@@ -684,29 +738,14 @@ async fn handle_config_apply(
             }))
         })();
 
-        match outcome {
-            Ok(val) => {
-                if let Ok(mut jobs) = http_bg.jobs.lock() {
-                    // best-effort: persist terminal job outcome for polling UI.
-                    let _ = jobs.finish(&jid_bg, Ok(val));
-                }
-                // best-effort: append-only audit trail after transaction commit.
-                let _ = http_bg.audit.append("admin", "config_apply", true, None);
-            }
-            Err(err) => {
-                mark_step(
-                    "transaction_apply",
-                    JobStepStatus::Failed,
-                    Some(err.detail.clone()),
-                );
-                if let Ok(mut jobs) = http_bg.jobs.lock() {
-                    // best-effort: persist terminal job outcome for polling UI.
-                    let _ = jobs.finish(&jid_bg, Err(err));
-                }
-                // best-effort: append-only audit trail.
-                let _ = http_bg.audit.append("admin", "config_apply", false, None);
-            }
+        if let Err(ref err) = outcome {
+            mark_step(
+                "transaction_apply",
+                JobStepStatus::Failed,
+                Some(err.detail.clone()),
+            );
         }
+        _guard.finish(outcome);
     }) {
         return error_response(err);
     }
@@ -1737,8 +1776,10 @@ async fn handle_dns_provision(
     let job_id = job.id.clone();
     let bg_http = Arc::clone(&http);
     let bg_job_id = job_id.clone();
+    let job_guard = JobSlotGuard::new(Arc::clone(&http), job_id.clone(), "dns_provision");
 
     if let Err(err) = http.blocking.spawn_background(move || {
+        let guard = job_guard;
         let cfg = validated.config();
         let cf_token = std::fs::read_to_string(cred_dir.join("cloudflare-token"))
             .ok()
@@ -1818,13 +1859,7 @@ async fn handle_dns_provision(
                 "console_url": format!("https://{}/nc/", cfg.node.domain),
             }))
         });
-        let ok = final_res.is_ok();
-        if let Ok(mut jobs) = bg_http.jobs.lock() {
-            // best-effort: persist terminal job outcome for polling UI.
-            let _ = jobs.finish(&bg_job_id, final_res);
-        }
-        // best-effort: append-only audit trail.
-        let _ = bg_http.audit.append("admin", "dns_provision", ok, None);
+        guard.finish(final_res);
     }) {
         return error_response(err);
     }
@@ -1956,5 +1991,57 @@ impl DomainHttpContributor for DeployHttpContributor {
 
     fn openapi(&self) -> utoipa::openapi::OpenApi {
         DeployApiDoc::openapi()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodectl_contracts::OriginPolicy;
+    use nodectl_http::StaticManagedUnits;
+    use nodectl_sys_store::ReleaseStore;
+
+    #[test]
+    fn job_slot_guard_releases_busy_slot_when_spawn_background_rejects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let http = Arc::new(HttpRuntime::new(
+            store,
+            OriginPolicy::parse("http://127.0.0.1:3100", true),
+            true,
+            Vec::new(),
+            "generic".into(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Arc::new(StaticManagedUnits::new(Vec::<String>::new())),
+        ));
+
+        let job_id = {
+            let mut jobs = http.jobs.lock().unwrap();
+            jobs.start_with_steps("dns_tls_provision", &["verify_token"])
+                .unwrap()
+                .id
+        };
+        assert!(http.jobs.lock().unwrap().is_busy());
+
+        // Begin quiesce so `BlockingPool::spawn_background` rejects admission with `Busy`.
+        http.shutdown.begin_quiesce();
+        let guard = JobSlotGuard::new(Arc::clone(&http), job_id.clone(), "dns_provision");
+        let spawn_err = http
+            .blocking
+            .spawn_background(move || {
+                let _g = guard;
+            })
+            .unwrap_err();
+        assert_eq!(spawn_err.code, ErrorCode::Busy);
+
+        // RAII drop of closure + guard must have finalized the job so `is_busy()` never leaks.
+        let jobs = http.jobs.lock().unwrap();
+        assert!(!jobs.is_busy(), "JobRunner::is_busy() must not leak after spawn failure");
+        let rec = jobs.get(&job_id).unwrap();
+        assert!(rec.finished.is_some());
+        assert_eq!(rec.ok, Some(false));
     }
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { useQueryClient } from '@tanstack/vue-query'
 import { HighSecSessionBanner } from '~/platform/auth'
-import { reportApiErrorToast } from '~/platform/data'
+import { reportApiErrorToast, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -21,7 +21,7 @@ const { t } = useConsoleI18n()
 const toast = useToast()
 const queryClient = useQueryClient()
 
-const query = useQuery({
+const query = useScopedQuery({
   queryKey: ['nodectl', 'share-status'],
   queryFn: fetchShareStatus,
 })

@@ -262,6 +262,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/diagnostics/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_diagnostics_actions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/diagnostics/bundle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_diagnostics_bundle"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/diagnostics/logs": {
         parameters: {
             query?: never;
@@ -272,6 +304,38 @@ export interface paths {
         get: operations["handle_diagnostics_logs"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/diagnostics/logs/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_diagnostics_logs_stream"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/diagnostics/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_diagnostics_probe"];
         delete?: never;
         options?: never;
         head?: never;
@@ -966,6 +1030,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/versions/last-result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_versions_last_result"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/versions/upgrade": {
         parameters: {
             query?: never;
@@ -1288,6 +1368,28 @@ export interface components {
         DeviceProfileResponse: {
             data: components["schemas"]["DeviceProfileData"];
         };
+        DiagnosticActionRequest: {
+            action: components["schemas"]["SafeAdminAction"];
+        };
+        /** @description Double-redacted diagnostic support bundle containing doctor summary, config, services, and logs. */
+        DiagnosticBundleReport: {
+            doctor_summary: components["schemas"]["DiagnosticSuiteReport"];
+            /** Format: int64 */
+            generated_at: number;
+            logs: components["schemas"]["DiagnosticLogReport"][];
+            redacted_config: string;
+            services_summary: string;
+            version: string;
+        };
+        /** @description Single Server-Sent Event payload emitted by `GET /diagnostics/logs/stream`. */
+        DiagnosticLogEvent: {
+            line: string;
+            /** Format: int64 */
+            seq: number;
+            source: string;
+            /** Format: int64 */
+            timestamp: number;
+        };
         /** @description Bounded, redacted log tail returned by `GET /diagnostics/logs`. */
         DiagnosticLogReport: {
             available_sources: string[];
@@ -1314,7 +1416,7 @@ export interface components {
         DiagnosticRunRequest: {
             probe: components["schemas"]["DiagnosticProbeKind"];
         };
-        /** @description Aggregated result returned by `POST /diagnostics/run`. */
+        /** @description Aggregated result returned by `POST /diagnostics/run` and `POST /diagnostics/probe`. */
         DiagnosticSuiteReport: {
             ok: boolean;
             probe: components["schemas"]["DiagnosticProbeKind"];
@@ -1840,6 +1942,25 @@ export interface components {
             xray_user: string;
         };
         /**
+         * @description Typed, allowlisted administrative recovery & inspection actions executed strictly via argv.
+         * @enum {string}
+         */
+        SafeAdminAction: "nginx_test_and_reload" | "xray_config_test" | "dump_nft_rules" | "inspect_warp_routing" | "verify_acme_cert" | "flush_share_cache";
+        /** @description Structured result of executing a typed `SafeAdminAction`. */
+        SafeAdminActionResult: {
+            action: components["schemas"]["SafeAdminAction"];
+            /** Format: int64 */
+            duration_ms: number;
+            /** Format: int32 */
+            exit_code: number;
+            ok: boolean;
+            /** Format: int64 */
+            ran_at: number;
+            stderr: string;
+            stdout: string;
+            summary: string;
+        };
+        /**
          * @description Generic, operator-inspectable and customizable safety policy.
          *
          *     Presets supply sensible defaults while operators retain full visibility and control.
@@ -1855,8 +1976,25 @@ export interface components {
         };
         /** @enum {string} */
         Security: "none" | "tls" | "reality";
+        SelfUpdateLastResultResponse: {
+            has_result: boolean;
+            result?: null | components["schemas"]["SelfUpdateResultDto"];
+        };
         SelfUpdateRequest: {
+            force_downgrade_confirmed?: boolean;
             target_version?: string | null;
+        };
+        SelfUpdateResultDto: {
+            doctor_ok: boolean;
+            /** Format: int64 */
+            finished_at: number;
+            from_version: string;
+            ok: boolean;
+            outcome: string;
+            reason?: string | null;
+            rolled_back: boolean;
+            target_tag: string;
+            to_version: string;
         };
         ServiceInfo: {
             active: boolean;
@@ -2694,6 +2832,91 @@ export interface operations {
             };
         };
     };
+    handle_diagnostics_actions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagnosticActionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SafeAdminActionResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_diagnostics_bundle: {
+        parameters: {
+            query?: {
+                /** @description Output format: json (default) or tar */
+                format?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticBundleReport"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     handle_diagnostics_logs: {
         parameters: {
             query: {
@@ -2714,6 +2937,88 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiagnosticLogReport"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_diagnostics_logs_stream: {
+        parameters: {
+            query: {
+                /** @description Allowlisted log source (e.g. journal:nginx, file:nginx-error) */
+                source: string;
+                /** @description Initial number of redacted log lines (1-200, default 50) */
+                lines?: number;
+                /** @description Emit initial redacted batch and close immediately */
+                once?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-Sent Events stream of redacted log lines */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticLogEvent"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_diagnostics_probe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagnosticRunRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticSuiteReport"];
                 };
             };
             400: {
@@ -2764,14 +3069,6 @@ export interface operations {
                 };
             };
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiErrorResponse"];
-                };
-            };
-            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3316,6 +3613,14 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4115,6 +4420,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateCheckResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_versions_last_result: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfUpdateLastResultResponse"];
                 };
             };
             401: {

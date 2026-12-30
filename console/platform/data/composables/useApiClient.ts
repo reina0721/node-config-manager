@@ -1,4 +1,5 @@
 import {
+  StepUpCancelledError,
   createNodectlClient,
   isApiError,
   type NodectlClient,
@@ -40,12 +41,33 @@ export function useApiClient(): NodectlClient {
 }
 
 export function reportApiErrorToast(err: unknown, fallback?: string): void {
+  if (err instanceof StepUpCancelledError) {
+    return
+  }
   const toast = useToast()
   if (isApiError(err)) {
-    const title = translateErrorCode(err.code, err.message || fallback)
+    const title = translateErrorCode(err.code, err.message || fallback, err.params)
+    const parts: string[] = []
+    if (err.fieldErrors && err.fieldErrors.length > 0) {
+      parts.push(
+        err.fieldErrors
+          .map(fe => (fe.field ? `${fe.field}: ${fe.message}` : fe.message))
+          .join(' · '),
+      )
+    }
     const rawDetail = err.message?.trim()
-    const detail = rawDetail && rawDetail !== err.code && rawDetail !== title ? rawDetail : undefined
-    toast.error(title, detail)
+    if (rawDetail && rawDetail !== err.code && rawDetail !== title) {
+      parts.push(rawDetail)
+    }
+    if (err.params && Object.keys(err.params).length > 0 && parts.length === 0) {
+      const unresolved = Object.entries(err.params)
+        .filter(([, val]) => !title.includes(String(val)))
+        .map(([k, val]) => `${k}=${val}`)
+      if (unresolved.length > 0) {
+        parts.push(unresolved.join(', '))
+      }
+    }
+    toast.error(title, parts.length > 0 ? parts.join(' — ') : undefined)
     return
   }
   toast.error(err instanceof Error ? err.message : (fallback ?? 'Request failed'))

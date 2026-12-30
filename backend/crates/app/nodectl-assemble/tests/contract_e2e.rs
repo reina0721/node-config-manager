@@ -1088,7 +1088,7 @@ async fn autonomous_domains_end_to_end_fleet_proxy_access_share_backups_and_arch
             .any(|s| s["id"] == snap_id)
     );
 
-    // 7. Diagnostics logs allowlist + Step-Up protected diagnostic probe runner!
+    // 7. Diagnostics logs allowlist, read-only probes (AuthedRead), SSE stream, safe actions & bundle (StepUpWrite), and StepUpWrite on POST /operations!
     let (st_dl_bad, _, dl_bad) = req_json(
         addr,
         "GET",
@@ -1111,20 +1111,94 @@ async fn autonomous_domains_end_to_end_fleet_proxy_access_share_backups_and_arch
     assert_eq!(st_dl_ok, 200);
     assert_eq!(dl_ok["source"], "file:nginx-error");
 
+    // Read-only probe works with AuthedRead ONLY (no X-Unlock-Ticket required).
+    let (st_dp_ok, _, dp_ok) = req_json(
+        addr,
+        "POST",
+        "/nc/api/diagnostics/probe",
+        &[("Cookie", &cookie)],
+        Some(r#"{"probe":"host_info"}"#),
+    )
+    .await;
+    assert_eq!(st_dp_ok, 200);
+    assert_eq!(dp_ok["probe"], "host_info");
+
     let (st_dr_ok, _, dr_ok) = req_json(
         addr,
         "POST",
         "/nc/api/diagnostics/run",
-        &[
-            ("Origin", "http://127.0.0.1"),
-            ("Cookie", &cookie),
-            ("X-CSRF-Token", &csrf),
-            ("X-Unlock-Ticket", &ticket),
-        ],
+        &[("Cookie", &cookie)],
         Some(r#"{"probe":"host_info"}"#),
     )
     .await;
     assert_eq!(st_dr_ok, 200);
     assert_eq!(dr_ok["probe"], "host_info");
     assert_eq!(dr_ok["results"].as_array().unwrap().len(), 1);
+
+    // SSE log stream emits X-Accel-Buffering: no and text/event-stream.
+    let (st_sse, sse_hdrs, _) = req_json(
+        addr,
+        "GET",
+        "/nc/api/diagnostics/logs/stream?source=file:nginx-error&lines=10&once=true",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_sse, 200);
+    assert!(
+        sse_hdrs
+            .iter()
+            .any(|(k, v)| k == "x-accel-buffering" && v == "no"),
+        "SSE stream must disable nginx proxy buffering"
+    );
+    assert!(
+        sse_hdrs
+            .iter()
+            .any(|(k, v)| k == "content-type" && v.contains("text/event-stream"))
+    );
+
+    // Safe admin actions & bundle require StepUpWrite (rejected without unlock ticket, allowed with ticket).
+    let (st_act_ok, _, act_ok) = req_json(
+        addr,
+        "POST",
+        "/nc/api/diagnostics/actions",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+            ("X-Unlock-Ticket", &ticket),
+        ],
+        Some(r#"{"action":"inspect_warp_routing"}"#),
+    )
+    .await;
+    assert_eq!(st_act_ok, 200);
+    assert_eq!(act_ok["action"], "inspect_warp_routing");
+
+    let (st_bun_ok, _, bun_ok) = req_json(
+        addr,
+        "GET",
+        "/nc/api/diagnostics/bundle",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+            ("X-Unlock-Ticket", &ticket),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st_bun_ok, 200);
+    assert!(bun_ok["doctor_summary"].is_object());
+
+    // GET /versions/last-result works with AuthedRead.
+    let (st_lr, _, lr) = req_json(
+        addr,
+        "GET",
+        "/nc/api/versions/last-result",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_lr, 200);
+    assert_eq!(lr["has_result"], false);
 }
