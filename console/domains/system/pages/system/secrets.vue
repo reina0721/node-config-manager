@@ -91,7 +91,7 @@ async function confirmRotate() {
 </script>
 
 <template>
-  <DkWorkPage :title="t('system.secrets.title')" :description="t('system.secrets.description')">
+  <DkWorkPage wide :title="t('system.secrets.title')" :description="t('system.secrets.description')">
     <template #actions>
       <DkButton
         v-if="auth.stepUpUnlocked.value"
@@ -188,7 +188,10 @@ async function confirmRotate() {
       :open="Boolean(rotateTarget)"
       :title="t('system.secrets.rotateDialogTitle')"
       :description="t('system.secrets.rotateDialogDesc', { key: rotateTarget?.key ?? '' })"
-      :confirm-text="rotateTarget?.key ?? 'rotate'"
+      :confirm-keyword="rotateTarget?.key ?? 'rotate'"
+      :require-reason="false"
+      :confirm-label="t('system.secrets.rotateAction')"
+      :cancel-label="t('system.common.cancel')"
       :loading="rotating"
       @update:open="v => { if (!v) rotateTarget = null }"
       @confirm="confirmRotate"

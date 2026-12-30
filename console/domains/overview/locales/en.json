@@ -19,6 +19,8 @@
       "memory": "Memory"
     },
     "detail": {
+      "telemetryTitle": "Host Telemetry",
+      "telemetryDesc": "Real-time CPU, memory, disk, and network counters · Uptime {uptime}",
       "version": "Engine Version",
       "release": "Current Release",
       "disk": "Disk Usage",
@@ -26,12 +28,22 @@
       "uptime": "Host Uptime"
     },
     "services": {
+      "cardTitle": "Managed Systemd Units",
+      "cardDesc": "Live state of core proxy and web services",
+      "stateActive": "Active",
+      "stateInactive": "Inactive",
+      "stateFailed": "Failed",
+      "stateActivating": "Starting",
       "emptyTitle": "No managed services running",
       "emptyDesc": "Once deployed on Linux, nginx, xray, and usque systemd units will report live status here."
     },
     "checks": {
       "title": "Host Health Checks",
       "desc": "Live verification of release pointers, TLS certificates, and runtime components",
+      "compConfig": "Node Configuration",
+      "compTls": "TLS Certificate",
+      "compShare": "Share Distribution (/nodes/)",
+      "compService": "Service · {name}",
       "pass": "OK",
       "warn": "Action Needed"
     },

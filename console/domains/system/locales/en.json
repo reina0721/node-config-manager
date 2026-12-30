@@ -2,6 +2,7 @@
   "system": {
     "common": {
       "refresh": "Refresh",
+      "cancel": "Cancel",
       "configured": "Configured",
       "notConfigured": "Not configured",
       "enabled": "Enabled",
@@ -86,6 +87,8 @@
       "managedRouting": "Managed Routing",
       "defaultRouting": "Default Rules",
       "browserAccess": "Browser Access",
+      "encryptedBadge": "VLESS Encrypted",
+      "standardBadge": "Standard Compatible",
       "renderedTitle": "Rendered xray.json (Read-Only)"
     },
     "openapi": {

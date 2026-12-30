@@ -19,6 +19,8 @@
       "memory": "内存占用"
     },
     "detail": {
+      "telemetryTitle": "宿主机实时遥测",
+      "telemetryDesc": "CPU、内存、磁盘与网络实时指标 · 已运行 {uptime}",
       "version": "引擎版本",
       "release": "当前发布版本",
       "disk": "磁盘使用",
@@ -26,12 +28,22 @@
       "uptime": "宿主机运行时长"
     },
     "services": {
+      "cardTitle": "受管 Systemd 服务",
+      "cardDesc": "核心代理与控制台守护进程实时状态",
+      "stateActive": "运行中",
+      "stateInactive": "未运行",
+      "stateFailed": "异常",
+      "stateActivating": "启动中",
       "emptyTitle": "尚无运行中的受管服务",
       "emptyDesc": "完成节点部署后，nginx、xray、usque 等 systemd 服务状态将实时上报于此。"
     },
     "checks": {
       "title": "宿主机健康检查",
       "desc": "实时校验发布指针、TLS 证书与核心运行时组件状态",
+      "compConfig": "节点配置",
+      "compTls": "TLS 正式证书",
+      "compShare": "订阅分发 (/nodes/)",
+      "compService": "受管服务 · {name}",
       "pass": "正常",
       "warn": "待处理"
     },

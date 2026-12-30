@@ -222,11 +222,12 @@ async function onConfirmRevokeDevice() {
           </DkBadge>
         </template>
         <DkKeyValue
+          :columns="2"
           :items="[
             { key: 'enabled', label: t('access.clients.gatewayStatus'), value: payload?.enabled ? t('access.clients.gatewayRunning') : t('access.clients.gatewayStopped') },
-            { key: 'ttl', label: t('access.clients.ttlLabel'), value: `${payload?.ttl_seconds ?? 604800}s` },
-            { key: 'users', label: t('access.clients.usersCountLabel'), value: String(accounts.length) },
-            { key: 'sessions', label: t('access.clients.sessionsCountLabel'), value: String(payload?.active_session_count ?? 0) },
+            { key: 'ttl', label: t('access.clients.ttlLabel'), value: `${payload?.ttl_seconds ?? 604800}s`, mono: true },
+            { key: 'users', label: t('access.clients.usersCountLabel'), value: String(accounts.length), tabular: true },
+            { key: 'sessions', label: t('access.clients.sessionsCountLabel'), value: String(payload?.active_session_count ?? 0), tabular: true },
           ]"
         />
       </DkSettingGroup>
@@ -320,13 +321,13 @@ async function onConfirmRevokeDevice() {
         <DkSettingRow :title="t('access.clients.deviceLimitLabel')">
           <DkField v-model="newDeviceLimit" type="number" />
         </DkSettingRow>
-        <div class="nc-dialog-actions">
-          <DkButton variant="text" @click="createAccountOpen = false">{{ t('access.clients.cancelAction') }}</DkButton>
-          <DkButton variant="filled" :loading="busy" @click="onCreateAccount">
-            {{ t('access.clients.createAccountAction') }}
-          </DkButton>
-        </div>
       </div>
+      <template #footer>
+        <DkButton variant="text" @click="createAccountOpen = false">{{ t('access.clients.cancelAction') }}</DkButton>
+        <DkButton variant="filled" :loading="busy" @click="onCreateAccount">
+          {{ t('access.clients.createAccountAction') }}
+        </DkButton>
+      </template>
     </DkDialog>
 
     <DkDialog
@@ -338,13 +339,13 @@ async function onConfirmRevokeDevice() {
         <DkSettingRow :title="t('access.clients.deviceLabelInput')">
           <DkField v-model="newDeviceLabel" placeholder="MacBook Pro" />
         </DkSettingRow>
-        <div class="nc-dialog-actions">
-          <DkButton variant="text" @click="deviceDialogAccount = null">{{ t('access.clients.cancelAction') }}</DkButton>
-          <DkButton variant="filled" :loading="busy" @click="onRegisterDevice">
-            {{ t('access.clients.addDeviceAction') }}
-          </DkButton>
-        </div>
       </div>
+      <template #footer>
+        <DkButton variant="text" @click="deviceDialogAccount = null">{{ t('access.clients.cancelAction') }}</DkButton>
+        <DkButton variant="filled" :loading="busy" @click="onRegisterDevice">
+          {{ t('access.clients.addDeviceAction') }}
+        </DkButton>
+      </template>
     </DkDialog>
 
     <DkDialog
@@ -362,7 +363,10 @@ async function onConfirmRevokeDevice() {
       :open="Boolean(deleteAccountTarget)"
       :title="t('access.clients.deleteAccountTitle')"
       :description="t('access.clients.deleteAccountDesc', { username: deleteAccountTarget?.username ?? '' })"
-      :confirm-text="deleteAccountTarget?.username ?? 'delete'"
+      :confirm-keyword="deleteAccountTarget?.username ?? 'delete'"
+      :require-reason="false"
+      :confirm-label="t('access.clients.deleteAction')"
+      :cancel-label="t('access.clients.cancelAction')"
       :loading="busy"
       @update:open="v => { if (!v) deleteAccountTarget = null }"
       @confirm="onConfirmDeleteAccount"
@@ -372,7 +376,10 @@ async function onConfirmRevokeDevice() {
       :open="Boolean(revokeDeviceTarget)"
       :title="t('access.clients.revokeDeviceTitle')"
       :description="t('access.clients.revokeDeviceDesc', { label: revokeDeviceTarget?.label || revokeDeviceTarget?.id || '' })"
-      :confirm-text="revokeDeviceTarget?.label || 'revoke'"
+      :confirm-keyword="revokeDeviceTarget?.label || 'revoke'"
+      :require-reason="false"
+      :confirm-label="t('access.clients.revokeAction')"
+      :cancel-label="t('access.clients.cancelAction')"
       :loading="busy"
       @update:open="v => { if (!v) revokeDeviceTarget = null }"
       @confirm="onConfirmRevokeDevice"
@@ -396,11 +403,5 @@ async function onConfirmRevokeDevice() {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-.nc-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
 }
 </style>

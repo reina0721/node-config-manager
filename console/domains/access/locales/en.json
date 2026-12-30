@@ -29,6 +29,9 @@
       "vlessEncryptionLabel": "VLESS Encryption Mode",
       "vlessEncryptedDesc": "ML-KEM encryption enabled",
       "vlessCompatDesc": "Standard mode (maximum Clash / Mihomo compatibility)",
+      "vlessEncryptedBadge": "ML-KEM Encrypted",
+      "vlessCompatBadge": "Standard Compatible",
+      "pqSafeBadge": "PQ-Safe",
       "fingerprintLabel": "REALITY Fingerprints"
     },
     "clients": {

@@ -67,6 +67,38 @@ const uptimeFormatted = computed(() => {
   const mins = Math.floor((secs % 3600) / 60)
   return days > 0 ? `${days}d ${hours}h ${mins}m` : `${hours}h ${mins}m`
 })
+
+function serviceStateLabel(state: string): string {
+  switch (state) {
+    case 'active':
+      return t('overview.services.stateActive')
+    case 'inactive':
+      return t('overview.services.stateInactive')
+    case 'failed':
+      return t('overview.services.stateFailed')
+    case 'activating':
+    case 'reloading':
+      return t('overview.services.stateActivating')
+    default:
+      return state
+  }
+}
+
+function checkComponentLabel(component: string): string {
+  switch (component) {
+    case 'configuration':
+      return t('overview.checks.compConfig')
+    case 'tls_certificate':
+      return t('overview.checks.compTls')
+    case 'share':
+      return t('overview.checks.compShare')
+    default:
+      if (component.startsWith('service:')) {
+        return t('overview.checks.compService', { name: component.slice('service:'.length) })
+      }
+      return component
+  }
+}
 </script>
 
 <template>
@@ -76,7 +108,7 @@ const uptimeFormatted = computed(() => {
         {{ t('overview.page.refresh') }}
       </DkButton>
       <DkButton variant="filled" icon="download" @click="router.push('/access/clients-export')">
-        Clash / Xray
+        {{ t('overview.quick.exportAction') }}
       </DkButton>
     </template>
 
@@ -111,30 +143,33 @@ const uptimeFormatted = computed(() => {
       <DkExtensionSlot point-id="overview.kpi.cards@1" layout="grid" />
 
       <div class="nc-overview-grid">
-        <DkSettingGroup icon="activity" :title="t('overview.page.title')" :description="uptimeFormatted">
+        <DkSettingGroup
+          icon="activity"
+          :title="t('overview.detail.telemetryTitle')"
+          :description="t('overview.detail.telemetryDesc', { uptime: uptimeFormatted })"
+        >
           <div class="nc-meters">
             <DkMeter :label="t('overview.kpi.cpu')" :value="cpuPct" :max="100" />
             <DkMeter :label="`${t('overview.kpi.memory')} (${memSummary})`" :value="memPct" :max="100" />
             <DkMeter :label="`${t('overview.detail.disk')} (${diskSummary})`" :value="diskPct" :max="100" />
           </div>
           <DkKeyValue
+            :columns="2"
             :items="[
-              { key: 'version', label: t('overview.detail.version'), value: data?.version || '—' },
-              { key: 'release', label: t('overview.detail.release'), value: data?.deployed_release?.slice(0, 16) || t('overview.kpi.undeployed') },
-              { key: 'network', label: t('overview.detail.network'), value: netSummary },
-              { key: 'uptime', label: t('overview.detail.uptime'), value: uptimeFormatted },
+              { key: 'version', label: t('overview.detail.version'), value: data?.version || '—', mono: true },
+              { key: 'release', label: t('overview.detail.release'), value: data?.deployed_release?.slice(0, 16) || t('overview.kpi.undeployed'), mono: true },
+              { key: 'network', label: t('overview.detail.network'), value: netSummary, tabular: true },
+              { key: 'uptime', label: t('overview.detail.uptime'), value: uptimeFormatted, tabular: true },
             ]"
           />
         </DkSettingGroup>
 
-        <DkElevatedCard padding="lg" class="nc-services-card">
-          <div class="nc-card-head">
-            <DkIcon name="server" :size="18" />
-            <h3>Systemd</h3>
+        <DkSettingGroup icon="server" :title="t('overview.services.cardTitle')" :description="t('overview.services.cardDesc')">
+          <template #actions>
             <DkButton variant="text" size="sm" @click="router.push('/operations/services')">
               {{ t('overview.page.manageServices') }}
             </DkButton>
-          </div>
+          </template>
           <div v-if="data?.services.length" class="nc-svc-list">
             <DkTonalRow
               v-for="svc in data.services"
@@ -142,8 +177,8 @@ const uptimeFormatted = computed(() => {
               :label="svc.name"
               :description="svc.sub_state"
             >
-              <DkBadge :tone="svc.active ? 'success' : 'warning'" size="sm">
-                {{ svc.active_state }}
+              <DkBadge :tone="svc.active ? 'success' : svc.active_state === 'failed' ? 'danger' : 'warning'" size="sm">
+                {{ serviceStateLabel(svc.active_state) }}
               </DkBadge>
             </DkTonalRow>
           </div>
@@ -153,7 +188,7 @@ const uptimeFormatted = computed(() => {
             :title="t('overview.services.emptyTitle')"
             :description="t('overview.services.emptyDesc')"
           />
-        </DkElevatedCard>
+        </DkSettingGroup>
       </div>
 
       <DkSettingGroup
@@ -166,7 +201,7 @@ const uptimeFormatted = computed(() => {
           <DkTonalRow
             v-for="chk in data.checks"
             :key="chk.component"
-            :label="chk.component"
+            :label="checkComponentLabel(chk.component)"
             :description="chk.summary"
           >
             <DkBadge :tone="chk.ok ? 'success' : 'warning'" size="sm">
@@ -215,11 +250,6 @@ const uptimeFormatted = computed(() => {
   flex-direction: column;
   gap: 12px;
   margin-bottom: 14px;
-}
-.nc-services-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
 }
 .nc-card-head {
   display: flex;

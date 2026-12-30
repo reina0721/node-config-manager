@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import { reportApiErrorToast } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
-import { DkButton, DkElevatedCard, DkField, DkGrid, DkKeyValue, DkSegmentedControl, DkWorkPage } from '~/ui'
+import {
+  DkBadge,
+  DkButton,
+  DkField,
+  DkGrid,
+  DkKeyValue,
+  DkSegmentedControl,
+  DkSettingGroup,
+  DkWorkPage,
+} from '~/ui'
 import { ref } from 'vue'
 import { matchRoute, type RoutingMatchResponse } from '../../api/trafficApi.ts'
 
@@ -39,7 +48,11 @@ async function simulate() {
 
 <template>
   <DkWorkPage :title="t('traffic.routing.title')" :description="t('traffic.routing.description')">
-    <DkElevatedCard>
+    <DkSettingGroup
+      icon="git-branch"
+      :title="t('traffic.routing.inputTitle')"
+      :description="t('traffic.routing.inputDesc')"
+    >
       <DkGrid :columns="2" gap="md">
         <DkField v-model="inbound" :label="t('traffic.routing.inbound')" />
         <DkField v-model="domain" :label="t('traffic.routing.domain')" />
@@ -56,17 +69,27 @@ async function simulate() {
           {{ t('traffic.routing.simulate') }}
         </DkButton>
       </div>
-    </DkElevatedCard>
+    </DkSettingGroup>
 
-    <DkElevatedCard v-if="result">
+    <DkSettingGroup
+      v-if="result"
+      icon="check-circle"
+      :title="t('traffic.routing.resultTitle')"
+    >
+      <template #badge>
+        <DkBadge :tone="result.outbound === 'block' ? 'danger' : 'success'" size="sm">
+          {{ result.outbound }}
+        </DkBadge>
+      </template>
       <DkKeyValue
+        :columns="2"
         :items="[
-          { key: 'outbound', label: t('traffic.routing.outbound'), value: result.outbound },
+          { key: 'outbound', label: t('traffic.routing.outbound'), value: result.outbound, mono: true },
           { key: 'rule', label: t('traffic.routing.rule'), value: result.rule_name || t('traffic.routing.defaultRule') },
-          ...(result.matched_rule ? [{ key: 'rule_id', label: t('traffic.routing.ruleId'), value: result.matched_rule }] : []),
+          ...(result.matched_rule ? [{ key: 'rule_id', label: t('traffic.routing.ruleId'), value: result.matched_rule, mono: true }] : []),
         ]"
       />
-    </DkElevatedCard>
+    </DkSettingGroup>
   </DkWorkPage>
 </template>
 
@@ -77,6 +100,6 @@ async function simulate() {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
-  margin-top: 16px;
+  margin-top: 6px;
 }
 </style>

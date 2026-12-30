@@ -37,18 +37,26 @@ const payload = computed(() => query.data.value?.data)
       </DkButton>
     </template>
 
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkSettingGroup
         icon="globe"
         :title="t('traffic.nodes.topologyTitle')"
         :description="t('traffic.nodes.topologyDesc')"
       >
         <DkKeyValue
+          :columns="2"
           :items="[
-            { key: 'domain', label: t('traffic.nodes.primaryDomain'), value: payload?.domain || '—' },
-            { key: 'reality', label: t('traffic.nodes.realityDomain'), value: payload?.reality_domain || '—' },
-            { key: 'ipv4', label: t('traffic.nodes.publicIpv4'), value: payload?.ipv4 || '—' },
-            { key: 'ipv6', label: t('traffic.nodes.publicIpv6'), value: payload?.ipv6 || t('traffic.common.notConfigured') },
+            { key: 'domain', label: t('traffic.nodes.primaryDomain'), value: payload?.domain || '—', mono: true },
+            { key: 'reality', label: t('traffic.nodes.realityDomain'), value: payload?.reality_domain || '—', mono: true },
+            { key: 'ipv4', label: t('traffic.nodes.publicIpv4'), value: payload?.ipv4 || '—', mono: true },
+            { key: 'ipv6', label: t('traffic.nodes.publicIpv6'), value: payload?.ipv6 || t('traffic.common.notConfigured'), mono: true },
           ]"
         />
       </DkSettingGroup>

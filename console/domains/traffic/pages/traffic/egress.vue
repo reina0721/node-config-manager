@@ -46,12 +46,13 @@ const payload = computed(() => query.data.value?.data)
     >
       <DkSettingGroup icon="network" :title="t('traffic.egress.hostTitle')">
         <DkKeyValue
+          :columns="3"
           :items="[
-            { key: 'ipv4', label: t('traffic.egress.publicIpv4'), value: payload?.ipv4 || '—' },
-            { key: 'ipv6', label: t('traffic.egress.publicIpv6'), value: payload?.ipv6 || t('traffic.common.disabled') },
-            { key: 'http', label: t('traffic.egress.httpPort'), value: String(payload?.ports?.http ?? 80) },
-            { key: 'https', label: t('traffic.egress.httpsPort'), value: String(payload?.ports?.https ?? 443) },
-            { key: 'reality', label: t('traffic.egress.realityPort'), value: String(payload?.ports?.reality ?? 8443) },
+            { key: 'ipv4', label: t('traffic.egress.publicIpv4'), value: payload?.ipv4 || '—', mono: true },
+            { key: 'ipv6', label: t('traffic.egress.publicIpv6'), value: payload?.ipv6 || t('traffic.common.disabled'), mono: true },
+            { key: 'http', label: t('traffic.egress.httpPort'), value: String(payload?.ports?.http ?? 80), mono: true },
+            { key: 'https', label: t('traffic.egress.httpsPort'), value: String(payload?.ports?.https ?? 443), mono: true },
+            { key: 'reality', label: t('traffic.egress.realityPort'), value: String(payload?.ports?.reality ?? 8443), mono: true },
           ]"
         />
       </DkSettingGroup>

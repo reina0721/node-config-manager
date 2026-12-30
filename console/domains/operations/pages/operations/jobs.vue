@@ -38,6 +38,46 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
   if (ok === false) return 'danger'
   return 'info'
 }
+
+function jobKindLabel(kind: string): string {
+  switch (kind) {
+    case 'dns_tls_provision':
+      return t('operations.jobs.kindDnsProvision')
+    case 'config_apply':
+      return t('operations.jobs.kindConfigApply')
+    case 'config_check':
+      return t('operations.jobs.kindConfigCheck')
+    case 'config_rollback':
+      return t('operations.jobs.kindConfigRollback')
+    case 'backup_restore':
+      return t('operations.jobs.kindBackupRestore')
+    case 'setup_initialize':
+      return t('operations.jobs.kindSetupInit')
+    case 'op_restart':
+      return t('operations.jobs.kindOpRestart')
+    case 'op_reload':
+      return t('operations.jobs.kindOpReload')
+    case 'op_render':
+      return t('operations.jobs.kindOpRender')
+    default:
+      return kind
+  }
+}
+
+function stepStatusLabel(status: string): string {
+  switch (status) {
+    case 'done':
+      return t('operations.jobs.stepDone')
+    case 'failed':
+      return t('operations.jobs.stepFailed')
+    case 'running':
+      return t('operations.jobs.stepRunning')
+    case 'skipped':
+      return t('operations.jobs.stepSkipped')
+    default:
+      return t('operations.jobs.stepPending')
+  }
+}
 </script>
 
 <template>
@@ -66,7 +106,7 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
           <DkTonalRow
             v-for="job in jobs"
             :key="job.id"
-            :label="job.kind"
+            :label="jobKindLabel(job.kind)"
             :description="`${job.id.slice(0, 14)} · ${formatDateTime(job.started * 1000)}`"
           >
             <div class="nc-row-actions">
@@ -90,7 +130,7 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
 
       <DkDrawer
         :open="Boolean(selectedJob)"
-        :title="selectedJob ? t('operations.jobs.drawerTitle', { kind: selectedJob.kind }) : ''"
+        :title="selectedJob ? t('operations.jobs.drawerTitle', { kind: jobKindLabel(selectedJob.kind) }) : ''"
         @update:open="v => { if (!v) selectedJobId = '' }"
       >
         <template v-if="selectedJob">
@@ -115,7 +155,7 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
                 :tone="step.status === 'done' ? 'success' : step.status === 'failed' ? 'danger' : step.status === 'running' ? 'info' : 'neutral'"
                 size="sm"
               >
-                {{ step.status }}
+                {{ stepStatusLabel(step.status) }}
               </DkBadge>
             </DkTonalRow>
           </div>

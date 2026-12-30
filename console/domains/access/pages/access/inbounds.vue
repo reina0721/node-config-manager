@@ -112,14 +112,14 @@ const inbounds = computed(() => {
           :description="cfg.vless?.encryption ? t('access.inbounds.vlessEncryptedDesc') : t('access.inbounds.vlessCompatDesc')"
         >
           <DkBadge :tone="cfg.vless?.encryption ? 'info' : 'success'" size="sm">
-            {{ cfg.vless?.encryption ? 'Encrypted' : 'Compatible' }}
+            {{ cfg.vless?.encryption ? t('access.inbounds.vlessEncryptedBadge') : t('access.inbounds.vlessCompatBadge') }}
           </DkBadge>
         </DkTonalRow>
         <DkTonalRow
           :label="t('access.inbounds.fingerprintLabel')"
           :description="Object.keys(cfg.clients.fingerprint_weights ?? {}).join(', ') || 'chrome'"
         >
-          <DkBadge tone="info" size="sm">PQ-Safe</DkBadge>
+          <DkBadge tone="info" size="sm">{{ t('access.inbounds.pqSafeBadge') }}</DkBadge>
         </DkTonalRow>
       </DkSettingGroup>
     </DkAsyncBoundary>

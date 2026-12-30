@@ -97,10 +97,11 @@ async function onConfirmRevoke() {
           </DkBadge>
         </template>
         <DkKeyValue
+          :columns="3"
           :items="[
             { key: 'enabled', label: t('access.share.enabled'), value: payload.enabled_in_config ? t('access.common.enabled') : t('access.common.disabled') },
             { key: 'token', label: t('access.share.tokenState'), value: payload.configured ? t('access.share.active') : t('access.share.inactive') },
-            { key: 'socket', label: t('access.share.socketLabel'), value: payload.socket_path },
+            { key: 'socket', label: t('access.share.socketLabel'), value: payload.socket_path, mono: true },
           ]"
         />
         <div class="nc-share-copy">
@@ -118,7 +119,10 @@ async function onConfirmRevoke() {
       :open="revokeOpen"
       :title="t('access.share.revokeDialogTitle')"
       :description="t('access.share.revokeDialogDesc')"
-      confirm-text="revoke"
+      confirm-keyword="revoke"
+      :require-reason="false"
+      :confirm-label="t('access.share.revokeAction')"
+      :cancel-label="t('access.clients.cancelAction')"
       :loading="busy"
       @update:open="v => { revokeOpen = v }"
       @confirm="onConfirmRevoke"

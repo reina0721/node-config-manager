@@ -125,15 +125,16 @@ const auditRows = computed<Array<AuditLogEntry & { id: string }>>(() =>
       <DkSettingGroup v-if="query.data.value" icon="shield-check" :title="t('system.panel.policyTitle')">
         <template #badge>
           <DkBadge :tone="query.data.value.subscription_enabled ? 'success' : 'neutral'" size="sm">
-            /nodes/ {{ query.data.value.subscription_enabled ? 'ON' : 'OFF' }}
+            /nodes/ {{ query.data.value.subscription_enabled ? t('system.common.enabled') : t('system.common.disabled') }}
           </DkBadge>
         </template>
         <DkKeyValue
+          :columns="2"
           :items="[
             { key: 'admin', label: t('system.panel.adminAccount'), value: query.data.value.administrator_configured ? t('system.common.configured') : t('system.common.notConfigured') },
-            { key: 'lifetime', label: t('system.panel.sessionLifetime'), value: `${query.data.value.session_lifetime}s` },
-            { key: 'idle', label: t('system.panel.idleTimeout'), value: `${query.data.value.session_idle_timeout}s` },
-            { key: 'browser', label: t('system.panel.browserTtl'), value: `${query.data.value.browser_ttl}s` },
+            { key: 'lifetime', label: t('system.panel.sessionLifetime'), value: `${query.data.value.session_lifetime}s`, mono: true },
+            { key: 'idle', label: t('system.panel.idleTimeout'), value: `${query.data.value.session_idle_timeout}s`, mono: true },
+            { key: 'browser', label: t('system.panel.browserTtl'), value: `${query.data.value.browser_ttl}s`, mono: true },
           ]"
         />
       </DkSettingGroup>

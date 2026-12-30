@@ -140,7 +140,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .dk-async-boundary {
   position: relative;
-  overflow: hidden;
+  overflow: visible;
   display: flex;
   flex-direction: column;
   min-inline-size: 0;
@@ -149,6 +149,7 @@ onBeforeUnmount(() => {
 .dk-async-boundary__stage {
   display: flex;
   flex-direction: column;
+  gap: var(--dk-layout-gap, 18px);
   min-inline-size: 0;
   border-radius: var(--dk-radius-md);
   transition:

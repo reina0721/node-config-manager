@@ -188,6 +188,21 @@ function stepLabel(stepId: string): string {
   return t(`traffic.dns.step.${stepId}`)
 }
 
+function stepStatusLabel(status: string): string {
+  switch (status) {
+    case 'done':
+      return t('traffic.dns.stepStatus.done')
+    case 'failed':
+      return t('traffic.dns.stepStatus.failed')
+    case 'running':
+      return t('traffic.dns.stepStatus.running')
+    case 'skipped':
+      return t('traffic.dns.stepStatus.skipped')
+    default:
+      return t('traffic.dns.stepStatus.pending')
+  }
+}
+
 function stepTone(status: string): 'success' | 'danger' | 'info' | 'neutral' | 'warning' {
   if (status === 'done') return 'success'
   if (status === 'failed') return 'danger'
@@ -276,7 +291,7 @@ function openDomainConsole() {
             :description="step.detail || '—'"
           >
             <DkBadge :tone="stepTone(step.status)" size="sm">
-              {{ step.status }}
+              {{ stepStatusLabel(step.status) }}
             </DkBadge>
           </DkTonalRow>
         </div>
@@ -288,11 +303,19 @@ function openDomainConsole() {
         :description="t('traffic.dns.statusDesc')"
       >
         <DkKeyValue
+          :columns="2"
           :items="[
             { key: 'domain', label: t('traffic.dns.primaryDomain'), value: payload?.domain || '—', mono: true },
             { key: 'reality', label: t('traffic.dns.realityDomain'), value: payload?.reality_domain || '—', mono: true },
           ]"
-        />
+        >
+          <template v-if="payload?.domain" #value-domain>
+            <DkCopyable :value="payload.domain" mono />
+          </template>
+          <template v-if="payload?.reality_domain" #value-reality>
+            <DkCopyable :value="payload.reality_domain" mono />
+          </template>
+        </DkKeyValue>
         <div class="nc-status-rows">
           <DkTonalRow
             :label="t('traffic.dns.cfTokenLabel')"
@@ -328,6 +351,7 @@ function openDomainConsole() {
         :description="payload.cert_info.issuer"
       >
         <DkKeyValue
+          :columns="2"
           :items="[
             { key: 'subject', label: t('traffic.dns.certSubject'), value: payload.cert_info.subject || '—', mono: true },
             { key: 'notBefore', label: t('traffic.dns.certNotBefore'), value: payload.cert_info.not_before || '—', mono: true },
@@ -406,6 +430,7 @@ function openDomainConsole() {
             :description="verifyResult.detail || t('traffic.dns.verifyTokenStatus', { status: verifyResult.token_status })"
           />
           <DkKeyValue
+            :columns="2"
             :items="[
               { key: 'status', label: t('traffic.dns.verifyStatusLabel'), value: verifyResult.token_status },
               ...(verifyResult.expires_on ? [{ key: 'expires', label: t('traffic.dns.verifyExpiresLabel'), value: formatDateTime(verifyResult.expires_on) }] : []),
@@ -437,7 +462,6 @@ function openDomainConsole() {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 12px;
 }
 .nc-preflight-strip {
   display: flex;

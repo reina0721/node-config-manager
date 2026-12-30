@@ -29,6 +29,9 @@
     "routing": {
       "title": "Routing Rules & Live Simulator",
       "description": "Evaluate traffic match decisions against the active deterministic routing engine.",
+      "inputTitle": "Traffic Probe Parameters",
+      "inputDesc": "Enter inbound tag, destination host or IP, port, and transport protocol to evaluate rule precedence",
+      "resultTitle": "Routing Decision Result",
       "inbound": "Inbound Tag",
       "domain": "Destination Domain",
       "ip": "Destination IP (optional)",
@@ -109,6 +112,13 @@
       "openDomainConsole": "Open Domain Console",
       "cutoverTitle": "Production Cutover to Nginx Port 443 Active",
       "cutoverDesc": "TLS certificate verified, Xray and Nginx (HTTP/3) staged, and port 443 is handing over to Nginx. Open {url} in a few seconds.",
+      "stepStatus": {
+        "pending": "Pending",
+        "running": "Running",
+        "done": "Done",
+        "failed": "Failed",
+        "skipped": "Skipped"
+      },
       "step": {
         "verify_token": "1. Verify Cloudflare Token & Zone Access",
         "sync_dns": "2. Sync Primary & REALITY A/AAAA Records",

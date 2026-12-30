@@ -175,8 +175,8 @@ async function copyRequestId(requestId: string) {
 <style>
 .dk-toast-host {
   position: fixed;
-  top: 18px;
-  right: 18px;
+  top: 66px;
+  right: 20px;
   z-index: var(--dk-z-toast, 980);
   display: flex;
   flex-direction: column;

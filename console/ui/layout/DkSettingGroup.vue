@@ -106,6 +106,7 @@ withDefaults(
   color: var(--md-sys-color-on-surface-variant);
   line-height: var(--dk-leading-normal);
   max-inline-size: 74ch;
+  text-wrap: pretty;
 }
 
 .dk-setting-group__actions {
@@ -118,6 +119,11 @@ withDefaults(
 .dk-setting-group__body {
   display: flex;
   flex-direction: column;
+  gap: 10px;
   min-inline-size: 0;
+}
+
+.dk-setting-group__body:has(> .dk-setting-row) {
+  gap: 0;
 }
 </style>

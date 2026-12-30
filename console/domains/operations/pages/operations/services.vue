@@ -41,6 +41,22 @@ const logsQuery = useQuery({
 
 const logText = computed(() => (logsQuery.data.value?.lines ?? []).join('\n'))
 
+function serviceStateLabel(state: string): string {
+  switch (state) {
+    case 'active':
+      return t('operations.services.stateActive')
+    case 'inactive':
+      return t('operations.services.stateInactive')
+    case 'failed':
+      return t('operations.services.stateFailed')
+    case 'activating':
+    case 'reloading':
+      return t('operations.services.stateActivating')
+    default:
+      return state
+  }
+}
+
 async function confirmRestart() {
   if (!restartTarget.value) return
   const name = restartTarget.value
@@ -88,8 +104,8 @@ async function confirmRestart() {
             :description="t('operations.services.unitMeta', { active: svc.active_state, sub: svc.sub_state, enabled: svc.enabled ? t('operations.common.yes') : t('operations.common.no') })"
           >
             <div class="nc-row-actions">
-              <DkBadge :tone="svc.active ? 'success' : 'warning'" size="sm">
-                {{ svc.active_state }}
+              <DkBadge :tone="svc.active ? 'success' : svc.active_state === 'failed' ? 'danger' : 'warning'" size="sm">
+                {{ serviceStateLabel(svc.active_state) }}
               </DkBadge>
               <DkButton
                 variant="text"
@@ -124,7 +140,10 @@ async function confirmRestart() {
       :open="Boolean(restartTarget)"
       :title="t('operations.services.restartDialogTitle')"
       :description="t('operations.services.restartDialogDesc', { name: restartTarget ?? '' })"
-      :confirm-text="restartTarget ?? 'restart'"
+      :confirm-keyword="restartTarget ?? 'restart'"
+      :require-reason="false"
+      :confirm-label="t('operations.services.restartAction')"
+      :cancel-label="t('operations.common.cancel')"
       :loading="restarting"
       @update:open="v => { if (!v) restartTarget = null }"
       @confirm="confirmRestart"

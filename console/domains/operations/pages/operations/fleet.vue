@@ -195,13 +195,14 @@ async function onConfirmRemove() {
     >
       <DkSettingGroup icon="server" :title="t('operations.fleet.localTitle')">
         <template #badge>
-          <DkBadge tone="success" size="sm">Local</DkBadge>
+          <DkBadge tone="success" size="sm">{{ t('operations.fleet.localBadge') }}</DkBadge>
         </template>
         <DkKeyValue
+          :columns="3"
           :items="[
-            { key: 'id', label: t('operations.fleet.nodeIdLabel'), value: payload?.local.id || 'local' },
-            { key: 'version', label: t('operations.fleet.versionLabel'), value: payload?.local.version || '—' },
-            { key: 'domain', label: t('operations.fleet.domainLabel'), value: payload?.local.domain || t('operations.common.notConfigured') },
+            { key: 'id', label: t('operations.fleet.nodeIdLabel'), value: payload?.local.id || 'local', mono: true },
+            { key: 'version', label: t('operations.fleet.versionLabel'), value: payload?.local.version || '—', mono: true },
+            { key: 'domain', label: t('operations.fleet.domainLabel'), value: payload?.local.domain || t('operations.common.notConfigured'), mono: true },
           ]"
         />
       </DkSettingGroup>
@@ -325,13 +326,13 @@ async function onConfirmRemove() {
           <span class="nc-token-label">{{ t('operations.fleet.grantTokenLabel') }}</span>
           <DkCopyable :value="createdGrantToken" mono />
         </div>
-        <div class="nc-dialog-actions">
-          <DkButton variant="text" @click="grantDialogOpen = false">{{ t('operations.common.cancel') }}</DkButton>
-          <DkButton variant="filled" :loading="grantBusy" @click="onCreateGrant">
-            {{ t('operations.fleet.createGrantAction') }}
-          </DkButton>
-        </div>
       </div>
+      <template #footer>
+        <DkButton variant="text" @click="grantDialogOpen = false">{{ t('operations.common.cancel') }}</DkButton>
+        <DkButton variant="filled" :loading="grantBusy" @click="onCreateGrant">
+          {{ t('operations.fleet.createGrantAction') }}
+        </DkButton>
+      </template>
     </DkDialog>
 
     <DkDialog
@@ -355,13 +356,13 @@ async function onConfirmRemove() {
         <DkSettingRow :title="t('operations.fleet.pairTokenLabel')">
           <DkField v-model="pairToken" type="password" />
         </DkSettingRow>
-        <div class="nc-dialog-actions">
-          <DkButton variant="text" @click="pairDialogOpen = false">{{ t('operations.common.cancel') }}</DkButton>
-          <DkButton variant="filled" :loading="pairBusy" @click="onPairPeer">
-            {{ t('operations.fleet.pairPeerAction') }}
-          </DkButton>
-        </div>
       </div>
+      <template #footer>
+        <DkButton variant="text" @click="pairDialogOpen = false">{{ t('operations.common.cancel') }}</DkButton>
+        <DkButton variant="filled" :loading="pairBusy" @click="onPairPeer">
+          {{ t('operations.fleet.pairPeerAction') }}
+        </DkButton>
+      </template>
     </DkDialog>
 
     <DkConfirmDangerDialog
@@ -372,7 +373,10 @@ async function onConfirmRemove() {
           ? t('operations.fleet.revokeGrantDialogDesc', { name: removeTarget?.label || '' })
           : t('operations.fleet.removeDialogDesc', { name: removeTarget?.label || '' })
       "
-      :confirm-text="removeTarget?.label || 'remove'"
+      :confirm-keyword="removeTarget?.label || 'remove'"
+      :require-reason="false"
+      :confirm-label="removeTarget?.isGrant ? t('operations.fleet.revokeGrantAction') : t('operations.fleet.removeAction')"
+      :cancel-label="t('operations.common.cancel')"
       :loading="removeBusy"
       @update:open="v => { if (!v) removeTarget = null }"
       @confirm="onConfirmRemove"
@@ -405,11 +409,5 @@ async function onConfirmRemove() {
 .nc-token-label {
   font-size: var(--dk-text-xs);
   color: var(--md-sys-color-on-surface-variant);
-}
-.nc-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
 }
 </style>

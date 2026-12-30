@@ -29,6 +29,9 @@
     "routing": {
       "title": "路由规则与实时匹配模拟",
       "description": "在当前确定性路由引擎中实时演练入站流量的命中结果。",
+      "inputTitle": "模拟流量探测参数",
+      "inputDesc": "输入入站标签、目标域名或 IP、端口与传输层协议以实时推演规则命中顺序",
+      "resultTitle": "路由匹配决策结果",
       "inbound": "入站标签",
       "domain": "目标域名",
       "ip": "目标 IP（可选）",
@@ -109,6 +112,13 @@
       "openDomainConsole": "前往正式域名控制台",
       "cutoverTitle": "正在无缝切流至 Nginx 443 正式域名入口",
       "cutoverDesc": "TLS 证书已校验通过，Xray 与官方 Nginx（HTTP/3）已就绪，443 端口将在数秒内切换至正式 HTTPS。请点击前往 {url}。",
+      "stepStatus": {
+        "pending": "等待中",
+        "running": "执行中",
+        "done": "已完成",
+        "failed": "失败",
+        "skipped": "已跳过"
+      },
       "step": {
         "verify_token": "1. 验证 Cloudflare Token 与 Zone 权限",
         "sync_dns": "2. 同步主域名与 REALITY 域名 A/AAAA 记录",

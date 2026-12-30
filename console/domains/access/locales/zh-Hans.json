@@ -29,6 +29,9 @@
       "vlessEncryptionLabel": "VLESS 加密模式",
       "vlessEncryptedDesc": "已启用 ML-KEM 加密",
       "vlessCompatDesc": "标准模式（最佳 Clash / Mihomo 兼容性）",
+      "vlessEncryptedBadge": "ML-KEM 加密",
+      "vlessCompatBadge": "标准兼容",
+      "pqSafeBadge": "抗量子握手",
       "fingerprintLabel": "REALITY 指纹集合"
     },
     "clients": {

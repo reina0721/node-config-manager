@@ -10,22 +10,30 @@ const query = useQuery({ queryKey: ['nodectl', 'config', 'presets'], queryFn: fe
 
 <template>
   <DkWorkPage :title="t('config.presets.title')" :description="t('config.presets.description')">
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkGrid v-if="query.data.value" :columns="2" gap="md">
         <DkElevatedCard v-for="preset in query.data.value.presets" :key="preset.id">
           <div class="nc-preset-head">
             <h3>{{ preset.display_name }}</h3>
-            <DkBadge :tone="preset.default_active ? 'success' : 'neutral'">
+            <DkBadge :tone="preset.default_active ? 'success' : 'neutral'" size="sm">
               {{ preset.default_active ? t('config.presets.defaultBadge') : preset.id }}
             </DkBadge>
           </div>
           <p class="nc-preset-summary">{{ preset.summary }}</p>
           <DkKeyValue
+            :columns="2"
             :items="[
-              { key: 'policy', label: t('config.presets.policyProfile'), value: preset.policy.profile },
-              { key: 'http3', label: t('config.presets.requireHttp3'), value: String(preset.policy.require_http3) },
-              { key: 'tls13', label: t('config.presets.requireTls13'), value: String(preset.policy.require_tls13) },
-              { key: 'route', label: t('config.presets.protectDefaultRoute'), value: String(preset.policy.protect_default_route) },
+              { key: 'policy', label: t('config.presets.policyProfile'), value: preset.policy.profile, mono: true },
+              { key: 'http3', label: t('config.presets.requireHttp3'), value: preset.policy.require_http3 ? t('config.common.enabled') : t('config.common.disabled') },
+              { key: 'tls13', label: t('config.presets.requireTls13'), value: preset.policy.require_tls13 ? t('config.common.enabled') : t('config.common.disabled') },
+              { key: 'route', label: t('config.presets.protectDefaultRoute'), value: preset.policy.protect_default_route ? t('config.common.enabled') : t('config.common.disabled') },
             ]"
           />
         </DkElevatedCard>

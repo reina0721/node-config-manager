@@ -177,9 +177,10 @@ async function onConfirmRollback() {
           </DkBadge>
         </template>
         <DkKeyValue
+          :columns="2"
           :items="[
-            { key: 'current', label: t('operations.backups.currentLabel'), value: payload?.current_release || t('operations.common.none') },
-            { key: 'previous', label: t('operations.backups.previousLabel'), value: payload?.previous_release || t('operations.common.none') },
+            { key: 'current', label: t('operations.backups.currentLabel'), value: payload?.current_release || t('operations.common.none'), mono: true },
+            { key: 'previous', label: t('operations.backups.previousLabel'), value: payload?.previous_release || t('operations.common.none'), mono: true },
           ]"
         />
       </DkSettingGroup>
@@ -227,13 +228,13 @@ async function onConfirmRollback() {
             :placeholder="t('operations.backups.createSnapshotReasonPlaceholder')"
           />
         </DkSettingRow>
-        <div class="nc-dialog-actions">
-          <DkButton variant="text" @click="createOpen = false">{{ t('operations.common.cancel') }}</DkButton>
-          <DkButton variant="filled" :loading="createBusy" @click="onCreateSnapshot">
-            {{ t('operations.backups.createSnapshotAction') }}
-          </DkButton>
-        </div>
       </div>
+      <template #footer>
+        <DkButton variant="text" @click="createOpen = false">{{ t('operations.common.cancel') }}</DkButton>
+        <DkButton variant="filled" :loading="createBusy" @click="onCreateSnapshot">
+          {{ t('operations.backups.createSnapshotAction') }}
+        </DkButton>
+      </template>
     </DkDialog>
 
     <DkDialog
@@ -268,7 +269,10 @@ async function onConfirmRollback() {
       :open="Boolean(restoreTarget)"
       :title="t('operations.backups.restoreDialogTitle')"
       :description="t('operations.backups.restoreDialogDesc', { id: restoreTarget?.id || '' })"
-      :confirm-text="restoreTarget?.id || 'restore'"
+      :confirm-keyword="restoreTarget?.id || 'restore'"
+      :require-reason="false"
+      :confirm-label="t('operations.backups.restoreAction')"
+      :cancel-label="t('operations.common.cancel')"
       :loading="restoreBusy"
       @update:open="v => { if (!v) restoreTarget = null }"
       @confirm="onConfirmRestore"
@@ -278,7 +282,10 @@ async function onConfirmRollback() {
       :open="rollbackOpen"
       :title="t('operations.backups.rollbackDialogTitle')"
       :description="t('operations.backups.rollbackDialogDesc', { release: payload?.previous_release ?? '' })"
-      :confirm-text="payload?.previous_release ?? 'rollback'"
+      :confirm-keyword="payload?.previous_release ?? 'rollback'"
+      :require-reason="false"
+      :confirm-label="t('operations.backups.rollbackAction')"
+      :cancel-label="t('operations.common.cancel')"
       :loading="rollbackBusy"
       @update:open="v => { rollbackOpen = v }"
       @confirm="onConfirmRollback"
@@ -302,11 +309,5 @@ async function onConfirmRollback() {
   display: flex;
   flex-direction: column;
   gap: 10px;
-}
-.nc-dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 8px;
 }
 </style>

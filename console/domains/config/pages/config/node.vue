@@ -434,7 +434,7 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
 </script>
 
 <template>
-  <DkWorkPage :title="t('config.node.title')" :description="t('config.node.description')">
+  <DkWorkPage wide :title="t('config.node.title')" :description="t('config.node.description')">
     <template #actions>
       <DkBadge v-if="query.data.value" tone="info" size="sm">
         {{ t('config.node.presetBadge', { preset: query.data.value.preset }) }}
@@ -805,6 +805,7 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
           v-model:open="applyDialogOpen"
           :title="t('config.node.applyConfirmTitle')"
           :description="t('config.node.applyConfirmDesc', { count: previewResult?.changes.length ?? 0 })"
+          :require-reason="false"
           :confirm-label="t('config.node.applyButton')"
           :cancel-label="t('config.common.cancel')"
           :loading="busy"
@@ -815,6 +816,8 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
           :open="Boolean(rollbackTarget)"
           :title="t('config.node.rollbackConfirmTitle')"
           :description="t('config.node.rollbackConfirmDesc', { id: rollbackTarget?.id ?? '' })"
+          :confirm-keyword="rollbackTarget?.id || 'rollback'"
+          :require-reason="false"
           :confirm-label="t('config.node.revRollback')"
           :cancel-label="t('config.common.cancel')"
           :loading="busy"

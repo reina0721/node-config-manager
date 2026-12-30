@@ -1,9 +1,16 @@
 <script setup lang="ts">
-defineProps<{ title: string; description: string }>()
+withDefaults(
+  defineProps<{
+    title: string
+    description: string
+    wide?: boolean
+  }>(),
+  { wide: false },
+)
 </script>
 
 <template>
-  <div class="dk-work-page">
+  <div class="dk-work-page" :class="{ 'dk-work-page--wide': wide }">
     <header class="dk-work-page__heading">
       <div class="dk-work-page__intro">
         <h1>{{ title }}</h1>
@@ -20,8 +27,14 @@ defineProps<{ title: string; description: string }>()
   display: flex;
   flex-direction: column;
   flex: 1 0 auto;
+  inline-size: 100%;
+  max-inline-size: var(--dk-page-max-width, 1180px);
+  margin-inline: auto;
   min-inline-size: 0;
   gap: var(--dk-layout-gap, 18px);
+}
+.dk-work-page--wide {
+  max-inline-size: var(--dk-page-max-width-wide, 1380px);
 }
 .dk-work-page__heading {
   display: flex;
@@ -45,6 +58,7 @@ defineProps<{ title: string; description: string }>()
   max-inline-size: 76ch;
   color: var(--md-sys-color-on-surface-variant);
   line-height: 1.5;
+  text-wrap: pretty;
 }
 .dk-work-page__actions {
   min-width: 0;

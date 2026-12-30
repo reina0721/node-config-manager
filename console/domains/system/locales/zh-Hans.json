@@ -2,6 +2,7 @@
   "system": {
     "common": {
       "refresh": "刷新",
+      "cancel": "取消",
       "configured": "已配置",
       "notConfigured": "未配置",
       "enabled": "已启用",
@@ -86,6 +87,8 @@
       "managedRouting": "托管路由",
       "defaultRouting": "默认规则",
       "browserAccess": "浏览器接入",
+      "encryptedBadge": "VLESS 加密模式",
+      "standardBadge": "标准兼容模式",
       "renderedTitle": "渲染后的 xray.json（只读）"
     },
     "openapi": {

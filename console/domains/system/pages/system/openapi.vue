@@ -93,7 +93,7 @@ function downloadSpec() {
 </script>
 
 <template>
-  <DkWorkPage :title="t('system.openapi.title')" :description="t('system.openapi.description')">
+  <DkWorkPage wide :title="t('system.openapi.title')" :description="t('system.openapi.description')">
     <template #actions>
       <DkButton variant="filled" icon="download" :disabled="!query.data.value" @click="downloadSpec">
         {{ t('system.openapi.downloadAction') }}

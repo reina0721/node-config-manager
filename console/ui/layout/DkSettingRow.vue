@@ -73,6 +73,10 @@ const emit = defineEmits<{ reset: [] }>()
   min-inline-size: 0;
 }
 
+.dk-setting-row + .dk-setting-row {
+  border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 50%, transparent);
+}
+
 .dk-setting-row:first-child {
   padding-block-start: 4px;
 }
@@ -141,6 +145,7 @@ const emit = defineEmits<{ reset: [] }>()
   color: var(--md-sys-color-on-surface-variant);
   line-height: var(--dk-leading-normal);
   max-inline-size: 68ch;
+  text-wrap: pretty;
 }
 
 .dk-setting-row__meta {
@@ -165,6 +170,11 @@ const emit = defineEmits<{ reset: [] }>()
 
 .dk-setting-row__control {
   min-inline-size: 0;
+}
+
+.dk-setting-row__control--auto:has(.dk-field, .dk-select) {
+  inline-size: clamp(260px, 34cqi, 420px);
+  max-inline-size: 100%;
 }
 
 .dk-setting-row__control--xs {
@@ -207,7 +217,8 @@ const emit = defineEmits<{ reset: [] }>()
   .dk-setting-row__control--xs,
   .dk-setting-row__control--sm,
   .dk-setting-row__control--md,
-  .dk-setting-row__control--lg {
+  .dk-setting-row__control--lg,
+  .dk-setting-row__control--auto:has(.dk-field, .dk-select) {
     inline-size: 100%;
   }
 }

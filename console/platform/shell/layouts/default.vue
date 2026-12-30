@@ -203,6 +203,37 @@ async function onSignOut() {
   await auth.logout()
   await router.push('/login')
 }
+
+function jobKindLabel(kind: string): string {
+  switch (kind) {
+    case 'dns_tls_provision':
+      return t('shell.jobs.dnsTlsProvision')
+    case 'config_apply':
+      return t('shell.jobs.configApply')
+    case 'config_check':
+      return t('shell.jobs.configCheck')
+    case 'config_rollback':
+      return t('shell.jobs.configRollback')
+    case 'backup_restore':
+      return t('shell.jobs.backupRestore')
+    case 'setup_initialize':
+      return t('shell.jobs.setupInitialize')
+    case 'op_restart':
+      return t('shell.jobs.opRestart')
+    case 'op_reload':
+      return t('shell.jobs.opReload')
+    case 'op_start':
+      return t('shell.jobs.opStart')
+    case 'op_stop':
+      return t('shell.jobs.opStop')
+    case 'op_render':
+      return t('shell.jobs.opRender')
+    default:
+      return kind
+  }
+}
+
+const latestTrackedJob = computed(() => jobTracker.jobs.value[0] ?? null)
 </script>
 
 <template>
@@ -283,6 +314,29 @@ async function onSignOut() {
         </div>
 
         <div class="dk-topbar__right">
+          <div v-if="latestTrackedJob" class="dk-topbar-job" role="status" aria-live="polite">
+            <DkButton
+              variant="tonal"
+              size="sm"
+              icon="activity"
+              @click="router.push({ path: '/operations/jobs', query: { id: latestTrackedJob.id } })"
+            >
+              <span>{{ jobKindLabel(latestTrackedJob.kind) }}</span>
+              <DkBadge
+                :tone="latestTrackedJob.ok === true ? 'success' : latestTrackedJob.ok === false ? 'danger' : 'info'"
+                size="sm"
+              >
+                {{ latestTrackedJob.ok === true ? t('shell.jobs.done') : latestTrackedJob.ok === false ? t('shell.jobs.failed') : t('shell.jobs.running') }}
+              </DkBadge>
+            </DkButton>
+            <DkIconButton
+              icon="x"
+              size="sm"
+              :label="t('shell.close')"
+              @click="jobTracker.dismissJob(latestTrackedJob.id)"
+            />
+          </div>
+
           <DkSelect
             v-if="peerOptions.length > 1"
             appearance="compact"
@@ -345,35 +399,6 @@ async function onSignOut() {
       <DkInsetCanvas>
         <slot />
       </DkInsetCanvas>
-
-      <div v-if="jobTracker.jobs.value.length > 0" class="dk-job-bar" role="status" aria-live="polite">
-        <div
-          v-for="job in jobTracker.jobs.value"
-          :key="job.id"
-          class="dk-job-pill"
-        >
-          <DkBadge
-            :tone="job.ok === true ? 'success' : job.ok === false ? 'danger' : 'info'"
-            size="sm"
-          >
-            {{ job.kind }}
-          </DkBadge>
-          <DkButton
-            variant="text"
-            size="sm"
-            class="dk-job-pill__link"
-            @click="router.push({ path: '/operations/jobs', query: { id: job.id } })"
-          >
-            {{ job.id.slice(0, 10) }}
-          </DkButton>
-          <DkIconButton
-            icon="x"
-            size="sm"
-            :label="t('shell.close')"
-            @click="jobTracker.dismissJob(job.id)"
-          />
-        </div>
-      </div>
     </div>
 
     <DkCommandPalette
@@ -452,7 +477,8 @@ async function onSignOut() {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding-top: 8px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--dk-sidebar-muted) 18%, transparent);
 }
 .dk-workspace {
   min-width: 0;
@@ -485,6 +511,15 @@ async function onSignOut() {
   gap: 8px;
   min-width: 0;
 }
+.dk-topbar__right {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.dk-topbar-job {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
 .dk-nav-backdrop {
   position: fixed;
   inset: 0;
@@ -505,31 +540,5 @@ async function onSignOut() {
 }
 .dk-shell--phone.dk-shell--drawer-open .dk-sidebar {
   transform: translateX(0);
-}
-.dk-job-bar {
-  position: fixed;
-  right: 20px;
-  bottom: 18px;
-  z-index: 35;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.dk-job-pill {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: var(--dk-radius-md);
-  background: var(--md-sys-color-surface-container-high);
-  box-shadow: var(--dk-shadow-2, 0 6px 18px rgba(0, 0, 0, 0.16));
-}
-.dk-job-pill__link {
-  border: 0;
-  background: transparent;
-  color: var(--md-sys-color-on-surface);
-  font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-xs);
-  cursor: pointer;
 }
 </style>

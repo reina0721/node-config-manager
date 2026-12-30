@@ -1,9 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useControlLabels } from '../overlays-adapter/control-labels.ts'
 import DkButton from './DkButton.vue'
 import DkDialog from './DkDialog.vue'
 import DkField from './DkField.vue'
 import DkIcon from './DkIcon.vue'
+
+const labels = useControlLabels()
 
 const props = withDefaults(
   defineProps<{
@@ -22,16 +25,22 @@ const props = withDefaults(
     loading?: boolean
   }>(),
   {
-    requireReason: true,
+    requireReason: false,
     maxReasonRunes: 256,
-    confirmLabel: 'Confirm',
-    cancelLabel: 'Cancel',
-    reasonLabel: 'Audit Reason',
-    reasonPlaceholder: 'Enter governance reason...',
-    keywordLabel: 'Type confirmation keyword',
+    confirmLabel: undefined,
+    cancelLabel: undefined,
+    reasonLabel: undefined,
+    reasonPlaceholder: undefined,
+    keywordLabel: undefined,
     loading: false,
   },
 )
+
+const resolvedConfirmLabel = computed(() => props.confirmLabel || labels.value.confirm)
+const resolvedCancelLabel = computed(() => props.cancelLabel || labels.value.cancel)
+const resolvedReasonLabel = computed(() => props.reasonLabel || labels.value.confirmReasonLabel)
+const resolvedReasonPlaceholder = computed(() => props.reasonPlaceholder || labels.value.confirmReasonPlaceholder)
+const resolvedKeywordLabel = computed(() => props.keywordLabel || labels.value.confirmKeywordLabel)
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
@@ -92,8 +101,8 @@ function submit() {
         v-model="reason"
         type="textarea"
         :rows="3"
-        :label="reasonLabel"
-        :placeholder="reasonPlaceholder"
+        :label="resolvedReasonLabel"
+        :placeholder="resolvedReasonPlaceholder"
         :required="true"
         :supporting-text="`${runeCount} / ${maxReasonRunes}`"
         :error="runeCount > maxReasonRunes ? `${runeCount} / ${maxReasonRunes}` : undefined"
@@ -102,7 +111,7 @@ function submit() {
       <DkField
         v-if="confirmKeyword"
         v-model="typedKeyword"
-        :label="`${keywordLabel} (${confirmKeyword})`"
+        :label="`${resolvedKeywordLabel} (${confirmKeyword})`"
         :placeholder="confirmKeyword"
         :required="true"
         @enter="submit"
@@ -111,10 +120,10 @@ function submit() {
 
     <template #footer>
       <DkButton variant="text" :disabled="loading" @click="emit('update:open', false)">
-        {{ cancelLabel }}
+        {{ resolvedCancelLabel }}
       </DkButton>
       <DkButton variant="danger" :disabled="!canConfirm" :loading="loading" @click="submit">
-        {{ confirmLabel }}
+        {{ resolvedConfirmLabel }}
       </DkButton>
     </template>
   </DkDialog>

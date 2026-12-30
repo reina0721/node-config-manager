@@ -5,6 +5,11 @@ import { useLocale } from 'reka-ui'
 export interface ControlLabelSet {
   clear: string
   close: string
+  confirm: string
+  cancel: string
+  confirmReasonLabel: string
+  confirmReasonPlaceholder: string
+  confirmKeywordLabel: string
   copy: string
   sections: string
   apply: string
@@ -34,6 +39,11 @@ const controlLabels: Record<SupportedLocale, ControlLabelSet> = {
   en: {
     clear: 'Clear',
     close: 'Close',
+    confirm: 'Confirm',
+    cancel: 'Cancel',
+    confirmReasonLabel: 'Audit Reason',
+    confirmReasonPlaceholder: 'Enter governance reason...',
+    confirmKeywordLabel: 'Type confirmation keyword',
     copy: 'Copy',
     sections: 'Sections',
     apply: 'Apply',
@@ -61,6 +71,11 @@ const controlLabels: Record<SupportedLocale, ControlLabelSet> = {
   'zh-Hans': {
     clear: '清空',
     close: '关闭',
+    confirm: '确认执行',
+    cancel: '取消',
+    confirmReasonLabel: '操作原因',
+    confirmReasonPlaceholder: '请输入变更或审计原因…',
+    confirmKeywordLabel: '输入确认口令',
     copy: '复制',
     sections: '分区',
     apply: '应用',
@@ -88,6 +103,11 @@ const controlLabels: Record<SupportedLocale, ControlLabelSet> = {
   'zh-Hant': {
     clear: '清空',
     close: '關閉',
+    confirm: '確認執行',
+    cancel: '取消',
+    confirmReasonLabel: '操作原因',
+    confirmReasonPlaceholder: '請輸入變更或稽核原因…',
+    confirmKeywordLabel: '輸入確認口令',
     copy: '複製',
     sections: '分區',
     apply: '套用',
@@ -115,6 +135,11 @@ const controlLabels: Record<SupportedLocale, ControlLabelSet> = {
   ja: {
     clear: 'クリア',
     close: '閉じる',
+    confirm: '実行を確認',
+    cancel: 'キャンセル',
+    confirmReasonLabel: '操作理由',
+    confirmReasonPlaceholder: '変更・監査理由を入力…',
+    confirmKeywordLabel: '確認キーワードを入力',
     copy: 'コピー',
     sections: 'セクション',
     apply: '適用',
@@ -142,6 +167,11 @@ const controlLabels: Record<SupportedLocale, ControlLabelSet> = {
   ko: {
     clear: '지우기',
     close: '닫기',
+    confirm: '확인',
+    cancel: '취소',
+    confirmReasonLabel: '작업 사유',
+    confirmReasonPlaceholder: '변경 또는 감사 사유 입력…',
+    confirmKeywordLabel: '확인 키워드 입력',
     copy: '복사',
     sections: '섹션',
     apply: '적용',

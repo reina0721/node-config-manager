@@ -36,13 +36,21 @@ const componentsList = computed(() =>
       </DkButton>
     </template>
 
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkSettingGroup icon="package" :title="t('operations.versions.pointerTitle')">
         <DkKeyValue
+          :columns="3"
           :items="[
-            { key: 'nodectl', label: t('operations.versions.nodectlLabel'), value: payload?.nodectl || '—' },
-            { key: 'current', label: t('operations.versions.currentReleaseLabel'), value: payload?.current_release || t('operations.common.none') },
-            { key: 'previous', label: t('operations.versions.previousReleaseLabel'), value: payload?.previous_release || t('operations.common.none') },
+            { key: 'nodectl', label: t('operations.versions.nodectlLabel'), value: payload?.nodectl || '—', mono: true },
+            { key: 'current', label: t('operations.versions.currentReleaseLabel'), value: payload?.current_release || t('operations.common.none'), mono: true },
+            { key: 'previous', label: t('operations.versions.previousReleaseLabel'), value: payload?.previous_release || t('operations.common.none'), mono: true },
           ]"
         />
       </DkSettingGroup>
