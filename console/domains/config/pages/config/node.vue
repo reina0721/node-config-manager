@@ -127,11 +127,12 @@ const draft = ref<ConfigResponse['config'] | null>(null)
 const baseline = ref<ConfigResponse['config'] | null>(null)
 const staleOnDisk = ref(false)
 const previewResult = ref<ConfigPreviewResponse | null>(null)
+const previewedDraftSnapshot = ref<string | null>(null)
 const busy = ref(false)
 const applyDialogOpen = ref(false)
 const presetDefaultsDialogOpen = ref(false)
 const rollbackTarget = ref<ConfigRevisionItem | null>(null)
-const activePresetId = computed(() => query.data.value?.preset || 'dmit')
+const activePresetId = computed(() => query.data.value?.preset ?? '')
 
 // Reka UI AlertDialog-backed navigation guard replacing native `window.confirm`.
 const leaveDialogOpen = ref(false)
@@ -212,8 +213,19 @@ watch(
     rawJsonText.value = JSON.stringify(val.config, null, 2)
     staleOnDisk.value = false
     previewResult.value = null
+    previewedDraftSnapshot.value = null
   },
   { immediate: true },
+)
+
+watch(
+  () => (draft.value ? JSON.stringify(draft.value) : null),
+  (snapshot) => {
+    if (previewResult.value && snapshot !== previewedDraftSnapshot.value) {
+      previewResult.value = null
+      previewedDraftSnapshot.value = null
+    }
+  },
 )
 
 watch(editorMode, (mode) => {
@@ -289,6 +301,7 @@ function resetField(path: string) {
   if (!draft.value || !baseline.value) return
   setByPath(draft.value, path, deepClone(getByPath(baseline.value, path)))
   previewResult.value = null
+  previewedDraftSnapshot.value = null
 }
 
 function resetDraft() {
@@ -299,6 +312,7 @@ function resetDraft() {
   rawJsonText.value = JSON.stringify(query.data.value.config, null, 2)
   staleOnDisk.value = false
   previewResult.value = null
+  previewedDraftSnapshot.value = null
 }
 
 function applyRawJsonToDraft() {
@@ -306,6 +320,7 @@ function applyRawJsonToDraft() {
     const parsed = JSON.parse(rawJsonText.value) as ConfigResponse['config']
     draft.value = parsed
     previewResult.value = null
+    previewedDraftSnapshot.value = null
     editorMode.value = 'form'
   } catch {
     toast.warning(t('config.node.rawJsonInvalid'))
@@ -384,7 +399,9 @@ async function onPreview() {
   }
   busy.value = true
   try {
+    const snapshot = JSON.stringify(draft.value)
     previewResult.value = await previewNodeConfig({ config: draft.value })
+    previewedDraftSnapshot.value = snapshot
     activeView.value = 'diff'
     toast.success(t('config.node.previewReady'))
   } catch (err) {
@@ -420,6 +437,7 @@ async function onConfirmApply() {
     applyDialogOpen.value = false
     toast.success(t('config.node.applySubmitted'))
     previewResult.value = null
+    previewedDraftSnapshot.value = null
     void jobTracker.pollJob(task.job, 1200, 300).then(async (status) => {
       if (status.ok === false) {
         const failedStep = status.steps?.find(s => s.status === 'failed')?.detail
@@ -452,12 +470,23 @@ async function onConfirmRollback() {
   try {
     const task = await rollbackConfigRevision({ release: target, confirm: target })
     rollbackTarget.value = null
-    void jobTracker.pollJob(task.job)
     toast.success(t('config.node.rollbackSubmitted'))
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['nodectl', 'config'] }),
-      queryClient.invalidateQueries({ queryKey: ['nodectl', 'config-revisions'] }),
-    ])
+    void jobTracker.pollJob(task.job, 1200, 300).then(async (status) => {
+      if (status.ok === false) {
+        const failedStep = status.steps?.find(s => s.status === 'failed')?.detail
+        toast.error(
+          t('config.node.rollbackFailedTitle'),
+          failedStep || status.message || status.error || undefined,
+        )
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['nodectl', 'config'] }),
+        queryClient.invalidateQueries({ queryKey: ['nodectl', 'config-revisions'] }),
+        queryClient.invalidateQueries({ queryKey: ['nodectl', 'overview'] }),
+      ])
+    }).catch((err: unknown) => {
+      reportApiErrorToast(err)
+    })
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
@@ -486,7 +515,7 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
         {{ t('config.node.presetBadge', { preset: query.data.value.preset }) }}
       </DkBadge>
       <DkButton
-        v-if="query.data.value"
+        v-if="Boolean(activePresetId)"
         variant="tonal"
         size="sm"
         icon="sparkles"
@@ -500,7 +529,7 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
         v-model="editorMode"
         name="config-editor-mode"
         hide-label
-        :label="t('config.node.modeForm')"
+        :label="t('config.node.editorModeLabel')"
         :options="modeOptions"
       />
       <DkButton variant="tonal" size="sm" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
@@ -535,7 +564,13 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
             icon="code"
             :title="t('config.node.rawJsonLabel')"
           >
-            <DkField v-model="rawJsonText" type="textarea" :rows="22" class="nc-raw-textarea" />
+            <DkField
+              v-model="rawJsonText"
+              type="textarea"
+              :rows="22"
+              :aria-label="t('config.node.rawJsonLabel')"
+              class="nc-raw-textarea"
+            />
             <div class="nc-inline-actions">
               <DkButton variant="filled" size="sm" @click="applyRawJsonToDraft">
                 {{ t('config.node.rawJsonApply') }}
@@ -563,7 +598,7 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
                   v-model="categoryFilter"
                   name="config-category-filter"
                   hide-label
-                  :label="t('config.node.catAll')"
+                  :label="t('config.node.categoryFilterLabel')"
                   :options="categoryOptions"
                 />
               </div>
@@ -652,7 +687,7 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
             :columns="revisionColumns"
             row-key="id"
             :loading="revisionsQ.isFetching.value"
-            :empty-title="t('config.node.noFieldDiff')"
+            :empty-title="t('config.node.revisionsEmptyTitle')"
           >
             <template #cell-id="{ row }">
               <DkText as="code" variant="mono">{{ row.id }}</DkText>
@@ -756,15 +791,10 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
   flex-direction: column;
   gap: 10px;
 }
-.nc-raw-textarea {
-  width: 100%;
+.nc-raw-textarea :deep(.dk-field__control--textarea) {
   font-family: var(--dk-font-mono);
   font-size: var(--dk-text-xs);
-  padding: 12px;
-  border-radius: var(--dk-radius-md);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-lowest);
-  color: var(--md-sys-color-on-surface);
+  line-height: 1.55;
   resize: vertical;
 }
 .nc-inline-actions {

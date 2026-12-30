@@ -155,6 +155,7 @@ export default defineNuxtConfig({
             `[\\\\/]domains[\\\\/]${domainName}[\\\\/](?!extension\\.manifest\\.[jt]s(?:\\?|$)|contributions[\\\\/]|locales[\\\\/])`,
           ),
           priority: 20,
+          includeDependenciesRecursively: false,
         }))
 
         buildAny.rolldownOptions.output.chunkFileNames = '_nuxt/[name]-[hash].js'
@@ -163,14 +164,19 @@ export default defineNuxtConfig({
           groups: [
             ...prevGroups,
             {
-              name: 'vendor-framework',
-              test: /[\\/]node_modules[\\/](?:vue|@vue|vue-router|pinia|nuxt|@nuxt|ofetch|zod|lucide-vue-next|vue-directive-ripple|@material[\\/]material-color-utilities)[\\/]/,
+              name: 'vendor-vue',
+              test: /[\\/]node_modules[\\/](?:vue|@vue|vue-router|pinia)[\\/]/,
               priority: 45,
             },
             {
               name: 'vendor-query',
               test: /[\\/]node_modules[\\/]@tanstack[\\/](?:vue-query|query-core)[\\/]/,
               priority: 40,
+            },
+            {
+              name: 'vendor-ui',
+              test: /[\\/]node_modules[\\/](?:reka-ui|@floating-ui|@tanstack[\\/]vue-table|@tanstack[\\/]vue-virtual|lucide-vue-next|dompurify|@internationalized)[\\/]/,
+              priority: 35,
             },
             ...domainGroups,
           ],

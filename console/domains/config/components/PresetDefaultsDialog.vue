@@ -59,17 +59,23 @@ const diffColumns = computed<
   { key: 'protected', label: t('config.node.diffColLevel'), width: '110px' },
 ])
 
+let requestSeq = 0
+
 async function loadDiffPreview() {
   if (!props.presetId) return
+  const seq = ++requestSeq
   loadingPreview.value = true
   preview.value = null
   loadError.value = null
   try {
-    preview.value = await applyPresetDefaults({
+    const res = await applyPresetDefaults({
       preset: props.presetId,
       apply: false,
     })
+    if (seq !== requestSeq || !props.open) return
+    preview.value = res
   } catch (err) {
+    if (seq !== requestSeq || !props.open) return
     if (err instanceof Error && err.name === 'StepUpCancelledError') {
       emit('update:open', false)
       return
@@ -77,7 +83,9 @@ async function loadDiffPreview() {
     reportApiErrorToast(err)
     loadError.value = err instanceof Error ? err.message : t('config.presets.previewFailed')
   } finally {
-    loadingPreview.value = false
+    if (seq === requestSeq) {
+      loadingPreview.value = false
+    }
   }
 }
 
@@ -87,6 +95,8 @@ watch(
     if (isOpen && id) {
       void loadDiffPreview()
     } else if (!isOpen) {
+      requestSeq += 1
+      loadingPreview.value = false
       preview.value = null
       loadError.value = null
     }
@@ -145,6 +155,7 @@ async function onConfirmApply() {
     :description="t('config.presets.applyDialogDesc')"
     size="lg"
     tier="confirm"
+    :dismissible="!applying"
     @update:open="v => emit('update:open', v)"
   >
     <div class="nc-preset-dialog-body">
@@ -161,30 +172,30 @@ async function onConfirmApply() {
         :description="loadError"
       />
 
-      <div v-else class="nc-preset-diff-wrap">
-        <DkDataTable
-          :rows="diffRows"
-          :columns="diffColumns"
-          row-key="field"
-          :loading="loadingPreview"
-          :empty-title="t('config.presets.noDiffTitle')"
-        >
-          <template #cell-field="{ row }">
-            <DkText as="code" variant="mono">{{ row.field }}</DkText>
-          </template>
-          <template #cell-before="{ row }">
-            <DkText as="code" variant="mono" tone="muted">{{ row.before }}</DkText>
-          </template>
-          <template #cell-after="{ row }">
-            <DkText as="code" variant="mono">{{ row.after }}</DkText>
-          </template>
-          <template #cell-protected="{ row }">
-            <DkBadge :tone="row.protected ? 'warning' : 'success'" size="sm">
-              {{ row.protected ? t('config.node.protectedBadge') : t('config.node.safeBadge') }}
-            </DkBadge>
-          </template>
-        </DkDataTable>
-      </div>
+      <DkDataTable
+        v-else
+        :rows="diffRows"
+        :columns="diffColumns"
+        row-key="field"
+        :max-height="360"
+        :loading="loadingPreview"
+        :empty-title="t('config.presets.noDiffTitle')"
+      >
+        <template #cell-field="{ row }">
+          <DkText as="code" variant="mono">{{ row.field }}</DkText>
+        </template>
+        <template #cell-before="{ row }">
+          <DkText as="code" variant="mono" tone="muted">{{ row.before }}</DkText>
+        </template>
+        <template #cell-after="{ row }">
+          <DkText as="code" variant="mono">{{ row.after }}</DkText>
+        </template>
+        <template #cell-protected="{ row }">
+          <DkBadge :tone="row.protected ? 'warning' : 'success'" size="sm">
+            {{ row.protected ? t('config.node.protectedBadge') : t('config.node.safeBadge') }}
+          </DkBadge>
+        </template>
+      </DkDataTable>
     </div>
 
     <template #footer>
@@ -201,7 +212,7 @@ async function onConfirmApply() {
       </DkButton>
       <DkButton
         variant="filled"
-        :disabled="loadingPreview || !preview"
+        :disabled="loadingPreview || !preview || diffRows.length === 0"
         :loading="applying"
         @click="onConfirmApply"
       >
@@ -216,9 +227,5 @@ async function onConfirmApply() {
   display: flex;
   flex-direction: column;
   gap: 14px;
-}
-.nc-preset-diff-wrap {
-  max-height: 400px;
-  overflow: auto;
 }
 </style>
