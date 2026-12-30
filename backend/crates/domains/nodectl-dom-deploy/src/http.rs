@@ -1457,7 +1457,7 @@ fn redact_xray_value(value: &mut serde_json::Value, in_clients: bool) {
                 ) || (in_clients && k == "id")
                 {
                     *v = serde_json::Value::String(REDACTED_PLACEHOLDER.to_owned());
-                } else if k == "clients" {
+                } else if matches!(k.as_str(), "clients" | "settings") {
                     redact_xray_value(v, true);
                 } else {
                     redact_xray_value(v, false);

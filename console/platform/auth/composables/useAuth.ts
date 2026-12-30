@@ -296,6 +296,8 @@ export function useAuth() {
     if (typeof creds.remember_me === 'boolean') {
       rememberMe.value = creds.remember_me
     }
+    // Hydrate server-side auth policy (`sudo_mode`, `sudo_ttl_secs`, canonical `username`) immediately after login.
+    await hydrateSession()
     return res
   }
 
@@ -379,12 +381,13 @@ export function useAuth() {
     unlockTicket.value = null
     unlockExpiresAt.value = 0
     stopTicker()
-    highSecChannel?.postMessage({ type: 'lock' })
-    notifyStepUpLocked()
     try {
       await client.post('/lock', {}, { localOnly: true })
     } catch {
       // Ignore network/session errors when explicitly locking step-up
+    } finally {
+      highSecChannel?.postMessage({ type: 'lock' })
+      notifyStepUpLocked()
     }
   }
 

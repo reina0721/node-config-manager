@@ -1059,7 +1059,7 @@ impl AdminAuth {
         let now = now_secs();
         let sudo_mode = self.policy.sudo_mode;
         let sudo_ttl = self.policy.sudo_ttl_secs;
-        let slid = {
+        let (valid, slid) = {
             let session = self.validate_session(store, session_id, Some(csrf))?;
             if sudo_mode == SudoMode::Off {
                 return Ok(true);
@@ -1079,21 +1079,22 @@ impl AdminAuth {
                             .is_some_and(|(_, exp)| now < *exp)
                 }
             };
-            if valid {
+            if valid && sudo_mode == SudoMode::Sensitive {
                 let new_exp = now.saturating_add(sudo_ttl);
                 session.sudo_until = Some(new_exp);
                 if let Some((_, exp)) = session.unlock_ticket.as_mut() {
                     *exp = new_exp;
                 }
-                true
+                (true, true)
             } else {
-                false
+                // Under `SudoMode::Strict`, sudo expires strictly at the original fixed deadline (no sliding extension).
+                (valid, false)
             }
         };
         if slid {
             self.maybe_flush_seen(store, now);
         }
-        Ok(slid)
+        Ok(valid)
     }
 
     /// Check whether the authenticated session currently holds an unexpired Step-Up unlock window.
