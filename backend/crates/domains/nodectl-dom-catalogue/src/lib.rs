@@ -145,7 +145,11 @@ impl RenderContributor for CatalogueDomain {
             }
             let tag = format!("managed-{}", id.simple());
             let settings = match ib.protocol {
-                Protocol::Vless | Protocol::Vmess => {
+                Protocol::Vless => json!({
+                    "clients": [{ "id": derive_inbound_uuid(secrets, *id).to_string() }],
+                    "decryption": "none"
+                }),
+                Protocol::Vmess => {
                     json!({ "id": derive_inbound_uuid(secrets, *id).to_string() })
                 }
                 Protocol::Trojan | Protocol::Hysteria2 => {

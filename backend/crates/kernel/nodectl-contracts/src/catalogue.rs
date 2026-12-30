@@ -570,11 +570,7 @@ impl HostSecurity {
                 let mut out = vec![Self::Same, Self::None];
                 if matches!(
                     stack.transport,
-                    Transport::Raw
-                        | Transport::Xhttp
-                        | Transport::Ws
-                        | Transport::Grpc
-                        | Transport::Httpupgrade
+                    Transport::Xhttp | Transport::Ws | Transport::Grpc | Transport::Httpupgrade
                 ) {
                     out.push(Self::Tls);
                 }
@@ -709,11 +705,7 @@ impl Host {
             (HostSecurity::Tls, Security::None)
                 if matches!(
                     target.stack.transport,
-                    Transport::Raw
-                        | Transport::Xhttp
-                        | Transport::Ws
-                        | Transport::Grpc
-                        | Transport::Httpupgrade
+                    Transport::Xhttp | Transport::Ws | Transport::Grpc | Transport::Httpupgrade
                 ) =>
             {
                 Ok(Security::Tls)
@@ -1252,6 +1244,16 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
         let stack = inbound
             .checked_stack()
             .ok_or_else(|| DomainError::validation("unsupported protocol/transport stack"))?;
+        if inbound.xhttp_mode.is_some() && stack.transport != Transport::Xhttp {
+            return Err(DomainError::validation(
+                "inbound xhttp_mode is only valid on xhttp transport",
+            ));
+        }
+        if inbound.fallback_parent.is_some() && stack.listener != Listener::Fallback {
+            return Err(DomainError::validation(
+                "fallback_parent is only valid on fallback listener",
+            ));
+        }
         if let Some(tunnel) = &inbound.tunnel {
             tunnel.validate()?;
         }
@@ -1782,5 +1784,130 @@ mod tests {
         let reserialized = serde_json::to_value(&host).unwrap();
         assert!(reserialized.get("security").is_none());
         assert!(reserialized.get("weight").is_none());
+    }
+
+    #[test]
+    fn p1_4_shadowsocks_raw_plaintext_rejects_host_security_tls() {
+        let ss_stack = Protocol::Shadowsocks.stacks()[0];
+        let allowed = HostSecurity::allowed_for_stack(ss_stack);
+        assert!(
+            !allowed.contains(&HostSecurity::Tls),
+            "plaintext raw Shadowsocks must not allow HostSecurity::Tls"
+        );
+
+        let mut cfg = sample_cfg();
+        let ib_id = Uuid::new_v4();
+        let host_id = Uuid::new_v4();
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(
+                ib_id,
+                Inbound {
+                    remark: "ss-raw".into(),
+                    protocol: Protocol::Shadowsocks,
+                    path: String::new(),
+                    port: 10443,
+                    enabled: true,
+                    transport: Some(Transport::Raw),
+                    security: Some(Security::None),
+                    listener: Some(Listener::Dedicated),
+                    xhttp_mode: None,
+                    flow: None,
+                    vless_encryption: None,
+                    fallback_parent: None,
+                    expires: None,
+                    tunnel: None,
+                    tun: None,
+                },
+            )]),
+            hosts: BTreeMap::from([(
+                host_id,
+                Host {
+                    remark: "ss-tls-bad".into(),
+                    description: String::new(),
+                    node: LOCAL_NODE_ID.into(),
+                    inbound: ib_id.to_string(),
+                    addresses: vec!["speedtest.example.com".into()],
+                    port: 443,
+                    tags: vec![],
+                    enabled: true,
+                    sni: "speedtest.example.com".into(),
+                    alpn: vec![],
+                    host_header: String::new(),
+                    path: String::new(),
+                    fingerprint: String::new(),
+                    order: 10,
+                    mihomo_ip_version: IpVersion::Dual,
+                    mihomo_udp: true,
+                    formats: default_host_formats(),
+                    security: HostSecurity::Tls,
+                    weight: 1,
+                    xhttp_mode: None,
+                    reality_spider_x: None,
+                    reality_public_key: None,
+                    reality_short_id: None,
+                    pinned_peer_cert_sha256: None,
+                    mux_enabled: None,
+                },
+            )]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+    }
+
+    #[test]
+    fn p1_6_inbound_rejects_xhttp_mode_on_non_xhttp_and_stray_fallback_parent() {
+        let mut cfg = sample_cfg();
+        let ib_ws = Uuid::new_v4();
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(
+                ib_ws,
+                Inbound {
+                    remark: "ws-with-xhttp-mode".into(),
+                    protocol: Protocol::Vless,
+                    path: "/custom/ws".into(),
+                    port: 0,
+                    enabled: true,
+                    transport: Some(Transport::Ws),
+                    security: Some(Security::Tls),
+                    listener: Some(Listener::SharedHttps),
+                    xhttp_mode: Some(XhttpMode::PacketUp),
+                    flow: None,
+                    vless_encryption: None,
+                    fallback_parent: None,
+                    expires: None,
+                    tunnel: None,
+                    tun: None,
+                },
+            )]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        let mut cfg2 = sample_cfg();
+        let ib_ded = Uuid::new_v4();
+        cfg2.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(
+                ib_ded,
+                Inbound {
+                    remark: "dedicated-with-stray-fallback-parent".into(),
+                    protocol: Protocol::Trojan,
+                    path: String::new(),
+                    port: 10444,
+                    enabled: true,
+                    transport: Some(Transport::Raw),
+                    security: Some(Security::Tls),
+                    listener: Some(Listener::Dedicated),
+                    xhttp_mode: None,
+                    flow: None,
+                    vless_encryption: None,
+                    fallback_parent: Some(Uuid::new_v4()),
+                    expires: None,
+                    tunnel: None,
+                    tun: None,
+                },
+            )]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg2).is_err());
     }
 }

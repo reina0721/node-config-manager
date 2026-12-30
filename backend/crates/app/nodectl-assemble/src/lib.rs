@@ -169,9 +169,9 @@ impl Assembly {
         let mut http_contributors: Vec<Arc<dyn DomainHttpContributor>> = Vec::new();
 
         // Construct `ProxyAccessDomain` with a lightweight `StoreUpgradeStatus` port first so
-        // `CatalogueDomain` receives `Option<Arc<dyn ProxyClientLookupPort>>` cleanly and
-        // `DeployDomain` is constructed strictly once with the complete set of downgrade floors
-        // and render contributors.
+        // `CatalogueDomain` receives `Option<Arc<dyn ProxyClientLookupPort>>` cleanly, then
+        // register `ProxyAccessDomain` AFTER `CatalogueDomain` so `ProxyAccessRenderer::contribute_xray`
+        // injects per-device transit UUIDs into custom VLESS inbounds appended by `CatalogueDomain`.
         #[cfg(feature = "dom-proxy-access")]
         let proxy_access = {
             let upgrade_port: Option<Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>> =
@@ -179,15 +179,10 @@ impl Assembly {
                     state_dir: store.state_dir.clone(),
                 }));
 
-            let dom = Arc::new(nodectl_dom_proxy_access::ProxyAccessDomain::new(
+            Arc::new(nodectl_dom_proxy_access::ProxyAccessDomain::new(
                 store.clone(),
                 upgrade_port,
-            ));
-            collector.register(dom.as_ref());
-            http_contributors.push(Arc::new(
-                nodectl_dom_proxy_access::ProxyAccessHttpContributor::new(Arc::clone(&dom)),
-            ));
-            dom
+            ))
         };
 
         #[cfg(feature = "dom-catalogue")]
@@ -208,6 +203,16 @@ impl Assembly {
             collector.register(dom.as_ref());
             http_contributors.push(Arc::new(
                 nodectl_dom_catalogue::CatalogueHttpContributor::new(dom),
+            ));
+        }
+
+        #[cfg(feature = "dom-proxy-access")]
+        {
+            collector.register(proxy_access.as_ref());
+            http_contributors.push(Arc::new(
+                nodectl_dom_proxy_access::ProxyAccessHttpContributor::new(Arc::clone(
+                    &proxy_access,
+                )),
             ));
         }
 

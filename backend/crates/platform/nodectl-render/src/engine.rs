@@ -239,6 +239,23 @@ pub fn render_outbound(
     }))
 }
 
+/// Whether `protocol` is supported by `render_host_outbound` for Xray client outbound export.
+pub fn protocol_supports_xray_host_export(protocol: nodectl_contracts::catalogue::Protocol) -> bool {
+    use nodectl_contracts::catalogue::Protocol;
+    matches!(
+        protocol,
+        Protocol::Vless
+            | Protocol::Xhttp
+            | Protocol::Ws
+            | Protocol::Reality
+            | Protocol::Vmess
+            | Protocol::Trojan
+            | Protocol::Shadowsocks
+            | Protocol::Shadowsocks2022
+            | Protocol::Hysteria2
+    )
+}
+
 /// Synthesize an Xray outbound JSON object for one explicit `(Host, address)` target.
 pub fn render_host_outbound(
     c: &Config,
@@ -463,13 +480,11 @@ pub fn render_host_outbound(
                 "port": host.port
             }),
         ),
-        _ => (
-            "vless",
-            json!({
-                "address": address,
-                "port": host.port
-            }),
-        ),
+        _ => {
+            return Err(DomainError::validation(
+                "unsupported protocol for xray outbound host export",
+            ));
+        }
     };
 
     let mut out = json!({
@@ -486,7 +501,7 @@ pub fn render_host_outbound(
 
 pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
     if let Some(m) = c.management.as_ref().filter(|m| !m.hosts.is_empty()) {
-        use nodectl_contracts::catalogue::Format;
+        use nodectl_contracts::catalogue::{Catalogue, Format};
         use std::collections::BTreeSet;
 
         let mut enabled: Vec<_> = m.hosts.iter().filter(|(_, h)| h.enabled).collect();
@@ -496,6 +511,12 @@ pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
         let mut list = Vec::new();
         for (host_id, host) in enabled {
             if !host.formats.contains(&Format::Xray) {
+                continue;
+            }
+            let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
+                continue;
+            };
+            if !protocol_supports_xray_host_export(target.protocol) {
                 continue;
             }
             let multi = host.addresses.len() > 1;

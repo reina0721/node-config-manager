@@ -19,13 +19,13 @@ pub use client_export::{
 };
 pub use engine::{
     TEMPLATE_VERSION, canonical_artifact_mode, compute_merkle_tree_digest,
-    compute_merkle_tree_digest_from_hashes, render_files, render_host_outbound, render_operations,
-    render_profiles, render_template, render_xray,
+    compute_merkle_tree_digest_from_hashes, protocol_supports_xray_host_export, render_files,
+    render_host_outbound, render_operations, render_profiles, render_template, render_xray,
 };
 pub use release_ops::{
     ClientExportFormat, diff_release, export_clients, render_to_store, verify_release,
 };
 pub use share_uri::{
     CompiledShareLink, ShareClientIdentity, compile_host_share_links, compile_share_uri,
-    format_uri_authority,
+    format_uri_authority, target_supports_device_scoped_share, target_supports_share_uri,
 };

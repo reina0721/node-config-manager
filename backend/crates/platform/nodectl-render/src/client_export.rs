@@ -1,7 +1,7 @@
-use crate::engine::{render_host_outbound, render_profiles};
+use crate::engine::{protocol_supports_xray_host_export, render_host_outbound, render_profiles};
 use nodectl_contracts::{
     Config, Secrets,
-    catalogue::{Format, Host},
+    catalogue::{Catalogue, Format, Host, Transport},
 };
 use nodectl_kernel::{DomainError, ErrorCode};
 use qrcode::{QrCode, render::svg};
@@ -124,6 +124,12 @@ pub fn mihomo_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
         if !host.alpn.is_empty() && !real {
             node["alpn"] = json!(host.alpn);
         }
+        if !real
+            && stream["security"] == "tls"
+            && let Some(pcs) = &host.pinned_peer_cert_sha256
+        {
+            node["fingerprint"] = json!(pcs.to_ascii_lowercase());
+        }
     }
     node
 }
@@ -187,6 +193,9 @@ fn mihomo_managed_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
         if !host.alpn.is_empty() {
             node["alpn"] = json!(host.alpn);
         }
+        if tls && let Some(pcs) = &host.pinned_peer_cert_sha256 {
+            node["fingerprint"] = json!(pcs.to_ascii_lowercase());
+        }
     }
     node
 }
@@ -205,6 +214,14 @@ fn expand_explicit_mihomo_hosts(
     let mut out = Vec::new();
     for (host_id, host) in enabled {
         if !host.formats.contains(&Format::Mihomo) {
+            continue;
+        }
+        let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
+            continue;
+        };
+        if !protocol_supports_xray_host_export(target.protocol)
+            || target.stack.transport == Transport::Mkcp
+        {
             continue;
         }
         let multi = host.addresses.len() > 1;
@@ -1156,5 +1173,146 @@ mod tests {
         // Equal weights [1, 1, 1] must pick "alpha", then "mu", then "zeta" (never reverse max_by_key "zeta"!).
         assert_eq!(slots_a, vec!["alpha", "mu", "zeta"]);
         assert_eq!(slots_a, slots_b);
+    }
+
+    #[test]
+    fn p1_5_and_p1_6_non_xray_host_skipped_and_mihomo_cert_pinning_emitted() {
+        use nodectl_contracts::catalogue::{
+            Catalogue, HostSecurity, Inbound, IpVersion, Listener, Protocol, Security,
+            Transport as CatTransport,
+        };
+        use std::collections::BTreeSet;
+
+        let (mut cfg, secrets) = sample_config(false);
+        let wg_ib_id = "11111111-1111-4111-8111-111111111111".parse().unwrap();
+        let tr_ib_id = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+        let wg_host_id = "33333333-3333-4333-8333-333333333333".parse().unwrap();
+        let vless_host_id = "44444444-4444-4444-8444-444444444444".parse().unwrap();
+        let tr_host_id = "55555555-5555-4555-8555-555555555555".parse().unwrap();
+
+        let pcs_upper = "AABBCCDD".repeat(8);
+        let pcs_lower = pcs_upper.to_ascii_lowercase();
+
+        let mut cat = Catalogue::default();
+        cat.inbounds.insert(
+            wg_ib_id,
+            Inbound {
+                remark: "wg".into(),
+                protocol: Protocol::Wireguard,
+                path: String::new(),
+                port: 51820,
+                enabled: true,
+                transport: Some(CatTransport::Wireguard),
+                security: Some(Security::None),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+            },
+        );
+        cat.inbounds.insert(
+            tr_ib_id,
+            Inbound {
+                remark: "trojan-tls".into(),
+                protocol: Protocol::Trojan,
+                path: String::new(),
+                port: 10445,
+                enabled: true,
+                transport: Some(CatTransport::Raw),
+                security: Some(Security::Tls),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+            },
+        );
+
+        let wg_host = Host {
+            remark: "wg-edge".into(),
+            description: String::new(),
+            node: "local".into(),
+            inbound: wg_ib_id.to_string(),
+            addresses: vec!["203.0.113.10".into()],
+            port: 51820,
+            tags: vec![],
+            enabled: true,
+            sni: String::new(),
+            alpn: vec![],
+            host_header: String::new(),
+            path: String::new(),
+            fingerprint: String::new(),
+            order: 5,
+            mihomo_ip_version: IpVersion::Dual,
+            mihomo_udp: true,
+            formats: BTreeSet::from([Format::Xray, Format::Mihomo]),
+            security: HostSecurity::Same,
+            weight: 1,
+            xhttp_mode: None,
+            reality_spider_x: None,
+            reality_public_key: None,
+            reality_short_id: None,
+            pinned_peer_cert_sha256: None,
+            mux_enabled: None,
+        };
+        let vless_host = Host {
+            remark: "vless-pinned".into(),
+            inbound: "xhttp".into(),
+            addresses: vec!["speedtest.example.com".into()],
+            port: 443,
+            order: 10,
+            pinned_peer_cert_sha256: Some(pcs_upper.clone()),
+            ..wg_host.clone()
+        };
+        let tr_host = Host {
+            remark: "trojan-pinned".into(),
+            inbound: tr_ib_id.to_string(),
+            addresses: vec!["speedtest.example.com".into()],
+            port: 10445,
+            order: 20,
+            pinned_peer_cert_sha256: Some(pcs_upper),
+            ..wg_host.clone()
+        };
+
+        cat.hosts.insert(wg_host_id, wg_host.clone());
+        cat.hosts.insert(vless_host_id, vless_host);
+        cat.hosts.insert(tr_host_id, tr_host);
+        cfg.management = Some(cat);
+
+        // P1-5: Direct render_host_outbound on WireGuard must fail instead of emitting broken VLESS
+        let err = render_host_outbound(&cfg, &secrets, &wg_host, "203.0.113.10", "wg-edge")
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationFailed);
+
+        // P1-5: render_profiles & mihomo_proxies_doc skip WireGuard cleanly without aborting valid hosts
+        let profiles = render_profiles(&cfg, &secrets).unwrap();
+        let prof_arr = profiles["profiles"].as_array().unwrap();
+        assert_eq!(prof_arr.len(), 2);
+        assert!(prof_arr.iter().all(|p| p["name"] != "wg-edge"));
+
+        let mihomo = mihomo_proxies_doc(&cfg, &secrets).unwrap();
+        let proxies = mihomo["proxies"].as_array().unwrap();
+        assert_eq!(proxies.len(), 2);
+        assert!(proxies.iter().all(|p| p["name"] != "wg-edge"));
+
+        // P1-6: Both mihomo_node (VLESS TLS) and mihomo_managed_node (Trojan TLS) set lowercase fingerprint
+        let vless_proxy = proxies
+            .iter()
+            .find(|p| p["name"] == "vless-pinned")
+            .unwrap();
+        assert_eq!(vless_proxy["fingerprint"], pcs_lower);
+
+        let trojan_proxy = proxies
+            .iter()
+            .find(|p| p["name"] == "trojan-pinned")
+            .unwrap();
+        assert_eq!(trojan_proxy["fingerprint"], pcs_lower);
     }
 }

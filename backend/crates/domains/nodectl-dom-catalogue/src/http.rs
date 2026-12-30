@@ -34,6 +34,7 @@ use nodectl_kernel::{DomainError, ErrorCode};
 use nodectl_render::{
     ShareClientIdentity, compile_host_share_links, compute_swrr_shares, json_to_yaml,
     mihomo_proxies_doc, mihomo_weighted_doc, render_profiles, render_qr_svg,
+    target_supports_device_scoped_share, target_supports_share_uri,
 };
 use nodectl_tx::{
     ApplyHooks, ImpactAction, ReferenceClient, Transaction, collect_release_artifacts,
@@ -41,7 +42,7 @@ use nodectl_tx::{
 };
 use serde_json::json;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::PathBuf,
     sync::Arc,
 };
@@ -152,7 +153,6 @@ fn format_impact_action(action: &ImpactAction) -> String {
 struct PreparedCatalogueCommit {
     expected_rev: String,
     validated: ValidatedConfig,
-    next_files: BTreeMap<String, Vec<u8>>,
     changes: Vec<FieldDiff>,
     diff: String,
     impact_actions: Vec<String>,
@@ -189,7 +189,6 @@ fn prepare_catalogue_commit(
     Ok(PreparedCatalogueCommit {
         expected_rev,
         validated,
-        next_files,
         changes,
         diff,
         impact_actions,
@@ -242,11 +241,16 @@ fn spawn_catalogue_commit_job(
             mark_step("lock_verify", JobStepStatus::Done, None);
 
             mark_step("backup_render", JobStepStatus::Running, None);
+            let fresh_files = nodectl_render::render_files(
+                &prepared.validated,
+                &http_bg.render_contributors,
+                nodectl_render::TEMPLATE_VERSION,
+            )?;
             let rel_id = http_bg.store.commit_rendered_release(
                 &prepared.validated,
                 nodectl_render::TEMPLATE_VERSION,
                 env!("CARGO_PKG_VERSION"),
-                prepared.next_files,
+                fresh_files,
             )?;
             mark_step("backup_render", JobStepStatus::Done, Some(rel_id.clone()));
 
@@ -474,8 +478,8 @@ async fn exec_seed_defaults(
         .http
         .blocking
         .run(move || {
-            let (old_cfg, old_secrets) = http.store.load_raw_inputs()?;
             let expected_rev = http.store.fingerprint()?;
+            let (old_cfg, old_secrets) = http.store.load_raw_inputs()?;
             if let Some(base) = &req.base_revision
                 && base != &expected_rev
             {
@@ -608,6 +612,7 @@ async fn exec_share_links(state: DomainState<CatalogueDomain>, req: ShareLinksRe
                         .collect()
                 };
 
+            let device_scoped = matches!(identity, ShareClientIdentity::Device { .. });
             let selected_hosts: Vec<(Option<Uuid>, Host)> = raw_hosts
                 .into_iter()
                 .filter(|(hid, h)| {
@@ -623,6 +628,18 @@ async fn exec_share_links(state: DomainState<CatalogueDomain>, req: ShareLinksRe
                         let in_hosts = hid.is_some_and(|id| g_hosts.contains(&id));
                         let in_inbounds = g_inbounds.contains(&h.inbound);
                         if !in_hosts && !in_inbounds {
+                            return false;
+                        }
+                    }
+                    if explicit_host_filter.is_empty() {
+                        let Some(target) = Catalogue::resolve_inbound_target(cfg, &h.inbound)
+                        else {
+                            return false;
+                        };
+                        if !target_supports_share_uri(&target) {
+                            return false;
+                        }
+                        if device_scoped && !target_supports_device_scoped_share(&target) {
                             return false;
                         }
                     }
@@ -695,8 +712,8 @@ async fn exec_commit(
         .http
         .blocking
         .run(move || {
-            let (old_cfg, mut next_secrets) = http.store.load_raw_inputs()?;
             let expected_rev = http.store.fingerprint()?;
+            let (old_cfg, mut next_secrets) = http.store.load_raw_inputs()?;
             if let Some(base) = &req.base_revision
                 && base != &expected_rev
             {
