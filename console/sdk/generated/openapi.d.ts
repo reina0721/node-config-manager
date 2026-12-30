@@ -70,6 +70,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/catalogue/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_catalogue_capabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/catalogue/commit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_catalogue_commit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/catalogue/copy-preview": {
         parameters: {
             query?: never;
@@ -102,6 +134,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/catalogue/hosts/seed-defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_catalogue_seed_defaults"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/catalogue/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_catalogue_overview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/catalogue/preview": {
         parameters: {
             query?: never;
@@ -112,6 +176,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["handle_catalogue_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/catalogue/share-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_catalogue_share_links"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1311,6 +1391,30 @@ export interface components {
             password?: string | null;
             username: string;
         };
+        BuiltinInboundView: {
+            /** @description `"xhttp"` | `"ws"` | `"reality"` */
+            id: string;
+            listener: components["schemas"]["Listener"];
+            path: string;
+            /** Format: int32 */
+            port: number;
+            protocol: components["schemas"]["Protocol"];
+            remark: string;
+            security: components["schemas"]["Security"];
+            sni: string;
+            transport: components["schemas"]["CatalogueTransport"];
+            vless_encryption: boolean;
+            /** Format: int32 */
+            weight_percent: number;
+            xhttp_mode?: null | components["schemas"]["XhttpMode"];
+        };
+        BuiltinOutboundView: {
+            detail: string;
+            enabled: boolean;
+            kind: string;
+            /** @description `"direct"` | `"block"` | `"warp"` | `"cn-warp"` */
+            tag: string;
+        };
         Catalogue: {
             /** @default {} */
             groups: {
@@ -1332,6 +1436,38 @@ export interface components {
             upstreams: {
                 [key: string]: components["schemas"]["Upstream"];
             };
+        };
+        CatalogueAppliedResource: {
+            deleted: boolean;
+            /** Format: uuid */
+            id: string;
+            kind: string;
+        };
+        CatalogueCapabilitiesResponse: {
+            alpns: string[];
+            combinations: components["schemas"]["InboundStackCapability"][];
+            fingerprints: string[];
+            reality_fingerprints: string[];
+            uri_schemes: string[];
+        };
+        CatalogueCommitRequest: {
+            base_revision?: string | null;
+            /** @description When `true`, validates, evaluates policy, and computes impact actions without writing to disk or spawning a job. */
+            dry_run?: boolean;
+            /** @description Atomic batch of 1..=32 `CatalogueEdit` operations. */
+            edits: components["schemas"]["CatalogueEdit"][];
+            unlock?: string | null;
+        };
+        CatalogueCommitResponse: {
+            changes: components["schemas"]["FieldDiff"][];
+            diff: string;
+            dry_run: boolean;
+            /** @description Machine action tokens: `"noop"` | `"symlink_flip"` | `"reload:<unit>"` | `"restart:<unit>"` | `"stop_orphan:<unit>"`. */
+            impact_actions: string[];
+            /** @description Background `JobRunner` ID when `dry_run == false` (poll via existing `GET /jobs/{job}`). */
+            job?: string | null;
+            resources: components["schemas"]["CatalogueAppliedResource"][];
+            revision: string;
         };
         CatalogueEdit: {
             /** Format: uuid */
@@ -1365,6 +1501,24 @@ export interface components {
             /** @enum {string} */
             kind: "rule";
             value?: null | components["schemas"]["Rule"];
+        };
+        CatalogueOverviewResponse: {
+            builtin_inbounds: components["schemas"]["BuiltinInboundView"][];
+            builtin_outbounds: components["schemas"]["BuiltinOutboundView"][];
+            catalogue: components["schemas"]["Catalogue"];
+            /** @description Upstream UUIDs that currently have an encrypted credential stored in `secrets.json` (never exposes secret values). */
+            configured_upstream_credentials: string[];
+            domain: string;
+            http3_enabled: boolean;
+            implicit_hosts: components["schemas"]["Host"][];
+            ipv4: string;
+            ipv6: string;
+            reality_domain: string;
+            revision: string;
+            swrr_schedule: components["schemas"]["SwrrSlotShare"][];
+            /** @description True when `management.hosts` is empty and exports synthesize implicit Hosts from `clients.*`. */
+            using_implicit_hosts: boolean;
+            vless_encrypted: boolean;
         };
         CataloguePreviewRequest: components["schemas"]["CatalogueEdit"] & {
             base?: string | null;
@@ -1791,25 +1945,58 @@ export interface components {
         };
         Host: {
             addresses: string[];
-            alpn: string[];
-            description: string;
-            enabled: boolean;
-            fingerprint: string;
-            formats: components["schemas"]["Format"][];
-            host_header: string;
+            alpn?: string[];
+            description?: string;
+            enabled?: boolean;
+            fingerprint?: string;
+            formats?: components["schemas"]["Format"][];
+            host_header?: string;
+            /** @description `"xhttp"` | `"ws"` | `"reality"` | canonical `<inbound-uuid>`. */
             inbound: string;
-            mihomo_ip_version: components["schemas"]["IpVersion"];
-            mihomo_udp: boolean;
-            node: string;
+            mihomo_ip_version?: components["schemas"]["IpVersion"];
+            mihomo_udp?: boolean;
+            /** @description Optional per-Host client mux hint (`mux.enabled` in Xray / `smux.enabled` in Mihomo). */
+            mux_enabled?: boolean | null;
+            node?: string;
             /** Format: int32 */
-            order: number;
-            path: string;
+            order?: number;
+            path?: string;
+            /**
+             * @description Optional leaf/CA certificate SHA-256 fingerprint (`pcs` / `pinnedPeerCertSha256`, 64 hex chars)
+             *     for IP-cert or private-CA pinning without `allowInsecure`. Valid only when effective security is `Security::Tls`.
+             */
+            pinned_peer_cert_sha256?: string | null;
             /** Format: int32 */
             port: number;
+            /**
+             * @description Optional explicit X25519 public key override (32-byte URL-safe-no-pad base64) for external/NAT REALITY fronts.
+             *     Defaults to local `Secrets::public_key()` when `None`. Valid only when effective security is `Security::Reality`.
+             */
+            reality_public_key?: string | null;
+            /**
+             * @description Optional explicit REALITY `shortId` override (`0..=16` even-length lowercase hex chars; `""` allowed for empty SID).
+             *     Defaults to local `Secrets::reality_short_id` when `None`. Valid only when effective security is `Security::Reality`.
+             */
+            reality_short_id?: string | null;
+            /**
+             * @description Per-Host XTLS REALITY `spx` (`spiderX`) crawler path (e.g. `"/"`).
+             *     Valid only when effective security is `Security::Reality`.
+             */
+            reality_spider_x?: string | null;
             remark: string;
-            sni: string;
-            tags: string[];
+            /** @description Edge/CDN security override (`same` [default], `tls`, `reality`, `none`). */
+            security?: components["schemas"]["HostSecurity"];
+            sni?: string;
+            tags?: string[];
+            /**
+             * Format: int32
+             * @description Relative SWRR scheduling weight (`0` = manual-only / excluded from `nodectl Auto` load-balance group; `1..=10000` = active load-balance weight).
+             */
+            weight?: number;
+            xhttp_mode?: null | components["schemas"]["XhttpMode"];
         };
+        /** @enum {string} */
+        HostSecurity: "same" | "tls" | "reality" | "none";
         Inbound: {
             enabled: boolean;
             /** Format: int64 */
@@ -1829,6 +2016,16 @@ export interface components {
             tunnel?: null | components["schemas"]["Tunnel"];
             vless_encryption?: boolean | null;
             xhttp_mode?: null | components["schemas"]["XhttpMode"];
+        };
+        InboundStackCapability: {
+            allowed_host_securities: components["schemas"]["HostSecurity"][];
+            formats: string[];
+            listener: components["schemas"]["Listener"];
+            protocol: components["schemas"]["Protocol"];
+            runtime: string;
+            security: components["schemas"]["Security"];
+            supports_share_uri: boolean;
+            transport: components["schemas"]["CatalogueTransport"];
         };
         /** @enum {string} */
         IpVersion: "dual" | "ipv4" | "ipv6" | "ipv4-prefer" | "ipv6-prefer";
@@ -2162,6 +2359,24 @@ export interface components {
         };
         /** @enum {string} */
         Security: "none" | "tls" | "reality";
+        SeedDefaultHostsRequest: {
+            base_revision?: string | null;
+            /** @description When `true`, executes full transactional commit immediately; when `false`, returns preview + materialized Hosts without mutating disk. */
+            commit?: boolean;
+            /** @description When `true`, resets deterministic seeded Host entries to current `Config` defaults while preserving custom Hosts. */
+            overwrite?: boolean;
+        };
+        SeedDefaultHostsResponse: {
+            already_seeded: boolean;
+            created_ids: string[];
+            hosts: {
+                [key: string]: components["schemas"]["Host"];
+            };
+            job?: string | null;
+            revision: string;
+            skipped_ids: string[];
+            updated_ids: string[];
+        };
         SelfUpdateLastResultResponse: {
             has_result: boolean;
             result?: null | components["schemas"]["SelfUpdateResultDto"];
@@ -2272,6 +2487,47 @@ export interface components {
             phase: components["schemas"]["NodePhase"];
             presets: components["schemas"]["PresetDescriptor"][];
         };
+        ShareLinkItem: {
+            address: string;
+            /** Format: uuid */
+            host_id?: string | null;
+            inbound: string;
+            /** Format: int32 */
+            port: number;
+            qr_svg?: string | null;
+            remark: string;
+            scheme: string;
+            security: components["schemas"]["Security"];
+            transport: components["schemas"]["CatalogueTransport"];
+            uri: string;
+        };
+        ShareLinksRequest: {
+            /**
+             * Format: uuid
+             * @description Optional `proxy-access` device UUID; `None` uses node-level default credentials.
+             */
+            device_id?: string | null;
+            /**
+             * Format: uuid
+             * @description Optional filter by Group UUID (resolves union of group's hosts + inbounds).
+             */
+            group_id?: string | null;
+            /** @description Optional filter of Host UUIDs; empty means all enabled Hosts (or implicit default Hosts when `management.hosts` is empty). */
+            host_ids?: string[];
+            /** @description Optional filter of Inbound targets (`"xhttp"`, `"ws"`, `"reality"`, or `<uuid>`); empty means all. */
+            inbounds?: string[];
+            /** @description When `true`, renders deterministic SVG QR code per link (max 64 links). */
+            include_qr?: boolean;
+        };
+        ShareLinksResponse: {
+            /** @description Base64-encoded newline-joined URI bundle compatible with v2rayN / Shadowrocket subscription import. */
+            bundle_base64: string;
+            client_label: string;
+            /** Format: uuid */
+            device_id?: string | null;
+            links: components["schemas"]["ShareLinkItem"][];
+            subscription_url?: string | null;
+        };
         ShareRevokeData: {
             revoked: boolean;
         };
@@ -2298,6 +2554,13 @@ export interface components {
         };
         /** @enum {string} */
         SudoMode: "sensitive" | "strict" | "off";
+        SwrrSlotShare: {
+            name: string;
+            period: number;
+            /** Format: int32 */
+            share_bps: number;
+            slots: number;
+        };
         TaskResponse: {
             job: string;
         };
@@ -2664,6 +2927,80 @@ export interface operations {
             };
         };
     };
+    handle_catalogue_capabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogueCapabilitiesResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_catalogue_commit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogueCommitRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogueCommitResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     handle_catalogue_copy_preview: {
         parameters: {
             query?: never;
@@ -2722,6 +3059,72 @@ export interface operations {
             };
         };
     };
+    handle_catalogue_seed_defaults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeedDefaultHostsRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeedDefaultHostsResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_catalogue_overview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogueOverviewResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     handle_catalogue_preview: {
         parameters: {
             query?: never;
@@ -2744,6 +3147,53 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_catalogue_share_links: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShareLinksRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareLinksResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

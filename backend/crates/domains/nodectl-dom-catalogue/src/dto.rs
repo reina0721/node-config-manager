@@ -1,5 +1,12 @@
-use nodectl_contracts::catalogue::CatalogueEdit;
+use nodectl_contracts::{
+    FieldDiff,
+    catalogue::{
+        Catalogue, CatalogueEdit, Host, HostSecurity, Listener, Protocol, Security, Transport,
+        XhttpMode,
+    },
+};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -30,4 +37,182 @@ pub struct ClientExportResponse {
 pub struct CopyClosurePreviewSummary {
     pub resolved_inbounds: Vec<Uuid>,
     pub diff: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct BuiltinInboundView {
+    /// `"xhttp"` | `"ws"` | `"reality"`
+    pub id: String,
+    pub remark: String,
+    pub protocol: Protocol,
+    pub transport: Transport,
+    pub security: Security,
+    pub listener: Listener,
+    pub port: u16,
+    pub path: String,
+    pub sni: String,
+    pub weight_percent: u32,
+    pub vless_encryption: bool,
+    pub xhttp_mode: Option<XhttpMode>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct BuiltinOutboundView {
+    /// `"direct"` | `"block"` | `"warp"` | `"cn-warp"`
+    pub tag: String,
+    pub kind: String,
+    pub enabled: bool,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SwrrSlotShare {
+    pub name: String,
+    pub slots: usize,
+    pub period: usize,
+    pub share_bps: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct CatalogueOverviewResponse {
+    pub revision: String,
+    pub domain: String,
+    pub reality_domain: String,
+    pub ipv4: String,
+    pub ipv6: String,
+    pub http3_enabled: bool,
+    pub vless_encrypted: bool,
+    /// True when `management.hosts` is empty and exports synthesize implicit Hosts from `clients.*`.
+    pub using_implicit_hosts: bool,
+    pub builtin_inbounds: Vec<BuiltinInboundView>,
+    pub implicit_hosts: Vec<Host>,
+    pub catalogue: Catalogue,
+    /// Upstream UUIDs that currently have an encrypted credential stored in `secrets.json` (never exposes secret values).
+    pub configured_upstream_credentials: Vec<Uuid>,
+    pub builtin_outbounds: Vec<BuiltinOutboundView>,
+    pub swrr_schedule: Vec<SwrrSlotShare>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct InboundStackCapability {
+    pub protocol: Protocol,
+    pub transport: Transport,
+    pub security: Security,
+    pub listener: Listener,
+    pub runtime: String,
+    pub formats: Vec<String>,
+    pub allowed_host_securities: Vec<HostSecurity>,
+    pub supports_share_uri: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct CatalogueCapabilitiesResponse {
+    pub combinations: Vec<InboundStackCapability>,
+    pub fingerprints: Vec<String>,
+    pub reality_fingerprints: Vec<String>,
+    pub alpns: Vec<String>,
+    pub uri_schemes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct SeedDefaultHostsRequest {
+    #[serde(default)]
+    pub base_revision: Option<String>,
+    /// When `true`, resets deterministic seeded Host entries to current `Config` defaults while preserving custom Hosts.
+    #[serde(default)]
+    pub overwrite: bool,
+    /// When `true`, executes full transactional commit immediately; when `false`, returns preview + materialized Hosts without mutating disk.
+    #[serde(default)]
+    pub commit: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SeedDefaultHostsResponse {
+    pub already_seeded: bool,
+    pub created_ids: Vec<Uuid>,
+    pub updated_ids: Vec<Uuid>,
+    pub skipped_ids: Vec<Uuid>,
+    pub hosts: BTreeMap<Uuid, Host>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct ShareLinksRequest {
+    /// Optional filter of Host UUIDs; empty means all enabled Hosts (or implicit default Hosts when `management.hosts` is empty).
+    #[serde(default)]
+    pub host_ids: Vec<Uuid>,
+    /// Optional filter of Inbound targets (`"xhttp"`, `"ws"`, `"reality"`, or `<uuid>`); empty means all.
+    #[serde(default)]
+    pub inbounds: Vec<String>,
+    /// Optional filter by Group UUID (resolves union of group's hosts + inbounds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<Uuid>,
+    /// Optional `proxy-access` device UUID; `None` uses node-level default credentials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<Uuid>,
+    /// When `true`, renders deterministic SVG QR code per link (max 64 links).
+    #[serde(default)]
+    pub include_qr: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ShareLinkItem {
+    pub host_id: Option<Uuid>,
+    pub inbound: String,
+    pub remark: String,
+    pub scheme: String,
+    pub address: String,
+    pub port: u16,
+    pub security: Security,
+    pub transport: Transport,
+    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qr_svg: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ShareLinksResponse {
+    pub client_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<Uuid>,
+    pub subscription_url: Option<String>,
+    /// Base64-encoded newline-joined URI bundle compatible with v2rayN / Shadowrocket subscription import.
+    pub bundle_base64: String,
+    pub links: Vec<ShareLinkItem>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct CatalogueAppliedResource {
+    pub kind: String,
+    pub id: Uuid,
+    pub deleted: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct CatalogueCommitRequest {
+    #[serde(default)]
+    pub base_revision: Option<String>,
+    /// Atomic batch of 1..=32 `CatalogueEdit` operations.
+    pub edits: Vec<CatalogueEdit>,
+    /// When `true`, validates, evaluates policy, and computes impact actions without writing to disk or spawning a job.
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub unlock: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct CatalogueCommitResponse {
+    pub dry_run: bool,
+    pub revision: String,
+    pub resources: Vec<CatalogueAppliedResource>,
+    pub changes: Vec<FieldDiff>,
+    pub diff: String,
+    /// Machine action tokens: `"noop"` | `"symlink_flip"` | `"reload:<unit>"` | `"restart:<unit>"` | `"stop_orphan:<unit>"`.
+    pub impact_actions: Vec<String>,
+    /// Background `JobRunner` ID when `dry_run == false` (poll via existing `GET /jobs/{job}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
 }

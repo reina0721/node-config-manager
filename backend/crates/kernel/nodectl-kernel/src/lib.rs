@@ -16,7 +16,7 @@ pub mod redact;
 pub mod rollback;
 pub mod versions_lock;
 
-pub use digest::{digest_bytes, digest_file};
+pub use digest::{digest_bytes, digest_file, hmac_sha256};
 pub use error::{DomainError, ErrorCode, FieldError, StatusHint};
 pub use host::{HostDiagnostics, HostMode, HostUnit, KernelHost, ResourceLedger};
 pub use lifecycle::ShutdownCoordinator;

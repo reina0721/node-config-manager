@@ -146,6 +146,24 @@ pub trait UpgradeStatusPort: Send + Sync {
     fn upgrade_pending(&self) -> bool;
 }
 
+/// Read-only view of an enrolled proxy-access device for share-link synthesis.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct EnrolledClientView {
+    pub device_id: uuid::Uuid,
+    pub account_id: uuid::Uuid,
+    pub username: String,
+    pub label: String,
+    pub transit_uuid: uuid::Uuid,
+    pub active: bool,
+    pub groups: Vec<uuid::Uuid>,
+}
+
+/// Narrow read-only port decoupling `dom-catalogue` from `dom-proxy-access` storage internals.
+pub trait ProxyClientLookupPort: Send + Sync {
+    fn list_active_clients(&self) -> Result<Vec<EnrolledClientView>, DomainError>;
+    fn get_client(&self, device_id: uuid::Uuid) -> Result<Option<EnrolledClientView>, DomainError>;
+}
+
 /// Authorization scope granted to a paired fleet peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]

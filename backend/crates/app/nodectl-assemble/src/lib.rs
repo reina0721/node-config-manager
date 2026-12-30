@@ -168,9 +168,43 @@ impl Assembly {
         #[cfg(feature = "http-platform")]
         let mut http_contributors: Vec<Arc<dyn DomainHttpContributor>> = Vec::new();
 
+        // Construct `ProxyAccessDomain` with a lightweight `StoreUpgradeStatus` port first so
+        // `CatalogueDomain` receives `Option<Arc<dyn ProxyClientLookupPort>>` cleanly and
+        // `DeployDomain` is constructed strictly once with the complete set of downgrade floors
+        // and render contributors.
+        #[cfg(feature = "dom-proxy-access")]
+        let proxy_access = {
+            let upgrade_port: Option<Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>> =
+                Some(Arc::new(StoreUpgradeStatus {
+                    state_dir: store.state_dir.clone(),
+                }));
+
+            let dom = Arc::new(nodectl_dom_proxy_access::ProxyAccessDomain::new(
+                store.clone(),
+                upgrade_port,
+            ));
+            collector.register(dom.as_ref());
+            http_contributors.push(Arc::new(
+                nodectl_dom_proxy_access::ProxyAccessHttpContributor::new(Arc::clone(&dom)),
+            ));
+            dom
+        };
+
         #[cfg(feature = "dom-catalogue")]
         {
-            let dom = Arc::new(nodectl_dom_catalogue::CatalogueDomain::new());
+            #[cfg(feature = "dom-proxy-access")]
+            let client_lookup: Option<
+                Arc<dyn nodectl_contracts::ports::ProxyClientLookupPort>,
+            > = Some(Arc::clone(&proxy_access)
+                as Arc<dyn nodectl_contracts::ports::ProxyClientLookupPort>);
+            #[cfg(not(feature = "dom-proxy-access"))]
+            let client_lookup: Option<
+                Arc<dyn nodectl_contracts::ports::ProxyClientLookupPort>,
+            > = None;
+
+            let dom = Arc::new(nodectl_dom_catalogue::CatalogueDomain::with_clients(
+                client_lookup,
+            ));
             collector.register(dom.as_ref());
             http_contributors.push(Arc::new(
                 nodectl_dom_catalogue::CatalogueHttpContributor::new(dom),
@@ -261,27 +295,6 @@ impl Assembly {
             http_contributors.push(Arc::new(nodectl_dom_fleet::FleetHttpContributor::new(
                 Arc::clone(&dom),
             )));
-            dom
-        };
-
-        // Construct `ProxyAccessDomain` with a lightweight `StoreUpgradeStatus` port first so
-        // `DeployDomain` is constructed strictly once with the complete set of downgrade floors
-        // and render contributors.
-        #[cfg(feature = "dom-proxy-access")]
-        let proxy_access = {
-            let upgrade_port: Option<Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>> =
-                Some(Arc::new(StoreUpgradeStatus {
-                    state_dir: store.state_dir.clone(),
-                }));
-
-            let dom = Arc::new(nodectl_dom_proxy_access::ProxyAccessDomain::new(
-                store.clone(),
-                upgrade_port,
-            ));
-            collector.register(dom.as_ref());
-            http_contributors.push(Arc::new(
-                nodectl_dom_proxy_access::ProxyAccessHttpContributor::new(Arc::clone(&dom)),
-            ));
             dom
         };
 

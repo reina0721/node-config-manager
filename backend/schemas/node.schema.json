@@ -330,22 +330,9 @@
       "type": "object",
       "required": [
         "addresses",
-        "alpn",
-        "description",
-        "enabled",
-        "fingerprint",
-        "formats",
-        "host_header",
         "inbound",
-        "mihomo_ip_version",
-        "mihomo_udp",
-        "node",
-        "order",
-        "path",
         "port",
-        "remark",
-        "sni",
-        "tags"
+        "remark"
       ],
       "properties": {
         "addresses": {
@@ -355,21 +342,29 @@
           }
         },
         "alpn": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "description": {
+          "default": "",
           "type": "string"
         },
         "enabled": {
+          "default": true,
           "type": "boolean"
         },
         "fingerprint": {
+          "default": "",
           "type": "string"
         },
         "formats": {
+          "default": [
+            "xray",
+            "mihomo"
+          ],
           "type": "array",
           "items": {
             "$ref": "#/definitions/Format"
@@ -377,47 +372,152 @@
           "uniqueItems": true
         },
         "host_header": {
+          "default": "",
           "type": "string"
         },
         "inbound": {
+          "description": "`\"xhttp\"` | `\"ws\"` | `\"reality\"` | canonical `<inbound-uuid>`.",
           "type": "string"
         },
         "mihomo_ip_version": {
-          "$ref": "#/definitions/IpVersion"
+          "default": "dual",
+          "allOf": [
+            {
+              "$ref": "#/definitions/IpVersion"
+            }
+          ]
         },
         "mihomo_udp": {
+          "default": true,
           "type": "boolean"
         },
+        "mux_enabled": {
+          "description": "Optional per-Host client mux hint (`mux.enabled` in Xray / `smux.enabled` in Mihomo).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "node": {
+          "default": "local",
           "type": "string"
         },
         "order": {
+          "default": 0,
           "type": "integer",
           "format": "uint16",
           "minimum": 0.0
         },
         "path": {
+          "default": "",
           "type": "string"
+        },
+        "pinned_peer_cert_sha256": {
+          "description": "Optional leaf/CA certificate SHA-256 fingerprint (`pcs` / `pinnedPeerCertSha256`, 64 hex chars) for IP-cert or private-CA pinning without `allowInsecure`. Valid only when effective security is `Security::Tls`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "port": {
           "type": "integer",
           "format": "uint16",
           "minimum": 0.0
         },
+        "reality_public_key": {
+          "description": "Optional explicit X25519 public key override (32-byte URL-safe-no-pad base64) for external/NAT REALITY fronts. Defaults to local `Secrets::public_key()` when `None`. Valid only when effective security is `Security::Reality`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reality_short_id": {
+          "description": "Optional explicit REALITY `shortId` override (`0..=16` even-length lowercase hex chars; `\"\"` allowed for empty SID). Defaults to local `Secrets::reality_short_id` when `None`. Valid only when effective security is `Security::Reality`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reality_spider_x": {
+          "description": "Per-Host XTLS REALITY `spx` (`spiderX`) crawler path (e.g. `\"/\"`). Valid only when effective security is `Security::Reality`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "remark": {
           "type": "string"
         },
+        "security": {
+          "description": "Edge/CDN security override (`same` [default], `tls`, `reality`, `none`).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/HostSecurity"
+            }
+          ]
+        },
         "sni": {
+          "default": "",
           "type": "string"
         },
         "tags": {
+          "default": [],
           "type": "array",
           "items": {
             "type": "string"
           }
+        },
+        "weight": {
+          "description": "Relative SWRR scheduling weight (`0` = manual-only / excluded from `nodectl Auto` load-balance group; `1..=10000` = active load-balance weight).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "xhttp_mode": {
+          "description": "Per-Host XHTTP framing override (e.g. CDN front `packet-up`/`auto` vs direct `stream-one`). Valid only when target inbound transport is `Transport::Xhttp`.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/XhttpMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
+    },
+    "HostSecurity": {
+      "oneOf": [
+        {
+          "description": "Inherit security mode (`none` | `tls` | `reality`) directly from the target `Inbound`.",
+          "type": "string",
+          "enum": [
+            "same"
+          ]
+        },
+        {
+          "description": "Client dials TLS (e.g. CDN / reverse-proxy front terminating TLS in front of a TLS or HTTP-proxyable plaintext inbound).",
+          "type": "string",
+          "enum": [
+            "tls"
+          ]
+        },
+        {
+          "description": "Client dials XTLS REALITY (valid ONLY when target inbound's stack security is `Security::Reality`).",
+          "type": "string",
+          "enum": [
+            "reality"
+          ]
+        },
+        {
+          "description": "Client dials plaintext (valid ONLY when target inbound's stack security is `Security::None`).",
+          "type": "string",
+          "enum": [
+            "none"
+          ]
+        }
+      ]
     },
     "Inbound": {
       "type": "object",

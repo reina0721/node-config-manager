@@ -2,7 +2,11 @@ use crate::{
     config::{self, Config, Secrets},
     egress::{self, Credential, Rule, Upstream},
 };
-use nodectl_kernel::{DomainError, ErrorCode};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
+};
+use nodectl_kernel::{DomainError, ErrorCode, hmac_sha256};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -499,26 +503,233 @@ impl Inbound {
     }
 }
 
+pub const ALLOWED_FINGERPRINTS: &[&str] = &[
+    "chrome",
+    "firefox",
+    "ios",
+    "safari",
+    "edge",
+    "android",
+    "qq",
+    "360",
+    "random",
+    "randomized",
+];
+
+pub const REALITY_FINGERPRINTS: &[&str] = &[
+    "chrome",
+    "firefox",
+    "ios",
+    "safari",
+    "edge",
+    "android",
+    "random",
+    "randomized",
+];
+
+pub const ALLOWED_ALPNS: &[&str] = &["h3", "h2", "http/1.1"];
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum HostSecurity {
+    /// Inherit security mode (`none` | `tls` | `reality`) directly from the target `Inbound`.
+    #[default]
+    Same,
+    /// Client dials TLS (e.g. CDN / reverse-proxy front terminating TLS in front of a TLS or HTTP-proxyable plaintext inbound).
+    Tls,
+    /// Client dials XTLS REALITY (valid ONLY when target inbound's stack security is `Security::Reality`).
+    Reality,
+    /// Client dials plaintext (valid ONLY when target inbound's stack security is `Security::None`).
+    None,
+}
+
+impl HostSecurity {
+    pub const fn is_same(&self) -> bool {
+        matches!(self, Self::Same)
+    }
+
+    pub fn allowed_for_stack(stack: Stack) -> Vec<Self> {
+        if matches!(stack.transport, Transport::Tunnel | Transport::Tun) {
+            return Vec::new();
+        }
+        match stack.security {
+            Security::Tls => vec![Self::Same, Self::Tls],
+            Security::Reality => {
+                if matches!(
+                    stack.transport,
+                    Transport::Raw | Transport::Xhttp | Transport::Grpc
+                ) {
+                    vec![Self::Same, Self::Reality]
+                } else {
+                    vec![Self::Same]
+                }
+            }
+            Security::None => {
+                let mut out = vec![Self::Same, Self::None];
+                if matches!(
+                    stack.transport,
+                    Transport::Raw
+                        | Transport::Xhttp
+                        | Transport::Ws
+                        | Transport::Grpc
+                        | Transport::Httpupgrade
+                ) {
+                    out.push(Self::Tls);
+                }
+                out
+            }
+        }
+    }
+}
+
+const fn default_host_true() -> bool {
+    true
+}
+
+fn default_host_node() -> String {
+    LOCAL_NODE_ID.to_owned()
+}
+
+const fn default_host_weight() -> u32 {
+    1
+}
+
+const fn is_default_host_weight(w: &u32) -> bool {
+    *w == 1
+}
+
+fn default_host_formats() -> BTreeSet<Format> {
+    BTreeSet::from([Format::Xray, Format::Mihomo])
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Host {
     pub remark: String,
+    #[serde(default)]
     pub description: String,
+    #[serde(default = "default_host_node")]
     pub node: String,
+    /// `"xhttp"` | `"ws"` | `"reality"` | canonical `<inbound-uuid>`.
     pub inbound: String,
     pub addresses: Vec<String>,
     pub port: u16,
+    #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default = "default_host_true")]
     pub enabled: bool,
+    #[serde(default)]
     pub sni: String,
+    #[serde(default)]
     pub alpn: Vec<String>,
+    #[serde(default)]
     pub host_header: String,
+    #[serde(default)]
     pub path: String,
+    #[serde(default)]
     pub fingerprint: String,
+    #[serde(default)]
     pub order: u16,
+    #[serde(default)]
     pub mihomo_ip_version: IpVersion,
+    #[serde(default = "default_host_true")]
     pub mihomo_udp: bool,
+    #[serde(default = "default_host_formats")]
     pub formats: BTreeSet<Format>,
+
+    /// Edge/CDN security override (`same` [default], `tls`, `reality`, `none`).
+    #[serde(default, skip_serializing_if = "HostSecurity::is_same")]
+    pub security: HostSecurity,
+
+    /// Relative SWRR scheduling weight (`0` = manual-only / excluded from `nodectl Auto` load-balance group; `1..=10000` = active load-balance weight).
+    #[serde(
+        default = "default_host_weight",
+        skip_serializing_if = "is_default_host_weight"
+    )]
+    pub weight: u32,
+
+    /// Per-Host XHTTP framing override (e.g. CDN front `packet-up`/`auto` vs direct `stream-one`).
+    /// Valid only when target inbound transport is `Transport::Xhttp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xhttp_mode: Option<XhttpMode>,
+
+    /// Per-Host XTLS REALITY `spx` (`spiderX`) crawler path (e.g. `"/"`).
+    /// Valid only when effective security is `Security::Reality`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_spider_x: Option<String>,
+
+    /// Optional explicit X25519 public key override (32-byte URL-safe-no-pad base64) for external/NAT REALITY fronts.
+    /// Defaults to local `Secrets::public_key()` when `None`. Valid only when effective security is `Security::Reality`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_public_key: Option<String>,
+
+    /// Optional explicit REALITY `shortId` override (`0..=16` even-length lowercase hex chars; `""` allowed for empty SID).
+    /// Defaults to local `Secrets::reality_short_id` when `None`. Valid only when effective security is `Security::Reality`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_short_id: Option<String>,
+
+    /// Optional leaf/CA certificate SHA-256 fingerprint (`pcs` / `pinnedPeerCertSha256`, 64 hex chars)
+    /// for IP-cert or private-CA pinning without `allowInsecure`. Valid only when effective security is `Security::Tls`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_peer_cert_sha256: Option<String>,
+
+    /// Optional per-Host client mux hint (`mux.enabled` in Xray / `smux.enabled` in Mihomo).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mux_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboundTargetSpec {
+    pub id: String,
+    pub builtin: bool,
+    pub remark: String,
+    pub protocol: Protocol,
+    pub stack: Stack,
+    pub port: u16,
+    pub path: String,
+    pub default_sni: String,
+    pub xhttp_mode: Option<XhttpMode>,
+    pub flow: Option<VlessFlow>,
+    pub vless_encryption: bool,
+    pub enabled: bool,
+}
+
+impl Host {
+    pub fn resolve_security(&self, target: &InboundTargetSpec) -> Result<Security, DomainError> {
+        if matches!(target.stack.transport, Transport::Tunnel | Transport::Tun) {
+            return Err(DomainError::validation(
+                "host target protocol does not support client hosts",
+            ));
+        }
+        match (self.security, target.stack.security) {
+            (HostSecurity::Same, sec) => Ok(sec),
+            (HostSecurity::Tls, Security::Tls) => Ok(Security::Tls),
+            (HostSecurity::Tls, Security::None)
+                if matches!(
+                    target.stack.transport,
+                    Transport::Raw
+                        | Transport::Xhttp
+                        | Transport::Ws
+                        | Transport::Grpc
+                        | Transport::Httpupgrade
+                ) =>
+            {
+                Ok(Security::Tls)
+            }
+            (HostSecurity::Reality, Security::Reality)
+                if matches!(
+                    target.stack.transport,
+                    Transport::Raw | Transport::Xhttp | Transport::Grpc
+                ) =>
+            {
+                Ok(Security::Reality)
+            }
+            (HostSecurity::None, Security::None) => Ok(Security::None),
+            _ => Err(DomainError::validation("invalid_host_security_override")),
+        }
+    }
 }
 
 #[derive(
@@ -593,15 +804,98 @@ impl Catalogue {
             .ok()
             .is_some_and(|uid| self.inbounds.contains_key(&uid))
     }
+
+    pub fn resolve_inbound_target(c: &Config, target: &str) -> Option<InboundTargetSpec> {
+        match target {
+            "xhttp" => Some(InboundTargetSpec {
+                id: "xhttp".to_owned(),
+                builtin: true,
+                remark: "XHTTP (Shared 443)".to_owned(),
+                protocol: Protocol::Vless,
+                stack: SHARED_XHTTP,
+                port: c.ports.https,
+                path: c.transport.xhttp.path.clone(),
+                default_sni: c.node.domain.clone(),
+                xhttp_mode: Some(XhttpMode::StreamOne),
+                flow: c.encrypted().then_some(VlessFlow::Vision),
+                vless_encryption: c.encrypted(),
+                enabled: true,
+            }),
+            "ws" => Some(InboundTargetSpec {
+                id: "ws".to_owned(),
+                builtin: true,
+                remark: "WebSocket (Shared 443)".to_owned(),
+                protocol: Protocol::Vless,
+                stack: SHARED_WS,
+                port: c.ports.https,
+                path: c.transport.ws.path.clone(),
+                default_sni: c.node.domain.clone(),
+                xhttp_mode: None,
+                flow: c.encrypted().then_some(VlessFlow::Vision),
+                vless_encryption: c.encrypted(),
+                enabled: true,
+            }),
+            "reality" => Some(InboundTargetSpec {
+                id: "reality".to_owned(),
+                builtin: true,
+                remark: "XTLS REALITY".to_owned(),
+                protocol: Protocol::Vless,
+                stack: XHTTP_REALITY,
+                port: c.ports.reality,
+                path: c.transport.reality.path.clone(),
+                default_sni: c.node.reality_domain.clone(),
+                xhttp_mode: Some(XhttpMode::StreamOne),
+                flow: c.encrypted().then_some(VlessFlow::Vision),
+                vless_encryption: c.encrypted(),
+                enabled: true,
+            }),
+            other => {
+                let uid = Uuid::parse_str(other).ok()?;
+                let ib = c.management.as_ref()?.inbounds.get(&uid)?;
+                let stack = ib.checked_stack()?;
+                let default_sni = match stack.security {
+                    Security::Reality => c.node.reality_domain.clone(),
+                    Security::Tls => c.node.domain.clone(),
+                    Security::None => String::new(),
+                };
+                Some(InboundTargetSpec {
+                    id: uid.to_string(),
+                    builtin: false,
+                    remark: ib.remark.clone(),
+                    protocol: ib.protocol,
+                    stack,
+                    port: ib.port(c),
+                    path: ib.path.clone(),
+                    default_sni,
+                    xhttp_mode: ib.xhttp_mode.or_else(|| {
+                        (stack.transport == Transport::Xhttp).then_some(XhttpMode::Auto)
+                    }),
+                    flow: ib.flow,
+                    vless_encryption: ib.vless_encryption.unwrap_or(false),
+                    enabled: ib.enabled,
+                })
+            }
+        }
+    }
 }
 
 impl CatalogueEdit {
     pub fn apply(self, config: &mut Config, secrets: &mut Secrets) -> Result<bool, DomainError> {
+        let (_, _, _, secrets_changed) = self.apply_returning_id(config, secrets)?;
+        Ok(secrets_changed)
+    }
+
+    /// Apply this edit and return `(kind, resource_uuid, deleted, secrets_changed)`.
+    pub fn apply_returning_id(
+        self,
+        config: &mut Config,
+        secrets: &mut Secrets,
+    ) -> Result<(String, Uuid, bool, bool), DomainError> {
         fn update<T>(
             rows: &mut BTreeMap<Uuid, T>,
             id: Option<Uuid>,
             value: Option<T>,
-        ) -> Result<Uuid, DomainError> {
+        ) -> Result<(Uuid, bool), DomainError> {
             if let Some(id) = id
                 && !rows.contains_key(&id)
             {
@@ -610,25 +904,28 @@ impl CatalogueEdit {
             if let Some(value) = value {
                 let id = id.unwrap_or_else(Uuid::new_v4);
                 rows.insert(id, value);
-                Ok(id)
+                Ok((id, false))
             } else {
                 let id = id.ok_or_else(|| DomainError::new(ErrorCode::NotFound, "missing id"))?;
                 rows.remove(&id);
-                Ok(id)
+                Ok((id, true))
             }
         }
 
         let management = config.management.get_or_insert_with(Catalogue::default);
         let mut secrets_changed = false;
-        match self {
+        let (kind, uid, deleted) = match self {
             Self::Inbound { id, value } => {
-                update(&mut management.inbounds, id, value)?;
+                let (uid, deleted) = update(&mut management.inbounds, id, value)?;
+                ("inbound".to_owned(), uid, deleted)
             }
             Self::Host { id, value } => {
-                update(&mut management.hosts, id, value)?;
+                let (uid, deleted) = update(&mut management.hosts, id, value)?;
+                ("host".to_owned(), uid, deleted)
             }
             Self::Group { id, value } => {
-                update(&mut management.groups, id, value)?;
+                let (uid, deleted) = update(&mut management.groups, id, value)?;
+                ("group".to_owned(), uid, deleted)
             }
             Self::Upstream {
                 id,
@@ -636,20 +933,292 @@ impl CatalogueEdit {
                 credential,
                 clear_credential,
             } => {
-                let deleted = value.is_none();
-                let uid = update(&mut management.upstreams, id, value)?;
+                let (uid, deleted) = update(&mut management.upstreams, id, value)?;
                 if deleted || clear_credential.unwrap_or(false) {
                     secrets_changed |= secrets.upstreams.remove(&uid).is_some();
                 } else if let Some(cred) = credential {
                     secrets.upstreams.insert(uid, cred);
                     secrets_changed = true;
                 }
+                ("upstream".to_owned(), uid, deleted)
             }
             Self::Rule { id, value } => {
-                update(&mut management.rules, id, value)?;
+                let (uid, deleted) = update(&mut management.rules, id, value)?;
+                ("rule".to_owned(), uid, deleted)
             }
+        };
+        Ok((kind, uid, deleted, secrets_changed))
+    }
+}
+
+/// Derive deterministic 32-byte HMAC-SHA256 secret material for a custom managed inbound.
+pub fn derive_inbound_secret_bytes(secrets: &Secrets, inbound_id: Uuid, purpose: &str) -> [u8; 32] {
+    let msg = format!("nodectl-catalogue:{purpose}:{inbound_id}");
+    hmac_sha256(secrets.reality_private_key.as_bytes(), msg.as_bytes())
+}
+
+/// Derive canonical RFC 4122 v4-layout hyphenated UUID for a custom VLESS/VMess inbound.
+/// Shared by both Xray server rendering (`nodectl-dom-catalogue`) and client share URI / outbound synthesis (`nodectl-render`).
+pub fn derive_inbound_uuid(secrets: &Secrets, inbound_id: Uuid) -> Uuid {
+    let digest = derive_inbound_secret_bytes(secrets, inbound_id, "client");
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+/// Derive deterministic 32-char URL-safe-no-pad password for Trojan / Hysteria2 / classic Shadowsocks inbounds.
+pub fn derive_inbound_password(secrets: &Secrets, inbound_id: Uuid) -> String {
+    let digest = derive_inbound_secret_bytes(secrets, inbound_id, "client");
+    URL_SAFE_NO_PAD.encode(&digest[..24])
+}
+
+/// Derive deterministic 16-byte standard-base64 key for Shadowsocks-2022 (`2022-blake3-aes-128-gcm`) inbounds.
+pub fn derive_inbound_ss2022_key(secrets: &Secrets, inbound_id: Uuid) -> String {
+    let digest = derive_inbound_secret_bytes(secrets, inbound_id, "client");
+    BASE64_STANDARD.encode(&digest[..16])
+}
+
+pub fn seed_host_uuid(slot_key: &str) -> Uuid {
+    let hex_digest =
+        nodectl_kernel::digest_bytes(format!("nodectl:seed-host:v1:{slot_key}").as_bytes());
+    let mut bytes = [0u8; 16];
+    let _ = hex::decode_to_slice(&hex_digest[..32], &mut bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// Deterministically materialize explicit `Host` records from generic `Config` transport/client fields.
+pub fn materialize_default_hosts(c: &Config) -> Vec<(String, Uuid, Host)> {
+    let mut fps: Vec<(&str, u32)> = c
+        .clients
+        .fingerprint_weights
+        .iter()
+        .filter(|&(_, &w)| w > 0)
+        .map(|(k, &w)| (k.as_str(), w))
+        .collect();
+    fps.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    if fps.is_empty() {
+        fps.push(("chrome", 1));
+    }
+    let fp_sum: u128 = fps.iter().map(|(_, w)| u128::from(*w)).sum();
+
+    enum SlotKind {
+        Xhttp(String),
+        Ws,
+        Reality,
+    }
+
+    let mut raw_slots: Vec<(String, SlotKind, u128)> = Vec::new();
+    if c.clients.xhttp_weight > 0 {
+        for (fp, fp_w) in &fps {
+            let key = format!("xhttp:{fp}");
+            let raw_w = u128::from(c.clients.xhttp_weight).saturating_mul(u128::from(*fp_w));
+            raw_slots.push((key, SlotKind::Xhttp((*fp).to_owned()), raw_w));
         }
-        Ok(secrets_changed)
+    }
+    if c.clients.ws_weight > 0 {
+        let raw_w = u128::from(c.clients.ws_weight).saturating_mul(fp_sum);
+        raw_slots.push(("ws:default".to_owned(), SlotKind::Ws, raw_w));
+    }
+    if c.clients.reality_weight > 0 {
+        let raw_w = u128::from(c.clients.reality_weight).saturating_mul(fp_sum);
+        raw_slots.push(("reality:default".to_owned(), SlotKind::Reality, raw_w));
+    }
+
+    let g = raw_slots
+        .iter()
+        .map(|(_, _, w)| *w)
+        .fold(0u128, gcd_u128)
+        .max(1);
+
+    let xhttp_alpn = if c.tls.http3 && c.tls.http2 {
+        vec!["h3".to_owned(), "h2".to_owned()]
+    } else if c.tls.http3 {
+        vec!["h3".to_owned()]
+    } else if c.tls.http2 {
+        vec!["h2".to_owned(), "http/1.1".to_owned()]
+    } else {
+        vec!["http/1.1".to_owned()]
+    };
+    let ws_alpn = vec!["http/1.1".to_owned()];
+
+    let mut out = Vec::with_capacity(raw_slots.len());
+    for (idx, (slot_key, kind, raw_w)) in raw_slots.into_iter().enumerate() {
+        let reduced_w = ((raw_w / g) as u32).clamp(1, 10_000);
+        let order = ((idx + 1) * 10) as u16;
+        let det_uuid = seed_host_uuid(&slot_key);
+        let host = match kind {
+            SlotKind::Xhttp(fp) => Host {
+                remark: format!("xhttp-{fp}"),
+                description: String::new(),
+                node: LOCAL_NODE_ID.to_owned(),
+                inbound: "xhttp".to_owned(),
+                addresses: vec![c.node.domain.clone()],
+                port: c.ports.https,
+                tags: vec!["seeded".to_owned(), "xhttp".to_owned(), "tls".to_owned()],
+                enabled: true,
+                sni: c.node.domain.clone(),
+                alpn: xhttp_alpn.clone(),
+                host_header: c.node.domain.clone(),
+                path: c.transport.xhttp.path.clone(),
+                fingerprint: fp,
+                order,
+                mihomo_ip_version: IpVersion::Dual,
+                mihomo_udp: true,
+                formats: default_host_formats(),
+                security: HostSecurity::Same,
+                weight: reduced_w,
+                xhttp_mode: Some(XhttpMode::StreamOne),
+                reality_spider_x: None,
+                reality_public_key: None,
+                reality_short_id: None,
+                pinned_peer_cert_sha256: None,
+                mux_enabled: None,
+            },
+            SlotKind::Ws => Host {
+                remark: "ws".to_owned(),
+                description: String::new(),
+                node: LOCAL_NODE_ID.to_owned(),
+                inbound: "ws".to_owned(),
+                addresses: vec![c.node.domain.clone()],
+                port: c.ports.https,
+                tags: vec!["seeded".to_owned(), "ws".to_owned(), "tls".to_owned()],
+                enabled: true,
+                sni: c.node.domain.clone(),
+                alpn: ws_alpn.clone(),
+                host_header: c.node.domain.clone(),
+                path: c.transport.ws.path.clone(),
+                fingerprint: "chrome".to_owned(),
+                order,
+                mihomo_ip_version: IpVersion::Dual,
+                mihomo_udp: true,
+                formats: default_host_formats(),
+                security: HostSecurity::Same,
+                weight: reduced_w,
+                xhttp_mode: None,
+                reality_spider_x: None,
+                reality_public_key: None,
+                reality_short_id: None,
+                pinned_peer_cert_sha256: None,
+                mux_enabled: None,
+            },
+            SlotKind::Reality => Host {
+                remark: "reality".to_owned(),
+                description: String::new(),
+                node: LOCAL_NODE_ID.to_owned(),
+                inbound: "reality".to_owned(),
+                addresses: vec![c.node.domain.clone()],
+                port: c.ports.reality,
+                tags: vec!["seeded".to_owned(), "reality".to_owned()],
+                enabled: true,
+                sni: c.node.reality_domain.clone(),
+                alpn: Vec::new(),
+                host_header: c.node.reality_domain.clone(),
+                path: c.transport.reality.path.clone(),
+                fingerprint: "chrome".to_owned(),
+                order,
+                mihomo_ip_version: IpVersion::Dual,
+                mihomo_udp: true,
+                formats: default_host_formats(),
+                security: HostSecurity::Same,
+                weight: reduced_w,
+                xhttp_mode: Some(XhttpMode::StreamOne),
+                reality_spider_x: None,
+                reality_public_key: None,
+                reality_short_id: None,
+                pinned_peer_cert_sha256: None,
+                mux_enabled: None,
+            },
+        };
+        out.push((slot_key, det_uuid, host));
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeedDefaultHostsOutcome {
+    pub already_seeded: bool,
+    pub created_ids: Vec<Uuid>,
+    pub updated_ids: Vec<Uuid>,
+    pub skipped_ids: Vec<Uuid>,
+}
+
+/// Apply dual-key idempotent default host seeding to `config`, inserting deterministic UUIDs directly.
+pub fn seed_default_hosts(config: &mut Config, overwrite: bool) -> SeedDefaultHostsOutcome {
+    let candidates = materialize_default_hosts(config);
+    let existing_hosts = &mut config
+        .management
+        .get_or_insert_with(Catalogue::default)
+        .hosts;
+
+    let mut created_ids = Vec::new();
+    let mut updated_ids = Vec::new();
+    let mut skipped_ids = Vec::new();
+
+    for (_, det_uuid, candidate) in candidates {
+        let existing_match: Option<Uuid> = if existing_hosts.contains_key(&det_uuid) {
+            Some(det_uuid)
+        } else {
+            existing_hosts
+                .iter()
+                .find(|(_, h)| {
+                    let h_fp = if h.fingerprint.is_empty() {
+                        "chrome"
+                    } else {
+                        h.fingerprint.as_str()
+                    };
+                    let h_path = if h.path.is_empty() {
+                        &candidate.path
+                    } else {
+                        &h.path
+                    };
+                    h.node == LOCAL_NODE_ID
+                        && h.inbound == candidate.inbound
+                        && h.port == candidate.port
+                        && h_fp == candidate.fingerprint
+                        && h.addresses.first() == candidate.addresses.first()
+                        && h_path == &candidate.path
+                })
+                .map(|(uid, _)| *uid)
+        };
+
+        if overwrite {
+            match existing_hosts.entry(det_uuid) {
+                std::collections::btree_map::Entry::Occupied(mut e) => {
+                    e.insert(candidate);
+                    updated_ids.push(det_uuid);
+                }
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(candidate);
+                    created_ids.push(det_uuid);
+                }
+            }
+        } else if let Some(existing_id) = existing_match {
+            skipped_ids.push(existing_id);
+        } else {
+            existing_hosts.insert(det_uuid, candidate);
+            created_ids.push(det_uuid);
+        }
+    }
+
+    let already_seeded = created_ids.is_empty() && updated_ids.is_empty();
+    SeedDefaultHostsOutcome {
+        already_seeded,
+        created_ids,
+        updated_ids,
+        skipped_ids,
     }
 }
 
@@ -660,6 +1229,7 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
     if m.inbounds.len() > 64 || m.hosts.len() > 128 || m.groups.len() > 64 {
         return Err(DomainError::validation("catalogue item limit exceeded"));
     }
+    let reserved = &c.effective_policy().reserved_ports;
     let mut tcp_ports = BTreeSet::from([c.ports.http, c.ports.https, c.ports.reality]);
     if let Some(web) = &c.web_services {
         tcp_ports.insert(web.librespeed_port);
@@ -688,10 +1258,32 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
         if let Some(tun) = &inbound.tun {
             tun.validate()?;
         }
-        if stack.listener == Listener::Dedicated && inbound.port == 0 {
-            return Err(DomainError::validation(
-                "dedicated listener requires nonzero port",
-            ));
+        if stack.listener == Listener::Dedicated {
+            if inbound.port == 0 {
+                return Err(DomainError::validation(
+                    "dedicated listener requires nonzero port",
+                ));
+            }
+            if reserved.contains(&inbound.port) {
+                return Err(DomainError::policy(
+                    ErrorCode::ReservedPort,
+                    "inbound port collides with reserved host port",
+                ));
+            }
+        }
+        if stack.listener == Listener::Fallback {
+            let parent_valid = inbound
+                .fallback_parent
+                .and_then(|pid| m.inbounds.get(&pid))
+                .and_then(Inbound::checked_stack)
+                .is_some_and(|ps| {
+                    ps.listener == Listener::Dedicated && ps.security == Security::Tls
+                });
+            if !parent_valid {
+                return Err(DomainError::validation(
+                    "fallback inbound requires an existing dedicated TLS parent inbound",
+                ));
+            }
         }
         if stack.listener == Listener::SharedHttps {
             if !config::route(&inbound.path, stack.transport == Transport::Xhttp) {
@@ -714,13 +1306,190 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
     }
 
     for (&id, host) in &m.hosts {
-        if id.is_nil() || host.remark.trim().is_empty() || host.remark.len() > 120 {
+        if id.is_nil()
+            || host.remark.trim().is_empty()
+            || host.remark.len() > 120
+            || host.remark.chars().any(char::is_control)
+        {
             return Err(DomainError::validation("invalid host id or remark"));
         }
-        if !m.has_target(&host.inbound) {
+        if host.description.len() > 512 || host.description.chars().any(char::is_control) {
+            return Err(DomainError::validation("invalid host description"));
+        }
+        if host.node.trim().is_empty()
+            || host.node.len() > 64
+            || !host
+                .node
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err(DomainError::validation("invalid host node identifier"));
+        }
+        let target = Catalogue::resolve_inbound_target(c, &host.inbound)
+            .ok_or_else(|| DomainError::validation("host references an unknown inbound"))?;
+        if matches!(target.protocol, Protocol::Tunnel | Protocol::Tun) {
             return Err(DomainError::validation(
-                "host references an unknown inbound",
+                "host target protocol does not support client hosts",
             ));
+        }
+        let eff_sec = host.resolve_security(&target)?;
+        if host.port == 0 {
+            return Err(DomainError::validation("host port must be nonzero"));
+        }
+        if host.addresses.is_empty()
+            || host.addresses.len() > 16
+            || !host.addresses.iter().all(|addr| {
+                config::domain(addr)
+                    || addr.parse::<IpAddr>().is_ok_and(|ip| {
+                        !ip.is_unspecified()
+                            && !ip.is_multicast()
+                            && ip != IpAddr::V4(Ipv4Addr::BROADCAST)
+                    })
+            })
+        {
+            return Err(DomainError::validation("invalid host address"));
+        }
+        if host.weight > 10_000 {
+            return Err(DomainError::validation("host weight exceeds maximum 10000"));
+        }
+        if host.tags.len() > 16
+            || !host.tags.iter().all(|t| {
+                (1..=32).contains(&t.len())
+                    && t.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_')
+                    })
+            })
+        {
+            return Err(DomainError::validation("invalid host tags"));
+        }
+
+        // SNI validation
+        if eff_sec == Security::None {
+            if !host.sni.is_empty() {
+                return Err(DomainError::validation("plaintext host must not set sni"));
+            }
+        } else if !host.sni.is_empty() {
+            if !config::domain(&host.sni) {
+                return Err(DomainError::validation("invalid host sni"));
+            }
+        } else if target.default_sni.is_empty() {
+            return Err(DomainError::validation("tls/reality host requires sni"));
+        }
+
+        // ALPN validation
+        if eff_sec != Security::Tls {
+            if !host.alpn.is_empty() {
+                return Err(DomainError::validation("alpn is only valid for TLS hosts"));
+            }
+        } else {
+            if host.alpn.len() > 3 {
+                return Err(DomainError::validation("too many host alpn entries"));
+            }
+            let mut seen = BTreeSet::new();
+            for proto in &host.alpn {
+                if !ALLOWED_ALPNS.contains(&proto.as_str()) || !seen.insert(proto.as_str()) {
+                    return Err(DomainError::validation("invalid or duplicate host alpn"));
+                }
+            }
+        }
+
+        // Fingerprint validation
+        if eff_sec == Security::None {
+            if !host.fingerprint.is_empty() {
+                return Err(DomainError::validation(
+                    "plaintext host must not set fingerprint",
+                ));
+            }
+        } else if !host.fingerprint.is_empty() {
+            if !ALLOWED_FINGERPRINTS.contains(&host.fingerprint.as_str()) {
+                return Err(DomainError::validation("invalid host fingerprint"));
+            }
+            if eff_sec == Security::Reality
+                && !REALITY_FINGERPRINTS.contains(&host.fingerprint.as_str())
+            {
+                return Err(DomainError::validation(
+                    "REALITY requires X25519MLKEM768-capable uTLS fingerprint",
+                ));
+            }
+        }
+
+        // Path, Host header, and XHTTP mode validation
+        if !host.path.is_empty() {
+            if target.stack.transport == Transport::Grpc {
+                if host.path.len() > 128
+                    || !host.path.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'_' | b'-')
+                    })
+                {
+                    return Err(DomainError::validation("invalid gRPC serviceName path"));
+                }
+            } else if !host.path.starts_with('/')
+                || host.path.len() > 256
+                || host
+                    .path
+                    .chars()
+                    .any(|ch| ch.is_ascii_whitespace() || ch == '#' || ch.is_control())
+            {
+                return Err(DomainError::validation("invalid host path"));
+            }
+        }
+        if !host.host_header.is_empty() {
+            if !config::domain(&host.host_header) {
+                return Err(DomainError::validation("invalid host_header domain"));
+            }
+            if !matches!(
+                target.stack.transport,
+                Transport::Xhttp | Transport::Ws | Transport::Httpupgrade | Transport::Raw
+            ) {
+                return Err(DomainError::validation(
+                    "host_header unsupported on non-HTTP transport",
+                ));
+            }
+        }
+        if host.xhttp_mode.is_some() && target.stack.transport != Transport::Xhttp {
+            return Err(DomainError::validation(
+                "xhttp_mode is only valid on xhttp transport",
+            ));
+        }
+
+        // REALITY & cert-pinning overrides
+        if eff_sec != Security::Reality
+            && (host.reality_spider_x.is_some()
+                || host.reality_public_key.is_some()
+                || host.reality_short_id.is_some())
+        {
+            return Err(DomainError::validation(
+                "REALITY parameters set on non-REALITY host",
+            ));
+        }
+        if let Some(spx) = &host.reality_spider_x
+            && (!spx.starts_with('/')
+                || spx.len() > 128
+                || spx
+                    .chars()
+                    .any(|ch| ch.is_ascii_whitespace() || ch.is_control()))
+        {
+            return Err(DomainError::validation("invalid reality_spider_x"));
+        }
+        if let Some(pbk) = &host.reality_public_key {
+            config::key_bytes(pbk)?;
+        }
+        if let Some(sid) = &host.reality_short_id
+            && (sid.len() > 16 || !sid.len().is_multiple_of(2) || hex::decode(sid).is_err())
+        {
+            return Err(DomainError::validation("invalid reality_short_id"));
+        }
+        if let Some(pcs) = &host.pinned_peer_cert_sha256 {
+            if eff_sec != Security::Tls {
+                return Err(DomainError::validation(
+                    "pinned_peer_cert_sha256 is only valid for TLS hosts",
+                ));
+            }
+            if pcs.len() != 64 || !pcs.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(DomainError::validation(
+                    "pinned_peer_cert_sha256 must be 64 hex chars",
+                ));
+            }
         }
     }
 
@@ -737,4 +1506,281 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{
+        Clients, Node, Ports, Reality, Runtime, Tls, Transport as CfgTransport, Warp, Website, Ws,
+        Xhttp,
+    };
+
+    fn sample_cfg() -> Config {
+        let mut fp = BTreeMap::new();
+        fp.insert("chrome".into(), 5);
+        fp.insert("firefox".into(), 3);
+        fp.insert("ios".into(), 2);
+        fp.insert("qq".into(), 1);
+        Config {
+            schema_version: 1,
+            node: Node {
+                domain: "speedtest.example.com".into(),
+                aliases: vec![],
+                reality_domain: "files.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/site".into(),
+                reserved_paths: vec![],
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: fp,
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log/nodectl".into(),
+            },
+            vless: None,
+            cn_warp: None,
+            web_services: None,
+            distribution: None,
+            auth_portal: None,
+            shared_console: false,
+            management: None,
+            preset: None,
+            policy: None,
+        }
+    }
+
+    #[test]
+    fn seed_host_uuids_match_canonical_vectors() {
+        assert_eq!(
+            seed_host_uuid("xhttp:chrome").to_string(),
+            "ce4a091a-956d-4ee8-8d4d-b8db71019e92"
+        );
+        assert_eq!(
+            seed_host_uuid("xhttp:firefox").to_string(),
+            "d8790296-1ac2-4ad6-a818-d459257d2311"
+        );
+        assert_eq!(
+            seed_host_uuid("xhttp:ios").to_string(),
+            "cf75c067-0f04-4cdc-b966-8de0ab028cf9"
+        );
+        assert_eq!(
+            seed_host_uuid("xhttp:qq").to_string(),
+            "c16dfdb2-9ca7-442c-b181-f37f7221f47e"
+        );
+        assert_eq!(
+            seed_host_uuid("ws:default").to_string(),
+            "1653f4b8-ea4e-4738-a09c-ad338b666e93"
+        );
+        assert_eq!(
+            seed_host_uuid("reality:default").to_string(),
+            "71f58b53-ca85-47f8-9e5c-a58599e4c28a"
+        );
+    }
+
+    #[test]
+    fn seed_default_hosts_produces_exact_swrr_weights_and_is_idempotent() {
+        let mut cfg = sample_cfg();
+        let first = seed_default_hosts(&mut cfg, false);
+        assert!(!first.already_seeded);
+        assert_eq!(first.created_ids.len(), 6);
+        assert!(first.updated_ids.is_empty());
+        assert!(first.skipped_ids.is_empty());
+        validate_catalogue(&cfg).expect("seeded hosts must pass validate_catalogue");
+
+        let (weights, first_host_clone) = {
+            let m = cfg.management.as_ref().unwrap();
+            let mut ordered: Vec<&Host> = m.hosts.values().collect();
+            ordered.sort_by_key(|h| h.order);
+            let weights: Vec<u32> = ordered.iter().map(|h| h.weight).collect();
+            (weights, ordered[0].clone())
+        };
+        assert_eq!(weights, vec![80, 48, 32, 16, 33, 11]);
+        assert_eq!(weights.iter().sum::<u32>(), 220);
+
+        // Second call without overwrite is a pure no-op
+        let second = seed_default_hosts(&mut cfg, false);
+        assert!(second.already_seeded);
+        assert!(second.created_ids.is_empty());
+        assert_eq!(second.skipped_ids.len(), 6);
+
+        // Overwrite updates deterministic entries while leaving custom hosts untouched
+        let custom_id = Uuid::new_v4();
+        let mut custom = first_host_clone;
+        custom.remark = "custom-cdn".into();
+        custom.addresses = vec!["cdn.example.com".into()];
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .hosts
+            .insert(custom_id, custom);
+
+        let third = seed_default_hosts(&mut cfg, true);
+        assert!(!third.already_seeded);
+        assert_eq!(third.updated_ids.len(), 6);
+        assert!(
+            cfg.management
+                .as_ref()
+                .unwrap()
+                .hosts
+                .contains_key(&custom_id)
+        );
+    }
+
+    #[test]
+    fn host_security_matrix_enforces_wire_invariants() {
+        let cfg = sample_cfg();
+        let xhttp = Catalogue::resolve_inbound_target(&cfg, "xhttp").unwrap();
+        let reality = Catalogue::resolve_inbound_target(&cfg, "reality").unwrap();
+        let mut host = materialize_default_hosts(&cfg)[0].2.clone();
+
+        // TLS inbound accepts Same & Tls, rejects Reality & None
+        host.security = HostSecurity::Same;
+        assert_eq!(host.resolve_security(&xhttp).unwrap(), Security::Tls);
+        host.security = HostSecurity::Tls;
+        assert_eq!(host.resolve_security(&xhttp).unwrap(), Security::Tls);
+        host.security = HostSecurity::Reality;
+        assert!(host.resolve_security(&xhttp).is_err());
+        host.security = HostSecurity::None;
+        assert!(host.resolve_security(&xhttp).is_err());
+
+        // REALITY inbound accepts Same & Reality, rejects Tls & None
+        host.security = HostSecurity::Same;
+        assert_eq!(host.resolve_security(&reality).unwrap(), Security::Reality);
+        host.security = HostSecurity::Reality;
+        assert_eq!(host.resolve_security(&reality).unwrap(), Security::Reality);
+        host.security = HostSecurity::Tls;
+        assert!(host.resolve_security(&reality).is_err());
+        host.security = HostSecurity::None;
+        assert!(host.resolve_security(&reality).is_err());
+    }
+
+    #[test]
+    fn validate_catalogue_rejects_reserved_port_and_bad_host_fields() {
+        let mut cfg = sample_cfg();
+        let ib_id = Uuid::new_v4();
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(
+                ib_id,
+                Inbound {
+                    remark: "ssh-collision".into(),
+                    protocol: Protocol::Shadowsocks2022,
+                    path: String::new(),
+                    port: 22,
+                    enabled: true,
+                    transport: Some(Transport::Raw),
+                    security: Some(Security::None),
+                    listener: Some(Listener::Dedicated),
+                    xhttp_mode: None,
+                    flow: None,
+                    vless_encryption: None,
+                    fallback_parent: None,
+                    expires: None,
+                    tunnel: None,
+                    tun: None,
+                },
+            )]),
+            ..Default::default()
+        });
+        let err = validate_catalogue(&cfg).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ReservedPort);
+
+        // REALITY host with ALPN or qq fingerprint must fail
+        let mut cfg2 = sample_cfg();
+        seed_default_hosts(&mut cfg2, false);
+        let real_id = seed_host_uuid("reality:default");
+        cfg2.management
+            .as_mut()
+            .unwrap()
+            .hosts
+            .get_mut(&real_id)
+            .unwrap()
+            .alpn = vec!["h2".into()];
+        assert!(validate_catalogue(&cfg2).is_err());
+
+        let mut cfg3 = sample_cfg();
+        seed_default_hosts(&mut cfg3, false);
+        cfg3.management
+            .as_mut()
+            .unwrap()
+            .hosts
+            .get_mut(&real_id)
+            .unwrap()
+            .fingerprint = "qq".into();
+        assert!(validate_catalogue(&cfg3).is_err());
+    }
+
+    #[test]
+    fn v1_host_json_deserializes_with_backward_compatible_defaults() {
+        let v1_json = json!({
+            "remark": "legacy-host",
+            "description": "",
+            "node": "local",
+            "inbound": "xhttp",
+            "addresses": ["speedtest.example.com"],
+            "port": 443,
+            "tags": [],
+            "enabled": true,
+            "sni": "speedtest.example.com",
+            "alpn": ["h2"],
+            "host_header": "speedtest.example.com",
+            "path": "/assets/modules/6b91d4e8a37fc205/stream/",
+            "fingerprint": "chrome",
+            "order": 10,
+            "mihomo_ip_version": "dual",
+            "mihomo_udp": true,
+            "formats": ["xray", "mihomo"]
+        });
+        let host: Host = serde_json::from_value(v1_json).unwrap();
+        assert_eq!(host.security, HostSecurity::Same);
+        assert_eq!(host.weight, 1);
+        assert!(host.xhttp_mode.is_none());
+        let reserialized = serde_json::to_value(&host).unwrap();
+        assert!(reserialized.get("security").is_none());
+        assert!(reserialized.get("weight").is_none());
+    }
 }

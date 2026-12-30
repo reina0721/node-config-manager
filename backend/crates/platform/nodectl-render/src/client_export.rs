@@ -1,5 +1,8 @@
-use crate::engine::render_profiles;
-use nodectl_contracts::{Config, Secrets, catalogue::Host};
+use crate::engine::{render_host_outbound, render_profiles};
+use nodectl_contracts::{
+    Config, Secrets,
+    catalogue::{Format, Host},
+};
 use nodectl_kernel::{DomainError, ErrorCode};
 use qrcode::{QrCode, render::svg};
 use serde_json::{Value, json};
@@ -188,7 +191,54 @@ fn mihomo_managed_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
     node
 }
 
+fn expand_explicit_mihomo_hosts(
+    c: &Config,
+    s: &Secrets,
+) -> Result<Vec<(String, Value, u32)>, DomainError> {
+    let Some(m) = c.management.as_ref().filter(|m| !m.hosts.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let mut enabled: Vec<_> = m.hosts.iter().filter(|(_, h)| h.enabled).collect();
+    enabled.sort_by_key(|(id, h)| (h.order, **id));
+
+    let mut seen_names = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for (host_id, host) in enabled {
+        if !host.formats.contains(&Format::Mihomo) {
+            continue;
+        }
+        let multi = host.addresses.len() > 1;
+        for (idx, addr) in host.addresses.iter().enumerate() {
+            let base = if multi {
+                format!("{}-{}", host.remark, idx + 1)
+            } else {
+                host.remark.clone()
+            };
+            let display_name = if seen_names.insert(base.clone()) {
+                base
+            } else {
+                let disambig = format!("{base}-{}", &host_id.simple().to_string()[..6]);
+                seen_names.insert(disambig.clone());
+                disambig
+            };
+            let outbound = render_host_outbound(c, s, host, addr, &display_name)?;
+            let mut proxy = mihomo_node(&display_name, &outbound, Some(host));
+            if let Some(mux) = host.mux_enabled {
+                proxy["smux"] = json!({ "enabled": mux });
+            }
+            out.push((display_name, proxy, host.weight));
+        }
+    }
+    Ok(out)
+}
+
 pub fn mihomo_nodes(c: &Config, s: &Secrets) -> Result<Vec<Value>, DomainError> {
+    if c.management.as_ref().is_some_and(|m| !m.hosts.is_empty()) {
+        return Ok(expand_explicit_mihomo_hosts(c, s)?
+            .into_iter()
+            .map(|(_, proxy, _)| proxy)
+            .collect());
+    }
     let profiles = render_profiles(c, s)?;
     let proxies = profiles["profiles"]
         .as_array()
@@ -551,68 +601,91 @@ pub fn mihomo_weighted_doc(
     s: &Secrets,
     browser_login: Option<&str>,
 ) -> Result<Value, DomainError> {
-    let weights = [
-        c.clients.xhttp_weight,
-        c.clients.ws_weight,
-        c.clients.reality_weight,
-    ];
-    let total: u64 = weights.iter().map(|&w| u64::from(w)).sum();
-    if total != 100 {
-        return Err(DomainError::validation("client weights must sum to 100"));
-    }
-
-    let profiles_val = render_profiles(c, s)?;
-    let mut proxies = Vec::new();
-    let mut protocol_entries: [Vec<(String, u32)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    let mut manual = Vec::new();
-
-    if let Some(arr) = profiles_val["profiles"].as_array() {
-        for item in arr {
-            let name = item["name"].as_str().unwrap_or("node");
-            let proxy = mihomo_node(name, &item["outbound"], None);
-            manual.push(name.to_owned());
-
-            let eligible = proxy["type"] == "vless"
-                && matches!(proxy["network"].as_str(), Some("xhttp" | "ws"))
-                && proxy["ws-opts"]["v2ray-http-upgrade"] != true;
-
-            if eligible {
-                let idx = if proxy["reality-opts"].is_object() {
-                    2
-                } else if proxy["network"] == "ws" {
-                    1
-                } else {
-                    0
-                };
-                let fp_weight = if idx == 0 {
-                    item["fingerprint"]
-                        .as_str()
-                        .and_then(|fp| c.clients.fingerprint_weights.get(fp).copied())
-                        .unwrap_or(1)
-                } else {
-                    1
-                };
-                protocol_entries[idx].push((name.to_owned(), fp_weight));
+    let (proxies, manual, slots) = if c.management.as_ref().is_some_and(|m| !m.hosts.is_empty()) {
+        let expanded = expand_explicit_mihomo_hosts(c, s)?;
+        let mut proxies = Vec::with_capacity(expanded.len());
+        let mut manual = Vec::with_capacity(expanded.len());
+        let mut entries = Vec::new();
+        for (name, proxy, weight) in expanded {
+            manual.push(name.clone());
+            if weight > 0 && !matches!(proxy["type"].as_str(), Some("http" | "socks5")) {
+                entries.push((name, weight));
             }
             proxies.push(proxy);
         }
-    }
+        let slots = schedule_2d_gcd_swrr(
+            &[SwrrBucket {
+                protocol_weight: 1,
+                entries,
+            }],
+            SWRR_MAX_PERIOD,
+        );
+        (proxies, manual, slots)
+    } else {
+        let weights = [
+            c.clients.xhttp_weight,
+            c.clients.ws_weight,
+            c.clients.reality_weight,
+        ];
+        let total: u64 = weights.iter().map(|&w| u64::from(w)).sum();
+        if total != 100 {
+            return Err(DomainError::validation("client weights must sum to 100"));
+        }
 
-    let buckets = [
-        SwrrBucket {
-            protocol_weight: weights[0],
-            entries: std::mem::take(&mut protocol_entries[0]),
-        },
-        SwrrBucket {
-            protocol_weight: weights[1],
-            entries: std::mem::take(&mut protocol_entries[1]),
-        },
-        SwrrBucket {
-            protocol_weight: weights[2],
-            entries: std::mem::take(&mut protocol_entries[2]),
-        },
-    ];
-    let slots = schedule_2d_gcd_swrr(&buckets, SWRR_MAX_PERIOD);
+        let profiles_val = render_profiles(c, s)?;
+        let mut proxies = Vec::new();
+        let mut protocol_entries: [Vec<(String, u32)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut manual = Vec::new();
+
+        if let Some(arr) = profiles_val["profiles"].as_array() {
+            for item in arr {
+                let name = item["name"].as_str().unwrap_or("node");
+                let proxy = mihomo_node(name, &item["outbound"], None);
+                manual.push(name.to_owned());
+
+                let eligible = proxy["type"] == "vless"
+                    && matches!(proxy["network"].as_str(), Some("xhttp" | "ws"))
+                    && proxy["ws-opts"]["v2ray-http-upgrade"] != true;
+
+                if eligible {
+                    let idx = if proxy["reality-opts"].is_object() {
+                        2
+                    } else if proxy["network"] == "ws" {
+                        1
+                    } else {
+                        0
+                    };
+                    let fp_weight = if idx == 0 {
+                        item["fingerprint"]
+                            .as_str()
+                            .and_then(|fp| c.clients.fingerprint_weights.get(fp).copied())
+                            .unwrap_or(1)
+                    } else {
+                        1
+                    };
+                    protocol_entries[idx].push((name.to_owned(), fp_weight));
+                }
+                proxies.push(proxy);
+            }
+        }
+
+        let buckets = [
+            SwrrBucket {
+                protocol_weight: weights[0],
+                entries: std::mem::take(&mut protocol_entries[0]),
+            },
+            SwrrBucket {
+                protocol_weight: weights[1],
+                entries: std::mem::take(&mut protocol_entries[1]),
+            },
+            SwrrBucket {
+                protocol_weight: weights[2],
+                entries: std::mem::take(&mut protocol_entries[2]),
+            },
+        ];
+        let slots = schedule_2d_gcd_swrr(&buckets, SWRR_MAX_PERIOD);
+        (proxies, manual, slots)
+    };
 
     let health_url = if let Some(portal) = browser_login {
         format!("{}/", portal.trim_end_matches('/'))
@@ -698,6 +771,45 @@ pub fn render_qr_svg(payload: &str) -> Result<String, DomainError> {
     let code = QrCode::new(payload.as_bytes())
         .map_err(|e| DomainError::new(ErrorCode::Internal, "encode QR code").with_source(e))?;
     Ok(code.render::<svg::Color>().min_dimensions(180, 180).build())
+}
+
+/// Compute per-node SWRR slot shares `(name, slots, period, share_bps)` matching `nodectl Auto`.
+pub fn compute_swrr_shares(
+    c: &Config,
+    s: &Secrets,
+) -> Result<Vec<(String, usize, usize, u32)>, DomainError> {
+    let doc = mihomo_weighted_doc(c, s, None)?;
+    let slots = doc["proxy-groups"]
+        .as_array()
+        .and_then(|groups| {
+            groups
+                .iter()
+                .find(|g| g["name"] == "nodectl Auto")
+                .and_then(|g| g["proxies"].as_array())
+        })
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let period = slots.len();
+    if period == 0 {
+        return Ok(Vec::new());
+    }
+    let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for name in slots {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    let mut shares: Vec<(String, usize, usize, u32)> = counts
+        .into_iter()
+        .map(|(name, count)| {
+            let bps = ((count as u64 * 10_000) / period as u64) as u32;
+            (name, count, period, bps)
+        })
+        .collect();
+    shares.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(shares)
 }
 
 #[cfg(test)]

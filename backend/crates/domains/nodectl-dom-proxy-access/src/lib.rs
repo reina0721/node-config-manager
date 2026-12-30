@@ -19,7 +19,7 @@ use crate::dto::{
 use nodectl_contracts::{
     Config, DomainDescriptor, DomainModule, DowngradeFloorContributor, HealthCheck,
     HealthContributor, LifecycleContributor, RenderContributor,
-    ports::{EnrollmentPort, UpgradeStatusPort},
+    ports::{EnrolledClientView, EnrollmentPort, ProxyClientLookupPort, UpgradeStatusPort},
     spi::RenderContext,
 };
 use nodectl_kernel::{
@@ -377,8 +377,20 @@ impl ProxyAccessDomain {
                 let password = payload["password"].as_str().unwrap_or_default();
                 let device_limit = payload["device_limit"].as_u64().unwrap_or(2) as u32;
                 let quota_bytes = payload["quota_bytes"].as_u64();
-                created_id =
-                    Some(self.create_account(username, password, device_limit, quota_bytes)?);
+                let groups: Vec<Uuid> = match payload.get("groups") {
+                    Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                        .map_err(|_| DomainError::validation("invalid groups list"))?,
+                    _ => Vec::new(),
+                };
+                let id = self.create_account(username, password, device_limit, quota_bytes)?;
+                if !groups.is_empty() {
+                    let mut db = self.load()?;
+                    if let Some(acct) = db.accounts.get_mut(&id) {
+                        acct.groups = groups;
+                    }
+                    self.save(&db)?;
+                }
+                created_id = Some(id);
             }
             "batch_import" => {
                 let items: Vec<BatchAccountInput> =
@@ -442,6 +454,13 @@ impl ProxyAccessDomain {
                 }
                 if payload.get("quota_bytes").is_some() {
                     acct.quota_bytes = payload["quota_bytes"].as_u64();
+                }
+                if let Some(groups_val) = payload.get("groups")
+                    && !groups_val.is_null()
+                {
+                    let groups: Vec<Uuid> = serde_json::from_value(groups_val.clone())
+                        .map_err(|_| DomainError::validation("invalid groups list"))?;
+                    acct.groups = groups;
                 }
                 self.save(&db)?;
             }
@@ -864,6 +883,54 @@ impl DowngradeFloorContributor for ProxyAccessDomain {
         } else {
             Ok(None)
         }
+    }
+}
+
+impl ProxyClientLookupPort for ProxyAccessDomain {
+    fn list_active_clients(&self) -> Result<Vec<EnrolledClientView>, DomainError> {
+        let db = self.load()?;
+        let mut out = Vec::new();
+        for dev in db.devices.values() {
+            if !dev.active {
+                continue;
+            }
+            let Some(acct) = db.accounts.get(&dev.account_id) else {
+                continue;
+            };
+            if acct.disabled {
+                continue;
+            }
+            out.push(EnrolledClientView {
+                device_id: dev.id,
+                account_id: acct.id,
+                username: acct.username.clone(),
+                label: dev.label.clone(),
+                transit_uuid: dev.transit_uuid,
+                active: true,
+                groups: acct.groups.clone(),
+            });
+        }
+        Ok(out)
+    }
+
+    fn get_client(&self, device_id: Uuid) -> Result<Option<EnrolledClientView>, DomainError> {
+        let db = self.load()?;
+        let Some(dev) = db.devices.get(&device_id) else {
+            return Ok(None);
+        };
+        let (username, groups, acct_active) = match db.accounts.get(&dev.account_id) {
+            Some(acct) => (acct.username.clone(), acct.groups.clone(), !acct.disabled),
+            None => (String::new(), Vec::new(), false),
+        };
+        Ok(Some(EnrolledClientView {
+            device_id: dev.id,
+            account_id: dev.account_id,
+            username,
+            label: dev.label.clone(),
+            transit_uuid: dev.transit_uuid,
+            active: dev.active && acct_active,
+            groups,
+        }))
     }
 }
 

@@ -1684,3 +1684,402 @@ async fn wave1_auth_persistence_sliding_sudo_redaction_and_telemetry_e2e() {
     assert_eq!(st_sess3, 200);
     assert_eq!(sess3["unlocked"], false);
 }
+
+#[tokio::test]
+async fn wave2_catalogue_hosts_seed_share_links_and_commit_e2e() {
+    async fn http_req(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> (u16, Vec<(String, String)>, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let payload = body.unwrap_or("");
+        let mut req =
+            format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if body.is_some() {
+            req.push_str("Content-Type: application/json\r\n");
+            req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+        }
+        req.push_str("\r\n");
+        req.push_str(payload);
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        let (head, body_str) = text.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.lines();
+        let status: u16 = lines
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let hdrs = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            .collect();
+        let json_val: Value = serde_json::from_str(body_str.trim()).unwrap_or(json!({}));
+        (status, hdrs, json_val)
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let state_dir = tmp.path().join("state");
+    let app = Assembly::build(cfg_dir, state_dir).unwrap();
+
+    // Initialize node with default DMIT preset and render baseline release
+    let seed = PresetSeed {
+        domain: "speedtest.example.com".into(),
+        reality_domain: "files.example.com".into(),
+        ipv4: "203.0.113.10".into(),
+        ipv6: String::new(),
+        enable_warp: false,
+        enable_cn_warp: false,
+        enable_web_services: false,
+        enable_distribution: true,
+        enable_shared_console: false,
+        enable_vless_encryption: false,
+    };
+    app.deploy
+        .initialize_from_preset(None, &seed, true)
+        .unwrap();
+    let initial_rel = app.deploy.render_current().unwrap();
+    app.store
+        .set_pointer("current", Some(&initial_rel))
+        .unwrap();
+
+    // Set up admin account + start router
+    app.admin_set_account("operator_w2", "StrongPass123!")
+        .unwrap();
+    let (router, _shutdown) = app.admin_router("same-host".into(), true, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    // Login
+    let (st_login, headers_login, login_body) = http_req(
+        addr,
+        "POST",
+        "/nc/api/login",
+        &[("Origin", "http://127.0.0.1")],
+        Some(r#"{"username":"operator_w2","password":"StrongPass123!"}"#),
+    )
+    .await;
+    assert_eq!(st_login, 200);
+    let csrf = login_body["csrf"].as_str().unwrap().to_owned();
+    let cookie = headers_login
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+        .map(|(_, v)| v.split(';').next().unwrap().to_owned())
+        .unwrap();
+
+    // 1. GET /catalogue/overview (initially using implicit hosts)
+    let (st_ov, _, ov) = http_req(
+        addr,
+        "GET",
+        "/nc/api/catalogue/overview",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_ov, 200);
+    assert_eq!(ov["using_implicit_hosts"], true);
+    assert_eq!(ov["builtin_inbounds"].as_array().unwrap().len(), 3);
+    assert_eq!(ov["implicit_hosts"].as_array().unwrap().len(), 6);
+    assert_eq!(ov["builtin_outbounds"].as_array().unwrap().len(), 4);
+    let rev1 = ov["revision"].as_str().unwrap().to_owned();
+
+    // 2. GET /catalogue/capabilities
+    let (st_cap, _, cap) = http_req(
+        addr,
+        "GET",
+        "/nc/api/catalogue/capabilities",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_cap, 200);
+    assert!(!cap["combinations"].as_array().unwrap().is_empty());
+    let real_fps: Vec<&str> = cap["reality_fingerprints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(!real_fps.contains(&"qq"));
+    assert!(!real_fps.contains(&"360"));
+    assert_eq!(cap["uri_schemes"].as_array().unwrap().len(), 5);
+
+    // 3. POST /catalogue/hosts/seed-defaults (preview then commit)
+    let (st_seed_prev, _, seed_prev) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/hosts/seed-defaults",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({ "base_revision": rev1, "overwrite": false, "commit": false }).to_string()),
+    )
+    .await;
+    assert_eq!(st_seed_prev, 200);
+    assert_eq!(seed_prev["already_seeded"], false);
+    assert_eq!(seed_prev["created_ids"].as_array().unwrap().len(), 6);
+    assert!(seed_prev["job"].is_null());
+
+    let (st_seed, _, seed_res) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/hosts/seed-defaults",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({ "base_revision": rev1, "overwrite": false, "commit": true }).to_string()),
+    )
+    .await;
+    assert_eq!(st_seed, 200);
+    let seed_job = seed_res["job"].as_str().unwrap().to_owned();
+    for _ in 0..50 {
+        let (st_j, _, j) = http_req(
+            addr,
+            "GET",
+            &format!("/nc/api/jobs/{seed_job}"),
+            &[("Cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(st_j, 200);
+        if j["status"] == "done" {
+            break;
+        }
+        assert_ne!(j["status"], "failed", "seed job failed: {j}");
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+
+    // Second seed-defaults call must be idempotent (already_seeded: true, job: None)
+    let (st_seed2, _, seed_res2) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/hosts/seed-defaults",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({ "overwrite": false, "commit": true }).to_string()),
+    )
+    .await;
+    assert_eq!(st_seed2, 200);
+    assert_eq!(seed_res2["already_seeded"], true);
+    assert!(seed_res2["job"].is_null());
+
+    // Overview now reports using_implicit_hosts == false and 6 explicit hosts
+    let (st_ov2, _, ov2) = http_req(
+        addr,
+        "GET",
+        "/nc/api/catalogue/overview",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_ov2, 200);
+    assert_eq!(ov2["using_implicit_hosts"], false);
+    assert_eq!(ov2["catalogue"]["hosts"].as_object().unwrap().len(), 6);
+    let rev2 = ov2["revision"].as_str().unwrap().to_owned();
+
+    // 4. POST /catalogue/share-links (NodeDefault + ProxyAccess device + revoked 403 + unknown 404)
+    let (st_sl, _, sl) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/share-links",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({ "include_qr": true }).to_string()),
+    )
+    .await;
+    assert_eq!(st_sl, 200);
+    assert_eq!(sl["client_label"], "node-default");
+    assert_eq!(sl["links"].as_array().unwrap().len(), 6);
+    assert!(
+        sl["links"][0]["uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("vless://")
+    );
+    assert!(sl["links"][0]["qr_svg"].as_str().unwrap().contains("<svg"));
+    assert!(!sl["bundle_base64"].as_str().unwrap().is_empty());
+
+    // Enroll a ProxyAccess account + device and verify device-scoped share links
+    let acct_id = app
+        .proxy_access
+        .create_account("alice", "alice-pass-123", 2, None)
+        .unwrap();
+    let dev_id = app.proxy_access.register_device(acct_id, "iphone").unwrap();
+    let (st_sl_dev, _, sl_dev) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/share-links",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({ "device_id": dev_id, "include_qr": false }).to_string()),
+    )
+    .await;
+    assert_eq!(st_sl_dev, 200);
+    assert_eq!(sl_dev["client_label"], "alice/iphone");
+    assert_eq!(sl_dev["links"].as_array().unwrap().len(), 6);
+
+    // Revoking device -> 403 Forbidden
+    app.proxy_access.revoke_device(dev_id).unwrap();
+    let (st_sl_rev, _, _) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/share-links",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({ "device_id": dev_id }).to_string()),
+    )
+    .await;
+    assert_eq!(st_sl_rev, 403);
+
+    // Unknown device -> 404 NotFound
+    let (st_sl_404, _, _) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/share-links",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({ "device_id": "99999999-9999-4999-8999-999999999999" }).to_string()),
+    )
+    .await;
+    assert_eq!(st_sl_404, 404);
+
+    // 5. POST /catalogue/commit: dry-run Host edit -> symlink_flip (zero restarts), then real commit, then stale 409
+    let new_host = json!({
+        "kind": "host",
+        "id": null,
+        "value": {
+            "remark": "cdn-edge",
+            "inbound": "xhttp",
+            "addresses": ["cdn.example.com"],
+            "port": 443,
+            "security": "tls",
+            "weight": 10,
+            "alpn": ["h2"]
+        }
+    });
+    let (st_dry, _, dry) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/commit",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(
+            &json!({ "base_revision": rev2, "edits": [new_host.clone()], "dry_run": true })
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(st_dry, 200);
+    assert_eq!(dry["dry_run"], true);
+    assert!(dry["job"].is_null());
+    let actions: Vec<&str> = dry["impact_actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        actions.contains(&"symlink_flip"),
+        "pure Host edit must use zero-restart symlink_flip, got: {actions:?}"
+    );
+    assert!(
+        !actions
+            .iter()
+            .any(|a| a.starts_with("restart:") || a.starts_with("reload:")),
+        "pure Host edit must not restart/reload any service, got: {actions:?}"
+    );
+
+    // Real commit of the new Host
+    let (st_commit, _, commit_res) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/commit",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({ "base_revision": rev2, "edits": [new_host], "dry_run": false }).to_string()),
+    )
+    .await;
+    assert_eq!(st_commit, 200);
+    let commit_job = commit_res["job"].as_str().unwrap().to_owned();
+    for _ in 0..50 {
+        let (st_j, _, j) = http_req(
+            addr,
+            "GET",
+            &format!("/nc/api/jobs/{commit_job}"),
+            &[("Cookie", &cookie)],
+            None,
+        )
+        .await;
+        assert_eq!(st_j, 200);
+        if j["status"] == "done" {
+            break;
+        }
+        assert_ne!(j["status"], "failed", "commit job failed: {j}");
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+
+    // Stale base_revision returns 409 stale_revision
+    let (st_stale, _, stale_body) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/commit",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({
+            "base_revision": rev1,
+            "edits": [{
+                "kind": "group",
+                "id": null,
+                "value": { "name": "g1", "description": "", "enabled": true, "inbounds": [], "hosts": [] }
+            }],
+            "dry_run": true
+        }).to_string()),
+    )
+    .await;
+    assert_eq!(st_stale, 409);
+    assert_eq!(stale_body["error"], "stale_revision");
+}
