@@ -156,6 +156,33 @@ struct VmessV2Payload<'a> {
     fp: &'a str,
 }
 
+/// Whether `target` supports standard share URI export (`vless://`, `vmess://`, `trojan://`, `ss://`, `hy2://`).
+pub fn target_supports_share_uri(target: &InboundTargetSpec) -> bool {
+    match target.protocol {
+        Protocol::Vless
+        | Protocol::Xhttp
+        | Protocol::Ws
+        | Protocol::Reality
+        | Protocol::Vmess
+        | Protocol::Trojan => matches!(
+            target.stack.transport,
+            Transport::Raw
+                | Transport::Xhttp
+                | Transport::Ws
+                | Transport::Grpc
+                | Transport::Httpupgrade
+                | Transport::Mkcp
+        ),
+        Protocol::Shadowsocks | Protocol::Shadowsocks2022 | Protocol::Hysteria2 => true,
+        _ => false,
+    }
+}
+
+/// Whether `target` authenticates per-device `proxy-access` `transit_uuid` credentials in Xray.
+pub fn target_supports_device_scoped_share(target: &InboundTargetSpec) -> bool {
+    target.builtin || target.protocol == Protocol::Vless
+}
+
 /// Compile a single deterministic share URI (and optional SVG QR) for `(host, address, identity)`.
 pub fn compile_share_uri(
     c: &Config,
@@ -168,6 +195,13 @@ pub fn compile_share_uri(
 ) -> Result<CompiledShareLink, DomainError> {
     let target = Catalogue::resolve_inbound_target(c, &host.inbound)
         .ok_or_else(|| DomainError::validation("host references an unknown inbound"))?;
+    if matches!(identity, ShareClientIdentity::Device { .. })
+        && !target_supports_device_scoped_share(&target)
+    {
+        return Err(DomainError::validation(
+            "device_id share links are only supported for device-scoped VLESS hosts",
+        ));
+    }
     let eff_sec = host.resolve_security(&target)?;
     let eff_sni = if host.sni.is_empty() {
         target.default_sni.as_str()
@@ -843,6 +877,51 @@ mod tests {
         .unwrap();
         assert!(
             hy2[0].uri.starts_with("hy2://") && hy2[0].uri.contains("sni=speedtest.example.com")
+        );
+
+        // P1-2: Device-scoped identity must reject non-VLESS shared-secret / unauthenticated protocols
+        let dev_identity = ShareClientIdentity::Device {
+            device_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
+            label: "iphone".into(),
+            transit_uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(),
+        };
+        for (ib_id, port) in [
+            (uid_vmess.to_string(), 10001),
+            (uid_trojan.to_string(), 10002),
+            (uid_ss.to_string(), 10003),
+            (uid_ss22.to_string(), 10004),
+            (uid_hy2.to_string(), 10005),
+        ] {
+            let err = compile_host_share_links(
+                &cfg,
+                &secrets,
+                &make_host(ib_id, port, "speedtest.example.com"),
+                &dev_identity,
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(err.code, ErrorCode::ValidationFailed);
+            assert!(
+                err.detail
+                    .contains("device_id share links are only supported for device-scoped VLESS hosts"),
+                "unexpected error detail: {}",
+                err.detail
+            );
+        }
+
+        // Builtin VLESS succeeds with per-device transit_uuid
+        let dev_vless = compile_host_share_links(
+            &cfg,
+            &secrets,
+            &make_host("xhttp".into(), 443, "speedtest.example.com"),
+            &dev_identity,
+            false,
+        )
+        .unwrap();
+        assert!(
+            dev_vless[0]
+                .uri
+                .starts_with("vless://bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb@")
         );
     }
 }

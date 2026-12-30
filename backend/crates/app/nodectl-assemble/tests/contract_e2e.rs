@@ -2082,4 +2082,311 @@ async fn wave2_catalogue_hosts_seed_share_links_and_commit_e2e() {
     .await;
     assert_eq!(st_stale, 409);
     assert_eq!(stale_body["error"], "stale_revision");
+
+    // 6. P1-2 & P1-3 E2E regression: add Trojan + WireGuard + custom VLESS inbounds & hosts
+    let (_, _, ov3) = http_req(
+        addr,
+        "GET",
+        "/nc/api/catalogue/overview",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    let rev3 = ov3["revision"].as_str().unwrap().to_owned();
+
+    let (st_ib_commit, _, ib_commit_res) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/commit",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(
+            &json!({
+                "base_revision": rev3,
+                "edits": [
+                    {
+                        "kind": "inbound",
+                        "id": null,
+                        "value": {
+                            "remark": "trojan-custom",
+                            "protocol": "trojan",
+                            "path": "",
+                            "port": 14443,
+                            "enabled": true,
+                            "transport": "raw",
+                            "security": "tls",
+                            "listener": "dedicated"
+                        }
+                    },
+                    {
+                        "kind": "inbound",
+                        "id": null,
+                        "value": {
+                            "remark": "wg-custom",
+                            "protocol": "wireguard",
+                            "path": "",
+                            "port": 51821,
+                            "enabled": true,
+                            "transport": "wireguard",
+                            "security": "none",
+                            "listener": "dedicated"
+                        }
+                    },
+                    {
+                        "kind": "inbound",
+                        "id": null,
+                        "value": {
+                            "remark": "vless-custom",
+                            "protocol": "vless",
+                            "path": "",
+                            "port": 14444,
+                            "enabled": true,
+                            "transport": "raw",
+                            "security": "tls",
+                            "listener": "dedicated"
+                        }
+                    }
+                ],
+                "dry_run": false
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(st_ib_commit, 200, "inbound commit failed: {ib_commit_res}");
+    let tr_ib_id = ib_commit_res["resources"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let wg_ib_id = ib_commit_res["resources"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let vl_ib_id = ib_commit_res["resources"][2]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let ib_job = ib_commit_res["job"].as_str().unwrap().to_owned();
+    for _ in 0..50 {
+        let (_, _, j) = http_req(
+            addr,
+            "GET",
+            &format!("/nc/api/jobs/{ib_job}"),
+            &[("Cookie", &cookie)],
+            None,
+        )
+        .await;
+        if j["status"] == "done" {
+            break;
+        }
+        assert_ne!(j["status"], "failed", "ib job failed: {j}");
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+
+    let (_, _, ov4) = http_req(
+        addr,
+        "GET",
+        "/nc/api/catalogue/overview",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    let rev4 = ov4["revision"].as_str().unwrap().to_owned();
+
+    let (st_h_commit, _, h_commit_res) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/commit",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(
+            &json!({
+                "base_revision": rev4,
+                "edits": [
+                    {
+                        "kind": "host",
+                        "id": null,
+                        "value": {
+                            "remark": "trojan-edge",
+                            "inbound": tr_ib_id,
+                            "addresses": ["speedtest.example.com"],
+                            "port": 14443
+                        }
+                    },
+                    {
+                        "kind": "host",
+                        "id": null,
+                        "value": {
+                            "remark": "wg-edge",
+                            "inbound": wg_ib_id,
+                            "addresses": ["203.0.113.10"],
+                            "port": 51821
+                        }
+                    },
+                    {
+                        "kind": "host",
+                        "id": null,
+                        "value": {
+                            "remark": "vless-custom-edge",
+                            "inbound": vl_ib_id,
+                            "addresses": ["speedtest.example.com"],
+                            "port": 14444
+                        }
+                    }
+                ],
+                "dry_run": false
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(st_h_commit, 200, "host commit failed: {h_commit_res}");
+    let tr_host_id = h_commit_res["resources"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let wg_host_id = h_commit_res["resources"][1]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let h_job = h_commit_res["job"].as_str().unwrap().to_owned();
+    for _ in 0..50 {
+        let (_, _, j) = http_req(
+            addr,
+            "GET",
+            &format!("/nc/api/jobs/{h_job}"),
+            &[("Cookie", &cookie)],
+            None,
+        )
+        .await;
+        if j["status"] == "done" {
+            break;
+        }
+        assert_ne!(j["status"], "failed", "host job failed: {j}");
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+
+    // P1-3: Unfiltered NodeDefault share-links succeeds even with WireGuard host present (skips WireGuard)
+    let (st_unfilt, _, unfilt) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/share-links",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({ "include_qr": false }).to_string()),
+    )
+    .await;
+    assert_eq!(st_unfilt, 200, "unfiltered share-links must skip WireGuard: {unfilt}");
+    let unfilt_links = unfilt["links"].as_array().unwrap();
+    assert!(
+        unfilt_links.iter().any(|l| l["scheme"] == "trojan"),
+        "NodeDefault should include Trojan"
+    );
+    assert!(
+        unfilt_links.iter().all(|l| l["remark"] != "wg-edge"),
+        "WireGuard host must be skipped in unfiltered share-links"
+    );
+
+    // P1-3: Explicitly requesting WireGuard host returns 400 validation error
+    let (st_wg_explicit, _, _) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/share-links",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({ "host_ids": [wg_host_id], "include_qr": false }).to_string()),
+    )
+    .await;
+    assert_eq!(st_wg_explicit, 400);
+
+    // P1-2: Register a new active device and verify contributor order + device-scoped filtering
+    app.proxy_access
+        .execute_action("enable", &json!({ "ttl_seconds": 3600 }))
+        .unwrap();
+    let dev2_id = app.proxy_access.register_device(acct_id, "ipad").unwrap();
+
+    // Verify render_xray injects dev2's transit_uuid into the custom VLESS inbound (contributor order!)
+    let validated = app.store.load_validated_inputs().unwrap();
+    let xray_val = nodectl_render::render_xray(
+        &validated,
+        &app.render_contributors,
+        nodectl_render::TEMPLATE_VERSION,
+    )
+    .unwrap();
+    let dev2_view = nodectl_contracts::ports::ProxyClientLookupPort::get_client(
+        app.proxy_access.as_ref(),
+        dev2_id,
+    )
+    .unwrap()
+    .unwrap();
+    let custom_vless_tag = format!("managed-{}", vl_ib_id.replace('-', ""));
+    let custom_vless_ib = xray_val["inbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ib| ib["tag"] == custom_vless_tag)
+        .expect("custom VLESS inbound must exist in rendered xray");
+    let custom_clients = custom_vless_ib["settings"]["clients"].as_array().unwrap();
+    assert!(
+        custom_clients
+            .iter()
+            .any(|c| c["id"] == dev2_view.transit_uuid.to_string()),
+        "ProxyAccessRenderer must run AFTER CatalogueDomain and inject device transit_uuid into custom VLESS inbound"
+    );
+
+    // P1-2: Unfiltered device_id share-links skips Trojan and WireGuard (only VLESS returned)
+    let (st_dev2, _, dev2_sl) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/share-links",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&json!({ "device_id": dev2_id, "include_qr": false }).to_string()),
+    )
+    .await;
+    assert_eq!(st_dev2, 200);
+    let dev2_links = dev2_sl["links"].as_array().unwrap();
+    assert!(
+        dev2_links.iter().all(|l| l["scheme"] == "vless"),
+        "device_id share-links must only emit VLESS links, got: {dev2_links:?}"
+    );
+    assert!(
+        dev2_links
+            .iter()
+            .any(|l| l["remark"] == "vless-custom-edge"),
+        "device_id share-links should include custom VLESS host"
+    );
+
+    // P1-2: Explicitly requesting Trojan host with device_id returns 400
+    let (st_dev2_tr, _, _) = http_req(
+        addr,
+        "POST",
+        "/nc/api/catalogue/share-links",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(
+            &json!({ "device_id": dev2_id, "host_ids": [tr_host_id], "include_qr": false })
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(st_dev2_tr, 400);
 }
