@@ -1,4 +1,4 @@
-use crate::{artifacts, exec::HostProcessRunner, static_pub, web_provision};
+use crate::{archive, artifacts, exec::HostProcessRunner, http_client, static_pub, web_provision};
 use base64::Engine;
 use nodectl_contracts::{
     Config,
@@ -154,12 +154,8 @@ impl HostProvisioner {
             .runner
             .run(&CommandSpec::new("gpg", ["--version"]))
             .is_err()
-            || self
-                .runner
-                .run(&CommandSpec::new("curl", ["--version"]))
-                .is_err()
         {
-            self.ensure_apt_packages(&["ca-certificates", "curl", "gnupg"])?;
+            self.ensure_apt_packages(&["ca-certificates", "gnupg"])?;
         }
 
         let tmp =
@@ -169,31 +165,13 @@ impl HostProvisioner {
             .to_str()
             .ok_or_else(|| DomainError::validation("non-UTF-8 nginx key path"))?;
 
-        let mut curl = CommandSpec::new(
-            "curl",
-            [
-                "--disable",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--tlsv1.2",
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--connect-timeout",
-                "20",
-                "--max-time",
-                "60",
-                "-o",
-                key_s,
-                "https://nginx.org/keys/nginx_signing.key",
-            ],
-        )
-        .with_timeout(Duration::from_secs(70));
-        curl.inherit_proxy_env = true;
-        self.runner.run(&curl)?;
+        http_client::download_https_verified(
+            "https://nginx.org/keys/nginx_signing.key",
+            &key_path,
+            None,
+            1024 * 1024,
+            Duration::from_secs(60),
+        )?;
 
         let fp_out = self.runner.run(&CommandSpec::new(
             "gpg",
@@ -300,31 +278,18 @@ impl HostProvisioner {
         }
         let arch = Self::arch_key()?;
         let tmp = tempfile::tempdir().map_err(|e| DomainError::io("create go tempdir", e))?;
-        let meta_path = tmp.path().join("go-releases.json");
-        let meta_s = meta_path
-            .to_str()
-            .ok_or_else(|| DomainError::validation("non-UTF-8 Go metadata path"))?;
-        let mut meta_cmd = CommandSpec::new(
-            "curl",
-            [
-                "--disable",
-                "--proto",
-                "=https",
-                "--fail",
-                "--silent",
-                "--show-error",
-                "--max-time",
-                "30",
-                "-o",
-                meta_s,
-                "https://go.dev/dl/?mode=json&include=all",
-            ],
-        )
-        .with_timeout(Duration::from_secs(40));
-        meta_cmd.inherit_proxy_env = true;
-        self.runner.run(&meta_cmd)?;
-        let meta_bytes =
-            fs::read(&meta_path).map_err(|e| DomainError::io("read go.dev metadata file", e))?;
+        let (status, _, meta_bytes) = http_client::fetch_https_json(
+            "https://go.dev/dl/?mode=json&include=all",
+            8 * 1024 * 1024,
+            Duration::from_secs(30),
+            &[],
+        )?;
+        if !(200..300).contains(&status) {
+            return Err(DomainError::new(
+                ErrorCode::RuntimeFailed,
+                format!("fetch go.dev release metadata failed with HTTP {status}"),
+            ));
+        }
         let releases: Vec<Value> = serde_json::from_slice(&meta_bytes).map_err(|e| {
             DomainError::new(ErrorCode::RuntimeFailed, "parse go.dev release metadata")
                 .with_source(e)
@@ -362,48 +327,22 @@ impl HostProvisioner {
         }
 
         let archive = tmp.path().join(filename);
-        let archive_s = archive
-            .to_str()
-            .ok_or_else(|| DomainError::validation("non-UTF-8 Go archive path"))?;
-        let mut dl = CommandSpec::new(
-            "curl",
-            [
-                "--disable",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--tlsv1.2",
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--connect-timeout",
-                "20",
-                "--max-time",
-                "600",
-                "-o",
-                archive_s,
-                &format!("https://go.dev/dl/{filename}"),
-            ],
-        )
-        .with_timeout(Duration::from_secs(620));
-        dl.inherit_proxy_env = true;
-        self.runner.run(&dl)?;
-        let bytes = fs::read(&archive).map_err(|e| DomainError::io("read Go archive", e))?;
-        if digest_bytes(&bytes) != expected_sha {
-            return Err(DomainError::new(
-                ErrorCode::PolicyViolation,
-                "downloaded Go archive SHA-256 mismatch",
-            ));
-        }
+        http_client::download_https_verified(
+            &format!("https://go.dev/dl/{filename}"),
+            &archive,
+            Some(expected_sha),
+            256 * 1024 * 1024,
+            Duration::from_secs(600),
+        )?;
         if Path::new("/usr/local/go").exists() {
             fs::remove_dir_all("/usr/local/go")
                 .map_err(|e| DomainError::io("remove previous /usr/local/go", e))?;
         }
-        self.runner.run(
-            &CommandSpec::new("tar", ["-xzf", archive_s, "-C", "/usr/local"])
-                .with_timeout(Duration::from_secs(120)),
+        archive::extract_targz_dir_bounded(
+            &archive,
+            Path::new("/usr/local"),
+            512 * 1024 * 1024,
+            20_000,
         )?;
         Ok("/usr/local/go/bin/go".into())
     }
@@ -423,58 +362,14 @@ impl HostProvisioner {
             let tmp =
                 tempfile::tempdir().map_err(|e| DomainError::io("create usque tempdir", e))?;
             let zip_path = tmp.path().join("usque.zip");
-            let zip_s = zip_path
-                .to_str()
-                .ok_or_else(|| DomainError::validation("non-UTF-8 usque zip path"))?;
-            let mut curl = CommandSpec::new(
-                "curl",
-                [
-                    "--disable",
-                    "--proto",
-                    "=https",
-                    "--proto-redir",
-                    "=https",
-                    "--tlsv1.2",
-                    "--fail",
-                    "--location",
-                    "--silent",
-                    "--show-error",
-                    "--connect-timeout",
-                    "20",
-                    "--max-time",
-                    "300",
-                    "-o",
-                    zip_s,
-                    url,
-                ],
-            )
-            .with_timeout(Duration::from_secs(320));
-            curl.inherit_proxy_env = true;
-            self.runner.run(&curl)?;
-
-            let archive_bytes =
-                fs::read(&zip_path).map_err(|e| DomainError::io("read usque zip", e))?;
-            if digest_bytes(&archive_bytes) != expected_sha {
-                return Err(DomainError::new(
-                    ErrorCode::PolicyViolation,
-                    "downloaded usque archive SHA-256 mismatch",
-                ));
-            }
-            if self.runner.run(&CommandSpec::new("unzip", ["-v"])).is_err() {
-                self.ensure_apt_packages(&["unzip"])?;
-            }
-            let extract_dir = tmp.path().join("usque-extract");
-            fs::create_dir_all(&extract_dir)
-                .map_err(|e| DomainError::io("create usque extract dir", e))?;
-            let extract_s = extract_dir
-                .to_str()
-                .ok_or_else(|| DomainError::validation("non-UTF-8 usque extract dir"))?;
-            self.runner.run(&CommandSpec::new(
-                "unzip",
-                ["-q", "-o", zip_s, "usque", "-d", extract_s],
-            ))?;
-            let binary = fs::read(extract_dir.join("usque"))
-                .map_err(|e| DomainError::io("read extracted usque binary", e))?;
+            http_client::download_https_verified(
+                url,
+                &zip_path,
+                Some(expected_sha),
+                64 * 1024 * 1024,
+                Duration::from_secs(300),
+            )?;
+            let binary = archive::extract_zip_member(&zip_path, "usque", 64 * 1024 * 1024)?;
             artifacts::validate_service_elf(&binary, &format!("linux_{arch}"))?;
             return self.install_host_file(target_path, &binary, 0o755);
         }
@@ -485,7 +380,7 @@ impl HostProvisioner {
             .map(|o| o.exit_code != 0)
             .unwrap_or(true)
         {
-            self.ensure_apt_packages(&["git", "ca-certificates", "curl"])?;
+            self.ensure_apt_packages(&["git", "ca-certificates"])?;
         }
         let go_bin = self.ensure_go_toolchain()?;
         let repo = lock.string_field("usque", "repository")?;
@@ -704,59 +599,15 @@ impl HostProvisionerPort for HostProvisioner {
             versions_lock().string_field("xray", &format!("linux_{arch}_archive_sha256"))?;
         let tmp = tempfile::tempdir().map_err(|e| DomainError::io("create xray tempdir", e))?;
         let zip_path = tmp.path().join("xray.zip");
-        let zip_s = zip_path
-            .to_str()
-            .ok_or_else(|| DomainError::validation("non-UTF-8 tempdir path"))?;
-        let mut curl = CommandSpec::new(
-            "curl",
-            [
-                "--disable",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--tlsv1.2",
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--connect-timeout",
-                "20",
-                "--max-time",
-                "600",
-                "-o",
-                zip_s,
-                url,
-            ],
-        )
-        .with_timeout(Duration::from_secs(610));
-        curl.inherit_proxy_env = true;
-        self.runner.run(&curl)?;
+        http_client::download_https_verified(
+            url,
+            &zip_path,
+            Some(expected_sha),
+            128 * 1024 * 1024,
+            Duration::from_secs(600),
+        )?;
 
-        let archive_bytes = fs::read(&zip_path).map_err(|e| DomainError::io("read xray zip", e))?;
-        if digest_bytes(&archive_bytes) != expected_sha {
-            return Err(DomainError::new(
-                ErrorCode::PolicyViolation,
-                "downloaded Xray archive SHA-256 mismatch",
-            ));
-        }
-
-        if self.runner.run(&CommandSpec::new("unzip", ["-v"])).is_err() {
-            self.ensure_apt_packages(&["unzip"])?;
-        }
-
-        let extract_dir = tmp.path().join("xray-extract");
-        fs::create_dir_all(&extract_dir)
-            .map_err(|e| DomainError::io("create xray extract dir", e))?;
-        let extract_s = extract_dir
-            .to_str()
-            .ok_or_else(|| DomainError::validation("non-UTF-8 extract dir"))?;
-        self.runner.run(&CommandSpec::new(
-            "unzip",
-            ["-q", "-o", zip_s, "xray", "-d", extract_s],
-        ))?;
-        let xray_bytes = fs::read(extract_dir.join("xray"))
-            .map_err(|e| DomainError::io("read extracted xray binary", e))?;
+        let xray_bytes = archive::extract_zip_member(&zip_path, "xray", 128 * 1024 * 1024)?;
         crate::artifacts::validate_service_elf(&xray_bytes, &format!("linux_{arch}"))?;
         self.install_host_file(target_path, &xray_bytes, 0o755)?;
         self.ensure_xray_geodata();

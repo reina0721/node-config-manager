@@ -4,10 +4,12 @@
 //! `/proc` telemetry, pinned artifact verification, and public static asset publishing
 //! cleanly below `platform/*` and `domains/*`.
 
+pub mod archive;
 pub mod artifacts;
 pub mod cn_route;
 pub mod diagnostics;
 pub mod exec;
+pub mod http_client;
 pub mod network;
 pub mod provision;
 #[cfg(feature = "pre-release-rescue")]

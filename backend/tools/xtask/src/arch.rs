@@ -136,7 +136,17 @@ pub fn check_workspace_graph(root: &Path, packages: &[PackageNode]) -> Vec<Strin
             if matches!(from_layer, Layer::Kernel | Layer::Contracts)
                 && matches!(
                     dep_name.as_str(),
-                    "axum" | "clap" | "libc" | "minijinja" | "tokio" | "tokio-rustls" | "rustls"
+                    "axum"
+                        | "clap"
+                        | "flate2"
+                        | "libc"
+                        | "minijinja"
+                        | "rustls"
+                        | "tar"
+                        | "tokio"
+                        | "tokio-rustls"
+                        | "ureq"
+                        | "zip"
                 )
             {
                 violations.push(format!(

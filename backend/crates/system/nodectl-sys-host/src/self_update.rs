@@ -1,6 +1,8 @@
 use crate::{
+    archive,
     artifacts::validate_service_elf,
     exec::{HostProcessRunner, linux_root},
+    http_client,
 };
 use nodectl_contracts::{
     lifecycle::JobStepStatus,
@@ -83,103 +85,27 @@ impl HostSelfUpdater {
         }
     }
 
-    fn curl_download(&self, url: &str, dest: &Path, timeout_secs: u64) -> Result<(), DomainError> {
-        let dest_s = dest
-            .to_str()
-            .ok_or_else(|| DomainError::validation("non-UTF-8 download path"))?;
-        let mut spec = CommandSpec::new(
-            "curl",
-            [
-                "--disable",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--tlsv1.2",
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--connect-timeout",
-                "20",
-                "--max-time",
-                &timeout_secs.to_string(),
-                "--retry",
-                "2",
-                "-o",
-                dest_s,
-                url,
-            ],
-        )
-        .with_timeout(Duration::from_secs(timeout_secs + 15));
-        spec.inherit_proxy_env = true;
-        self.runner.run(&spec)?;
-        Ok(())
-    }
-
     fn query_github_api_releases(&self) -> Result<Vec<ReleaseSummary>, DomainError> {
         let url = format!("https://api.github.com/repos/{REPOSITORY}/releases?per_page=8");
-        let ua = format!("nodectl/{}", env!("CARGO_PKG_VERSION"));
-        let mut spec = CommandSpec::new(
-            "curl",
-            [
-                "--disable",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--tlsv1.2",
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--connect-timeout",
-                "10",
-                "--max-time",
-                "25",
-                "-H",
-                "Accept: application/vnd.github+json",
-                "-H",
-                &format!("User-Agent: {ua}"),
-                &url,
-            ],
-        )
-        .with_timeout(Duration::from_secs(30));
-        spec.inherit_proxy_env = true;
-        let out = self.runner.run(&spec)?;
-        parse_github_releases_json(&out.stdout)
+        let (status, _, body) = http_client::fetch_https_json(
+            &url,
+            2 * 1024 * 1024,
+            Duration::from_secs(25),
+            &[("Accept", "application/vnd.github+json")],
+        )?;
+        if !(200..300).contains(&status) {
+            return Err(DomainError::new(
+                ErrorCode::RuntimeFailed,
+                format!("GitHub releases API returned HTTP {status}"),
+            ));
+        }
+        parse_github_releases_json(&body)
     }
 
     fn query_latest_redirect_tag(&self) -> Result<String, DomainError> {
         let url = format!("https://github.com/{REPOSITORY}/releases/latest");
-        let mut spec = CommandSpec::new(
-            "curl",
-            [
-                "--disable",
-                "--proto",
-                "=https",
-                "--proto-redir",
-                "=https",
-                "--tlsv1.2",
-                "--fail",
-                "--location",
-                "--silent",
-                "--show-error",
-                "--connect-timeout",
-                "10",
-                "--max-time",
-                "25",
-                "-o",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-                "-w",
-                "%{url_effective}",
-                &url,
-            ],
-        )
-        .with_timeout(Duration::from_secs(30));
-        spec.inherit_proxy_env = true;
-        let out = self.runner.run(&spec)?;
-        let effective = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        let effective =
+            http_client::resolve_https_redirect_location(&url, Duration::from_secs(25))?;
         let prefix = format!("https://github.com/{REPOSITORY}/releases/tag/");
         let tag = effective.strip_prefix(&prefix).ok_or_else(|| {
             DomainError::new(
@@ -216,28 +142,19 @@ impl HostSelfUpdater {
             }
         }
 
-        let mut tmp = tempfile::NamedTempFile::new_in(&tools_dir)
-            .map_err(|e| DomainError::io("stage cosign binary", e))?;
-        let tmp_path = tmp.path().to_path_buf();
-        self.curl_download(url, &tmp_path, 300)?;
-        let bytes = fs::read(&tmp_path).map_err(|e| DomainError::io("read staged cosign", e))?;
-        if digest_bytes(&bytes) != expected_sha {
-            return Err(DomainError::new(
-                ErrorCode::PolicyViolation,
-                "official cosign SHA-256 digest mismatch",
-            ));
-        }
-        tmp.as_file_mut()
-            .sync_all()
-            .map_err(|e| DomainError::io("sync staged cosign", e))?;
+        http_client::download_https_verified(
+            url,
+            &cached,
+            Some(expected_sha),
+            128 * 1024 * 1024,
+            Duration::from_secs(300),
+        )?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o700))
-                .map_err(|e| DomainError::io("chmod staged cosign", e))?;
+            fs::set_permissions(&cached, fs::Permissions::from_mode(0o700))
+                .map_err(|e| DomainError::io("chmod pinned cosign", e))?;
         }
-        tmp.persist(&cached)
-            .map_err(|e| DomainError::io("persist pinned cosign", e.error))?;
         Ok(cached)
     }
 }
@@ -400,11 +317,19 @@ impl SelfUpdatePort for HostSelfUpdater {
         );
 
         let sig_res = (|| -> Result<String, DomainError> {
-            self.curl_download(&format!("{base_url}/SHA256SUMS"), &sums_path, 60)?;
-            self.curl_download(
+            http_client::download_https_verified(
+                &format!("{base_url}/SHA256SUMS"),
+                &sums_path,
+                None,
+                2 * 1024 * 1024,
+                Duration::from_secs(60),
+            )?;
+            http_client::download_https_verified(
                 &format!("{base_url}/SHA256SUMS.sigstore.json"),
                 &bundle_path,
-                60,
+                None,
+                2 * 1024 * 1024,
+                Duration::from_secs(60),
             )?;
             let cosign_s = cosign_path
                 .to_str()
@@ -458,15 +383,13 @@ impl SelfUpdatePort for HostSelfUpdater {
         let archive_path = stage_dir.join(&asset_name);
         let dl_res = (|| -> Result<(), DomainError> {
             let expected_digest = parse_sha256sums_for_asset(&sums_raw, &asset_name)?;
-            self.curl_download(&format!("{base_url}/{asset_name}"), &archive_path, 600)?;
-            let archive_bytes = fs::read(&archive_path)
-                .map_err(|e| DomainError::io("read downloaded archive", e))?;
-            if digest_bytes(&archive_bytes) != expected_digest {
-                return Err(DomainError::new(
-                    ErrorCode::PolicyViolation,
-                    "release archive SHA-256 digest mismatch",
-                ));
-            }
+            http_client::download_https_verified(
+                &format!("{base_url}/{asset_name}"),
+                &archive_path,
+                Some(&expected_digest),
+                256 * 1024 * 1024,
+                Duration::from_secs(600),
+            )?;
             Ok(())
         })();
         match dl_res {
@@ -481,30 +404,15 @@ impl SelfUpdatePort for HostSelfUpdater {
         on_step("verify_binary", JobStepStatus::Running, None);
         let binary_path = stage_dir.join("nodectl");
         let bin_res = (|| -> Result<String, DomainError> {
-            let archive_s = archive_path
-                .to_str()
-                .ok_or_else(|| DomainError::validation("non-UTF-8 archive path"))?;
-            let stage_dir_s = stage_dir
-                .to_str()
-                .ok_or_else(|| DomainError::validation("non-UTF-8 stage dir path"))?;
-            // Extract directly to disk rather than `-xOzf` stdout so binaries > 4 MiB
-            // are never truncated by `HostProcessRunner`'s 4 MiB stdout capture cap.
-            self.runner.run(&CommandSpec::new(
-                "tar",
-                ["-xzf", archive_s, "-C", stage_dir_s, "--", "nodectl"],
-            ))?;
-            let meta = fs::symlink_metadata(&binary_path)
-                .map_err(|e| DomainError::io("stat extracted nodectl binary", e))?;
-            if !meta.is_file() || meta.file_type().is_symlink() {
-                return Err(DomainError::new(
-                    ErrorCode::PolicyViolation,
-                    "extracted nodectl archive member must be a regular file",
-                ));
-            }
+            let bin_sha = archive::extract_targz_member_to_file(
+                &archive_path,
+                "nodectl",
+                &binary_path,
+                128 * 1024 * 1024,
+            )?;
             let bin_bytes = fs::read(&binary_path)
                 .map_err(|e| DomainError::io("read extracted nodectl binary", e))?;
             validate_service_elf(&bin_bytes, elf_arch)?;
-            let bin_sha = digest_bytes(&bin_bytes);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;

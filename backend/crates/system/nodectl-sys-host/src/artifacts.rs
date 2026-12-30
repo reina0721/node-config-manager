@@ -1,5 +1,4 @@
-use crate::exec::HostProcessRunner;
-use nodectl_contracts::ports::{CommandSpec, ProcessRunner};
+use crate::{archive, http_client};
 use nodectl_kernel::{DomainError, ErrorCode, digest_bytes, versions_lock};
 use std::{fs, io::Write, path::Path, time::Duration};
 
@@ -72,46 +71,17 @@ pub fn fetch_locked_asset(component: &str, asset: &str) -> Result<Vec<u8>, Domai
 
     let tmp = tempfile::tempdir().map_err(|e| DomainError::io("create artifact tempdir", e))?;
     let archive_path = tmp.path().join("asset");
-    let archive_str = archive_path
-        .to_str()
-        .ok_or_else(|| DomainError::new(ErrorCode::InvalidInput, "non-UTF-8 tempdir path"))?;
 
-    let mut curl_spec = CommandSpec::new(
-        "curl",
-        [
-            "--disable",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--tlsv1.2",
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--connect-timeout",
-            "20",
-            "--max-time",
-            "600",
-            "-o",
-            archive_str,
-            url,
-        ],
-    )
-    .with_timeout(Duration::from_secs(610));
-    curl_spec.inherit_proxy_env = true;
-    HostProcessRunner.run(&curl_spec)?;
+    http_client::download_https_verified(
+        url,
+        &archive_path,
+        Some(expected_digest),
+        256 * 1024 * 1024,
+        Duration::from_secs(600),
+    )?;
 
-    let bytes =
-        fs::read(&archive_path).map_err(|e| DomainError::io("read downloaded artifact", e))?;
-    if digest_bytes(&bytes) != expected_digest {
-        return Err(DomainError::new(
-            ErrorCode::PolicyViolation,
-            "pinned artifact SHA-256 mismatch",
-        ));
-    }
     if component == "geodata" || device_geodata {
-        return Ok(bytes);
+        return fs::read(&archive_path).map_err(|e| DomainError::io("read downloaded artifact", e));
     }
 
     let member = lock
@@ -120,18 +90,7 @@ pub fn fetch_locked_asset(component: &str, asset: &str) -> Result<Vec<u8>, Domai
         .and_then(toml::Value::as_str)
         .ok_or_else(|| DomainError::new(ErrorCode::Internal, "pinned archive member missing"))?;
 
-    let extract_dir = tmp.path().join("extract");
-    fs::create_dir_all(&extract_dir).map_err(|e| DomainError::io("create extract dir", e))?;
-    let extract_str = extract_dir
-        .to_str()
-        .ok_or_else(|| DomainError::new(ErrorCode::InvalidInput, "non-UTF-8 extract dir"))?;
-    HostProcessRunner.run(&CommandSpec::new(
-        "tar",
-        ["-xzf", archive_str, "-C", extract_str, "--", member],
-    ))?;
-    let extracted_path = extract_dir.join(member);
-    let binary =
-        fs::read(&extracted_path).map_err(|e| DomainError::io("read extracted artifact", e))?;
+    let binary = archive::extract_targz_member(&archive_path, member, 128 * 1024 * 1024)?;
     validate_service_elf(&binary, asset)?;
     Ok(binary)
 }

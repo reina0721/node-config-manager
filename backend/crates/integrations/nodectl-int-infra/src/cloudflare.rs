@@ -1,8 +1,6 @@
-use nodectl_contracts::{
-    api_dto::{DnsDomainZoneCheck, DnsVerifyResponse},
-    ports::{CommandSpec, ProcessRunner},
-};
+use nodectl_contracts::api_dto::{DnsDomainZoneCheck, DnsVerifyResponse};
 use nodectl_kernel::{DomainError, ErrorCode};
+use nodectl_sys_host::http_client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -14,6 +12,46 @@ use std::{
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+const CLOUDFLARE_MAX_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+const CLOUDFLARE_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Narrow HTTPS transport seam for `CloudflareClient`, keeping bearer tokens strictly in-memory
+/// over TLS in production while enabling deterministic unit-test injection.
+pub trait CloudflareHttp: Send + Sync {
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        bearer: &str,
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<(u16, Option<u64>, Vec<u8>), DomainError>;
+}
+
+/// Default pure-Rust `ureq` + `rustls` HTTPS transport for `CloudflareClient`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UreqCloudflareHttp;
+
+impl CloudflareHttp for UreqCloudflareHttp {
+    fn send(
+        &self,
+        method: &str,
+        url: &str,
+        bearer: &str,
+        body: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<(u16, Option<u64>, Vec<u8>), DomainError> {
+        http_client::send_https_request(
+            method,
+            url,
+            Some(bearer),
+            body,
+            CLOUDFLARE_MAX_RESPONSE_BYTES,
+            timeout,
+        )
+    }
+}
 
 pub const MAX_IDEMPOTENT_ATTEMPTS: u32 = 4;
 pub const BACKOFF_BASE_MS: u64 = 200;
@@ -82,24 +120,31 @@ pub struct DnsChange {
 
 type SleepFn = Arc<dyn Fn(Duration) + Send + Sync>;
 
-/// Pure Cloudflare v4 DNS client passing tokens strictly via `curl --config -` stdin
-/// (never via CLI flags or direct TTY prompts), with a request-scoped Zone ID cache
-/// and Full-Jitter + `Retry-After` bounded exponential backoff for idempotent `GET`/`PUT` calls.
-pub struct CloudflareClient<'a> {
-    runner: &'a dyn ProcessRunner,
+/// Pure-Rust Cloudflare v4 DNS client sending bearer tokens strictly in-memory over TLS,
+/// with a request-scoped Zone ID cache and Full-Jitter + `Retry-After` bounded exponential
+/// backoff for idempotent `GET`/`PUT` calls.
+pub struct CloudflareClient {
+    http: Arc<dyn CloudflareHttp>,
     token: String,
     zone_cache: Mutex<HashMap<String, String>>,
     sleeper: SleepFn,
 }
 
-impl<'a> CloudflareClient<'a> {
-    pub fn new(runner: &'a dyn ProcessRunner, token: String) -> Result<Self, DomainError> {
+impl CloudflareClient {
+    pub fn new(token: String) -> Result<Self, DomainError> {
+        Self::with_transport(Arc::new(UreqCloudflareHttp), token)
+    }
+
+    pub fn with_transport(
+        http: Arc<dyn CloudflareHttp>,
+        token: String,
+    ) -> Result<Self, DomainError> {
         let trimmed = token.trim();
         if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
             return Err(DomainError::validation("invalid Cloudflare API token"));
         }
         Ok(Self {
-            runner,
+            http,
             token: trimmed.to_owned(),
             zone_cache: Mutex::new(HashMap::new()),
             sleeper: Arc::new(thread::sleep),
@@ -134,76 +179,31 @@ impl<'a> CloudflareClient<'a> {
         url: &str,
         body: Option<&Value>,
     ) -> Result<(u16, Option<u64>, Value), DomainError> {
-        let mut cfg = format!(
-            "header = \"Authorization: Bearer {}\"\nheader = \"Content-Type: application/json\"\n",
-            self.token
-        );
-        if let Some(payload) = body {
-            let raw = serde_json::to_string(payload).map_err(|e| {
+        let payload_bytes = match body {
+            Some(payload) => Some(serde_json::to_vec(payload).map_err(|e| {
                 DomainError::new(ErrorCode::Internal, "encode CF body").with_source(e)
-            })?;
-            cfg.push_str(&format!(
-                "data-raw = {}\n",
-                serde_json::to_string(&raw).unwrap_or_default()
-            ));
-        }
-        let mut spec = CommandSpec::new(
-            "curl",
-            [
-                "--disable",
-                "--proto",
-                "=https",
-                "--tlsv1.2",
-                "--silent",
-                "--show-error",
-                "--connect-timeout",
-                "15",
-                "--max-time",
-                "30",
-                "-w",
-                "\nRETRY_AFTER:%header{retry-after}\n%{http_code}",
-                "-X",
+            })?),
+            None => None,
+        };
+        let (status, retry_after_secs, resp_bytes) = self
+            .http
+            .send(
                 method,
-                "--config",
-                "-",
                 url,
-            ],
-        )
-        .with_timeout(Duration::from_secs(35))
-        .with_stdin(cfg.into_bytes())
-        .with_allow_non_zero(true);
-        spec.inherit_proxy_env = true;
-        let out = self.runner.run(&spec)?;
-        if out.exit_code != 0 {
-            let stderr = self.sanitize(&String::from_utf8_lossy(&out.stderr));
-            return Err(DomainError::new(
-                ErrorCode::RuntimeFailed,
-                format!(
-                    "Cloudflare API transport failed (curl exit {}): {}",
-                    out.exit_code,
-                    if stderr.is_empty() {
-                        "network or TLS handshake error"
-                    } else {
-                        &stderr
-                    }
-                ),
-            ));
-        }
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let (rest_part, status_part) = stdout
-            .rsplit_once('\n')
-            .map(|(b, s)| (b.trim(), s.trim()))
-            .unwrap_or((stdout.trim(), "0"));
-        let (body_part, retry_after_secs) =
-            if let Some((b, ra)) = rest_part.rsplit_once("\nRETRY_AFTER:") {
-                (b.trim(), ra.trim().parse::<u64>().ok())
-            } else if let Some(stripped) = rest_part.strip_prefix("RETRY_AFTER:") {
-                ("", stripped.trim().parse::<u64>().ok())
-            } else {
-                (rest_part, None)
-            };
-        let status: u16 = status_part.parse().unwrap_or(0);
-        let parsed: Value = serde_json::from_str(body_part).map_err(|e| {
+                &self.token,
+                payload_bytes.as_deref(),
+                CLOUDFLARE_REQUEST_TIMEOUT,
+            )
+            .map_err(|err| {
+                DomainError::new(
+                    ErrorCode::RuntimeFailed,
+                    format!(
+                        "Cloudflare API transport failed: {}",
+                        self.sanitize(&err.detail)
+                    ),
+                )
+            })?;
+        let parsed: Value = serde_json::from_slice(&resp_bytes).map_err(|e| {
             DomainError::new(
                 ErrorCode::RuntimeFailed,
                 format!("invalid Cloudflare JSON response (HTTP {status})"),
@@ -497,50 +497,53 @@ impl<'a> CloudflareClient<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nodectl_contracts::ports::CommandOutput;
 
-    struct MockRunner {
-        responses: Mutex<Vec<CommandOutput>>,
-        calls: Mutex<Vec<Vec<String>>>,
+    type MockResp = (u16, Option<u64>, Vec<u8>);
+
+    struct MockTransport {
+        responses: Mutex<Vec<MockResp>>,
+        calls: Mutex<Vec<(String, String)>>,
     }
 
-    impl MockRunner {
-        fn new(responses: Vec<CommandOutput>) -> Self {
-            Self {
+    impl MockTransport {
+        fn new(responses: Vec<MockResp>) -> Arc<Self> {
+            Arc::new(Self {
                 responses: Mutex::new(responses),
                 calls: Mutex::new(Vec::new()),
-            }
+            })
         }
     }
 
-    impl ProcessRunner for MockRunner {
-        fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, DomainError> {
-            self.calls.lock().unwrap().push(spec.args.clone());
+    impl CloudflareHttp for MockTransport {
+        fn send(
+            &self,
+            method: &str,
+            url: &str,
+            _bearer: &str,
+            _body: Option<&[u8]>,
+            _timeout: Duration,
+        ) -> Result<MockResp, DomainError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((method.to_owned(), url.to_owned()));
             let mut guard = self.responses.lock().unwrap();
-            assert!(!guard.is_empty(), "unexpected extra runner call");
+            assert!(!guard.is_empty(), "unexpected extra transport call");
             Ok(guard.remove(0))
         }
     }
 
-    fn http_out(status: u16, body: &str) -> CommandOutput {
-        CommandOutput {
-            exit_code: 0,
-            stdout: format!("{body}\n{status}").into_bytes(),
-            stderr: Vec::new(),
-        }
+    fn http_out(status: u16, body: &str) -> MockResp {
+        (status, None, body.as_bytes().to_vec())
     }
 
-    fn http_out_retry_after(status: u16, retry_after: &str, body: &str) -> CommandOutput {
-        CommandOutput {
-            exit_code: 0,
-            stdout: format!("{body}\nRETRY_AFTER:{retry_after}\n{status}").into_bytes(),
-            stderr: Vec::new(),
-        }
+    fn http_out_retry_after(status: u16, retry_after: Option<u64>, body: &str) -> MockResp {
+        (status, retry_after, body.as_bytes().to_vec())
     }
 
     #[test]
     fn verify_token_succeeds_for_active_token_and_accessible_zone() {
-        let runner = MockRunner::new(vec![
+        let http = MockTransport::new(vec![
             http_out(
                 200,
                 r#"{"success":true,"result":{"id":"tok","status":"active","expires_on":"2027-01-01T00:00:00Z"}}"#,
@@ -549,7 +552,7 @@ mod tests {
             http_out(200, r#"{"success":true,"result":[{"id":"zone123"}]}"#),
             http_out(200, r#"{"success":true,"result":[]}"#),
         ]);
-        let client = CloudflareClient::new(&runner, "secret-token-value".into()).unwrap();
+        let client = CloudflareClient::with_transport(http, "secret-token-value".into()).unwrap();
         let res = client.verify_token(&["node.example.com".into()]).unwrap();
         assert!(res.valid);
         assert_eq!(res.token_status, "active");
@@ -561,11 +564,11 @@ mod tests {
 
     #[test]
     fn verify_token_reports_invalid_on_http_401_without_leaking_secret() {
-        let runner = MockRunner::new(vec![http_out(
+        let http = MockTransport::new(vec![http_out(
             401,
             r#"{"success":false,"errors":[{"code":10000,"message":"Invalid access token secret-token-value"}]}"#,
         )]);
-        let client = CloudflareClient::new(&runner, "secret-token-value".into()).unwrap();
+        let client = CloudflareClient::with_transport(http, "secret-token-value".into()).unwrap();
         let res = client.verify_token(&["node.example.com".into()]).unwrap();
         assert!(!res.valid);
         assert_eq!(res.token_status, "invalid");
@@ -577,11 +580,11 @@ mod tests {
 
     #[test]
     fn request_maps_http_403_to_forbidden_with_cf_error_detail() {
-        let runner = MockRunner::new(vec![http_out(
+        let http = MockTransport::new(vec![http_out(
             403,
             r#"{"success":false,"errors":[{"code":10000,"message":"Authentication error"}]}"#,
         )]);
-        let client = CloudflareClient::new(&runner, "tok".into()).unwrap();
+        let client = CloudflareClient::with_transport(http, "tok".into()).unwrap();
         let err = client.discover_zone("node.example.com").unwrap_err();
         assert_eq!(err.code, ErrorCode::Forbidden);
         assert!(err.detail.contains("Authentication error"));
@@ -591,11 +594,11 @@ mod tests {
     fn zone_id_cache_eliminates_duplicate_zone_lookups_across_sibling_subdomains() {
         // First lookup for `speedtest.example.com`: queries `speedtest.example.com` ([]), then `example.com` ([zone-abc]).
         // Second lookup for `files.example.com` AND repeat lookup for `speedtest.example.com`: 0 additional HTTP calls!
-        let runner = MockRunner::new(vec![
+        let http = MockTransport::new(vec![
             http_out(200, r#"{"success":true,"result":[]}"#),
             http_out(200, r#"{"success":true,"result":[{"id":"zone-abc"}]}"#),
         ]);
-        let client = CloudflareClient::new(&runner, "tok".into()).unwrap();
+        let client = CloudflareClient::with_transport(http.clone(), "tok".into()).unwrap();
         assert_eq!(
             client.discover_zone("speedtest.example.com").unwrap(),
             "zone-abc"
@@ -608,7 +611,7 @@ mod tests {
             client.discover_zone("edge.files.example.com").unwrap(),
             "zone-abc"
         );
-        assert_eq!(runner.calls.lock().unwrap().len(), 2);
+        assert_eq!(http.calls.lock().unwrap().len(), 2);
     }
 
     #[test]
@@ -617,20 +620,20 @@ mod tests {
         let sleeps: Arc<Mutex<Vec<Duration>>> = Arc::new(Mutex::new(Vec::new()));
         let sleeps_rec = Arc::clone(&sleeps);
 
-        let runner = MockRunner::new(vec![
+        let http = MockTransport::new(vec![
             // 1. GET existing record: 429 with Retry-After: 3 -> 503 -> 200 (found rec-1)
             http_out_retry_after(
                 429,
-                "3",
+                Some(3),
                 r#"{"success":false,"errors":[{"code":971,"message":"rate limit"}]}"#,
             ),
-            http_out_retry_after(503, "", r#"{"success":false,"errors":[]}"#),
+            http_out_retry_after(503, None, r#"{"success":false,"errors":[]}"#),
             http_out(
                 200,
                 r#"{"success":true,"result":[{"id":"rec-1","content":"198.51.100.1"}]}"#,
             ),
             // 2. PUT update record: 502 -> 200
-            http_out_retry_after(502, "", r#"{"success":false,"errors":[]}"#),
+            http_out_retry_after(502, None, r#"{"success":false,"errors":[]}"#),
             http_out(200, r#"{"success":true,"result":{"id":"rec-1"}}"#),
             // 3. Upsert missing record: GET returns empty, POST returns 500 -> MUST NOT RETRY POST!
             http_out(200, r#"{"success":true,"result":[]}"#),
@@ -640,7 +643,7 @@ mod tests {
             ),
         ]);
 
-        let client = CloudflareClient::new(&runner, "tok".into())
+        let client = CloudflareClient::with_transport(http, "tok".into())
             .unwrap()
             .with_sleeper(move |d| sleeps_rec.lock().unwrap().push(d));
 

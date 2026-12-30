@@ -1,10 +1,10 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
-use nodectl_contracts::{
-    AdminUnitSpec,
-    ports::{CommandSpec, ProcessRunner},
-};
+use nodectl_contracts::{AdminUnitSpec, ports::ProcessRunner};
 use nodectl_kernel::{DomainError, ErrorCode, digest_bytes};
-use nodectl_sys_host::static_pub::publish_nonsecret_assets;
+use nodectl_sys_host::{
+    archive::{extract_targz_member, extract_targz_members_map},
+    static_pub::publish_nonsecret_assets,
+};
 use regex::Regex;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -35,26 +35,20 @@ fn is_safe_relative_asset_path(rel: &str) -> bool {
 /// Extract, verify (`webui-manifest.json` SHA-256), and atomically publish static `/nc/` console
 /// assets from a verified nodectl release archive.
 pub fn install_from_archive(
-    runner: &dyn ProcessRunner,
+    _runner: &dyn ProcessRunner,
     archive: &Path,
     static_root: &Path,
     execute: bool,
 ) -> Result<ConsoleInstallPlan, DomainError> {
-    let archive_s = archive
-        .to_str()
-        .ok_or_else(|| DomainError::validation("non-UTF-8 archive path"))?;
-    let manifest_out = runner.run(&CommandSpec::new(
-        "tar",
-        ["-xOzf", archive_s, "webui-manifest.json"],
-    ))?;
-    let manifest: WebuiManifest = serde_json::from_slice(&manifest_out.stdout).map_err(|e| {
+    let manifest_bytes = extract_targz_member(archive, "webui-manifest.json", 2 * 1024 * 1024)?;
+    let manifest: WebuiManifest = serde_json::from_slice(&manifest_bytes).map_err(|e| {
         DomainError::new(ErrorCode::ValidationFailed, "invalid webui-manifest.json").with_source(e)
     })?;
     if manifest.files.is_empty() {
         return Err(DomainError::validation("webui-manifest.json has no files"));
     }
 
-    let mut extracted = BTreeMap::new();
+    let mut wanted = BTreeSet::new();
     for (rel, expected_sha) in &manifest.files {
         if !is_safe_relative_asset_path(rel) || expected_sha.len() != 64 {
             return Err(DomainError::new(
@@ -62,19 +56,33 @@ pub fn install_from_archive(
                 format!("unsafe webui manifest entry `{rel}`"),
             ));
         }
+        wanted.insert(format!("webui/{rel}"));
+    }
+
+    // Single-pass bounded decompression eliminates O(N) redundant full gzip scans.
+    let mut raw_members =
+        extract_targz_members_map(archive, &wanted, 32 * 1024 * 1024, 8 * 1024 * 1024)?;
+
+    let mut extracted = BTreeMap::new();
+    for (rel, expected_sha) in &manifest.files {
         let member = format!("webui/{rel}");
-        let out = runner.run(&CommandSpec::new("tar", ["-xOzf", archive_s, &member]))?;
-        if digest_bytes(&out.stdout) != *expected_sha {
+        let bytes = raw_members.remove(&member).ok_or_else(|| {
+            DomainError::new(
+                ErrorCode::NotFound,
+                format!("webui asset `{rel}` missing from archive"),
+            )
+        })?;
+        if digest_bytes(&bytes) != *expected_sha {
             return Err(DomainError::new(
                 ErrorCode::PolicyViolation,
                 format!("webui asset `{rel}` SHA-256 mismatch"),
             ));
         }
-        extracted.insert(rel.clone(), out.stdout);
+        extracted.insert(rel.clone(), bytes);
     }
 
     let csp_script_hashes = compute_html_script_csp_hashes(&extracted)?;
-    let release_digest = digest_bytes(&manifest_out.stdout);
+    let release_digest = digest_bytes(&manifest_bytes);
     if execute {
         let releases_root = static_root.join("releases");
         let current_link = static_root.join("current");

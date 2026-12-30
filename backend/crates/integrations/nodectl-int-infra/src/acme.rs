@@ -4,9 +4,9 @@ use nodectl_contracts::{
     lifecycle::JobStepStatus,
     ports::{CommandOutput, CommandSpec, DnsTlsProvisionPort, ProcessRunner, StepObserver},
 };
-use nodectl_kernel::{DomainError, ErrorCode, digest_bytes, fs_atomic::private_dir, versions_lock};
+use nodectl_kernel::{DomainError, ErrorCode, fs_atomic::private_dir, versions_lock};
+use nodectl_sys_host::{archive, http_client};
 use std::{
-    fs,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     path::{Path, PathBuf},
     sync::{
@@ -653,72 +653,17 @@ fn ensure_acme_sh(
     private_dir(acme_home)?;
     let tmp = tempfile::tempdir().map_err(|e| DomainError::io("create acme tempdir", e))?;
     let tarball = tmp.path().join("acme.tar.gz");
-    let tarball_s = tarball
-        .to_str()
-        .ok_or_else(|| DomainError::validation("non-UTF-8 acme tarball path"))?;
 
-    let mut curl = CommandSpec::new(
-        "curl",
-        [
-            "--disable",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--tlsv1.2",
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--connect-timeout",
-            "20",
-            "--max-time",
-            "180",
-            "-o",
-            tarball_s,
-            archive_url,
-        ],
-    )
-    .with_timeout(Duration::from_secs(190))
-    .with_allow_non_zero(true);
-    curl.inherit_proxy_env = true;
-    let curl_out = runner.run(&curl)?;
-    if curl_out.exit_code != 0 {
-        return Err(DomainError::new(
-            ErrorCode::RuntimeFailed,
-            format!(
-                "download acme.sh {version} failed (curl exit {}): {}",
-                curl_out.exit_code,
-                summarize_command_failure(&curl_out, None)
-            ),
-        ));
-    }
-
-    let bytes = fs::read(&tarball).map_err(|e| DomainError::io("read acme tarball", e))?;
-    if digest_bytes(&bytes) != expected_sha {
-        return Err(DomainError::new(
-            ErrorCode::PolicyViolation,
-            format!("acme.sh {version} tarball SHA-256 mismatch"),
-        ));
-    }
+    http_client::download_https_verified(
+        archive_url,
+        &tarball,
+        Some(expected_sha),
+        16 * 1024 * 1024,
+        Duration::from_secs(180),
+    )?;
 
     let extract_dir = tmp.path().join("src");
-    fs::create_dir_all(&extract_dir).map_err(|e| DomainError::io("create acme extract dir", e))?;
-    let extract_s = extract_dir
-        .to_str()
-        .ok_or_else(|| DomainError::validation("non-UTF-8 acme extract dir"))?;
-    let tar_out = runner.run(
-        &CommandSpec::new("tar", ["-xzf", tarball_s, "-C", extract_s]).with_allow_non_zero(true),
-    )?;
-    if tar_out.exit_code != 0 {
-        return Err(DomainError::new(
-            ErrorCode::RuntimeFailed,
-            format!(
-                "extract acme.sh {version} failed: {}",
-                summarize_command_failure(&tar_out, None)
-            ),
-        ));
-    }
+    archive::extract_targz_dir_bounded(&tarball, &extract_dir, 16 * 1024 * 1024, 500)?;
 
     let extracted_root = extract_dir.join(format!("acme.sh-{version}"));
     let installer = extracted_root.join("acme.sh");
@@ -893,7 +838,7 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         cloudflare_token: &str,
         domains: &[String],
     ) -> Result<DnsVerifyResponse, DomainError> {
-        let cf = CloudflareClient::new(self.runner.as_ref(), cloudflare_token.to_owned())?;
+        let cf = CloudflareClient::new(cloudflare_token.to_owned())?;
         cf.verify_token(domains)
     }
 
@@ -905,7 +850,6 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         let acme_bin = self.acme_home.join("acme.sh");
         vec![
             self.probe_tool("curl", &["--version"]),
-            self.probe_tool("tar", &["--version"]),
             self.probe_tool("openssl", &["version"]),
             self.probe_nginx_h3(),
             self.probe_xray(),
@@ -965,7 +909,7 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
 
         // Step 1: Verify Cloudflare token & per-host zone access
         on_step("verify_token", JobStepStatus::Running, None);
-        let cf = CloudflareClient::new(self.runner.as_ref(), cloudflare_token.to_owned())?;
+        let cf = CloudflareClient::new(cloudflare_token.to_owned())?;
         let check = cf.verify_token(&target_hosts)?;
         if !check.valid {
             let reason = check
@@ -1336,7 +1280,7 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use std::{fs, sync::Mutex};
 
     struct FakeRunner {
         nginx_v: String,
