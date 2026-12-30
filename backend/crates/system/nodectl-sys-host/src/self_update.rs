@@ -461,13 +461,27 @@ impl SelfUpdatePort for HostSelfUpdater {
             let archive_s = archive_path
                 .to_str()
                 .ok_or_else(|| DomainError::validation("non-UTF-8 archive path"))?;
-            let extracted = self
-                .runner
-                .run(&CommandSpec::new("tar", ["-xOzf", archive_s, "nodectl"]))?;
-            validate_service_elf(&extracted.stdout, elf_arch)?;
-            let bin_sha = digest_bytes(&extracted.stdout);
-            fs::write(&binary_path, &extracted.stdout)
-                .map_err(|e| DomainError::io("write staged nodectl binary", e))?;
+            let stage_dir_s = stage_dir
+                .to_str()
+                .ok_or_else(|| DomainError::validation("non-UTF-8 stage dir path"))?;
+            // Extract directly to disk rather than `-xOzf` stdout so binaries > 4 MiB
+            // are never truncated by `HostProcessRunner`'s 4 MiB stdout capture cap.
+            self.runner.run(&CommandSpec::new(
+                "tar",
+                ["-xzf", archive_s, "-C", stage_dir_s, "--", "nodectl"],
+            ))?;
+            let meta = fs::symlink_metadata(&binary_path)
+                .map_err(|e| DomainError::io("stat extracted nodectl binary", e))?;
+            if !meta.is_file() || meta.file_type().is_symlink() {
+                return Err(DomainError::new(
+                    ErrorCode::PolicyViolation,
+                    "extracted nodectl archive member must be a regular file",
+                ));
+            }
+            let bin_bytes = fs::read(&binary_path)
+                .map_err(|e| DomainError::io("read extracted nodectl binary", e))?;
+            validate_service_elf(&bin_bytes, elf_arch)?;
+            let bin_sha = digest_bytes(&bin_bytes);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
