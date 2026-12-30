@@ -214,31 +214,33 @@ async fn handle_claim_auth(
 
 /// Build the `/nodes/` Axum router served over `/run/nodectl-share/api.sock`.
 pub fn build_share_router(state: Arc<SharePortalState>) -> Router {
-    let nodes = Router::new()
+    Router::new()
         .route(
-            "/",
+            "/nodes",
             get(|| async { portal_asset(SHARE_INDEX_HTML, "text/html; charset=utf-8") }),
         )
         .route(
-            "/app.js",
+            "/nodes/",
+            get(|| async { portal_asset(SHARE_INDEX_HTML, "text/html; charset=utf-8") }),
+        )
+        .route(
+            "/nodes/app.js",
             get(|| async { portal_asset(SHARE_APP_JS, "application/javascript; charset=utf-8") }),
         )
         .route(
-            "/app.css",
+            "/nodes/app.css",
             get(|| async { portal_asset(SHARE_APP_CSS, "text/css; charset=utf-8") }),
         )
         .route(
-            "/claim",
+            "/nodes/claim",
             get(|| async { portal_asset(SHARE_CLAIM_HTML, "text/html; charset=utf-8") }),
         )
         .route(
-            "/claim.js",
+            "/nodes/claim.js",
             get(|| async { portal_asset(SHARE_CLAIM_JS, "application/javascript; charset=utf-8") }),
         )
-        .route("/api/verify", post(handle_verify))
-        .route("/api/profiles/{format}", get(handle_profile))
-        .route("/claim/authenticate", post(handle_claim_auth))
-        .with_state(state);
-
-    Router::new().nest("/nodes", nodes)
+        .route("/nodes/api/verify", post(handle_verify))
+        .route("/nodes/api/profiles/{format}", get(handle_profile))
+        .route("/nodes/claim/authenticate", post(handle_claim_auth))
+        .with_state(state)
 }

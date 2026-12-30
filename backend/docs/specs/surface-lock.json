@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
-  "package_version": "0.22.1",
+  "package_version": "0.22.2",
   "node_schema_sha256": "6ac3f81f72462e21d3361101eabb09e78ba0a3880906d176cd502317beb2878e",
-  "openapi_sha256": "9f3a873f5ae625cdc2fabeb348aac2043c4ac1442af75e0cbae25dd42c7c0e05",
+  "openapi_sha256": "3b68e60a69f66c2a734359dcdd4c1c025872f20724cb5b2bc1a71c3353ad8406",
   "openapi_paths": [
     "/audit",
     "/backups",

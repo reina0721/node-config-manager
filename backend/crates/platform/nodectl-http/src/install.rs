@@ -271,7 +271,7 @@ location ^~ /nc/ {{
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Cache-Control "no-store" always;
-    try_files $uri $uri/ /nc/200.html;
+    try_files $uri /nc/200.html;
 }}
 "#
     )
@@ -298,7 +298,7 @@ mod tests {
             &hashes,
         );
         assert!(conf.contains("location = /nc/200.html"));
-        assert!(conf.contains("try_files $uri $uri/ /nc/200.html;"));
+        assert!(conf.contains("try_files $uri /nc/200.html;"));
         assert!(!conf.contains("/nc/200.html =404"));
         assert!(conf.contains(&hashes[0]));
 

@@ -11,6 +11,28 @@ fn is_safe_relative_path(rel: &str) -> bool {
             .all(|c| matches!(c, std::path::Component::Normal(_)))
 }
 
+#[cfg(unix)]
+fn chmod_dir_tree_0755(dir: &Path) -> Result<(), DomainError> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755))
+        .map_err(|e| DomainError::io(format!("chmod public dir {}", dir.display()), e))?;
+    for entry in fs::read_dir(dir)
+        .map_err(|e| DomainError::io(format!("read public dir {}", dir.display()), e))?
+    {
+        let entry = entry
+            .map_err(|e| DomainError::io(format!("read public entry {}", dir.display()), e))?;
+        let path = entry.path();
+        if entry
+            .file_type()
+            .map_err(|e| DomainError::io(format!("stat public entry {}", path.display()), e))?
+            .is_dir()
+        {
+            chmod_dir_tree_0755(&path)?;
+        }
+    }
+    Ok(())
+}
+
 /// Safe whitelisted publisher for non-secret runtime assets (`0755` dirs / `0644` files)
 /// shared cleanly by both `nodectl-dom-cn-warp` and `nodectl-dom-web-services` without cross-leaf coupling.
 pub fn publish_nonsecret_assets(
@@ -21,6 +43,20 @@ pub fn publish_nonsecret_assets(
 ) -> Result<(), DomainError> {
     fs::create_dir_all(releases_root)
         .map_err(|e| DomainError::io("create public releases dir", e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Explicitly enforce 0755 on both static_root and releases_root so callers running under
+        // `umask 077` (e.g. install.sh) never leave Nginx workers unable to traverse `/nc/`.
+        if let Some(root_parent) = releases_root.parent()
+            && root_parent.is_dir()
+        {
+            fs::set_permissions(root_parent, fs::Permissions::from_mode(0o755))
+                .map_err(|e| DomainError::io("chmod public static root", e))?;
+        }
+        fs::set_permissions(releases_root, fs::Permissions::from_mode(0o755))
+            .map_err(|e| DomainError::io("chmod public releases dir", e))?;
+    }
     let destination = releases_root.join(release_id);
     if !destination.exists() {
         let tmp = tempfile::Builder::new()
@@ -53,14 +89,13 @@ pub fn publish_nonsecret_assets(
             }
         }
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o755))
-                .map_err(|e| DomainError::io("chmod staged public dir", e))?;
-        }
+        chmod_dir_tree_0755(tmp.path())?;
         let staged = tmp.keep();
         fs::rename(&staged, &destination)
             .map_err(|e| DomainError::io("commit public release dir", e))?;
+    } else {
+        #[cfg(unix)]
+        chmod_dir_tree_0755(&destination)?;
     }
     replace_link(&destination, current_link)
 }
