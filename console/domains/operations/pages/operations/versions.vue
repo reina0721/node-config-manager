@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useQueryClient } from '@tanstack/vue-query'
+import { HighSecSessionBanner } from '~/platform/auth'
 import { reportApiErrorToast, scopedQueryKey, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
@@ -82,6 +83,7 @@ const confirmOpen = ref(false)
 const upgrading = ref(false)
 const activeJob = ref<JobStatusResponse | null>(null)
 const restartingInto = ref<string | null>(null)
+const isRestarting = computed(() => restartingInto.value !== null)
 const restartTimedOut = ref(false)
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -142,10 +144,11 @@ function stepTone(status: string): 'success' | 'danger' | 'info' | 'neutral' | '
   return 'warning'
 }
 
-function startReconnectWatcher(targetVersion: string) {
-  restartingInto.value = targetVersion
+function startReconnectWatcher(targetVersion?: string) {
+  restartingInto.value = targetVersion ?? ''
   restartTimedOut.value = false
-  const cleanTarget = targetVersion.replace(/^v/, '')
+  const cleanTarget = targetVersion ? targetVersion.replace(/^v/, '') : null
+  const initialVersion = payload.value?.nodectl ?? updateReport.value?.current_version ?? null
   let attempts = 0
   const maxAttempts = 30
 
@@ -154,9 +157,12 @@ function startReconnectWatcher(targetVersion: string) {
     attempts += 1
     try {
       const res = await fetchVersions()
-      if (res.data.nodectl === cleanTarget) {
+      const matched = cleanTarget
+        ? res.data.nodectl === cleanTarget
+        : Boolean(res.data.nodectl && initialVersion && res.data.nodectl !== initialVersion)
+      if (matched) {
         restartingInto.value = null
-        toast.success(t('operations.versions.upgradeCompleteToast', { version: `v${cleanTarget}` }))
+        toast.success(t('operations.versions.upgradeCompleteToast', { version: `v${res.data.nodectl}` }))
         setTimeout(() => {
           if (typeof window !== 'undefined') window.location.reload()
         }, 900)
@@ -178,20 +184,25 @@ function startReconnectWatcher(targetVersion: string) {
 
 function scheduleJobPoll(jobId: string, expectedTarget?: string) {
   clearTimers()
+  let consecutiveErrors = 0
+  const maxConsecutiveErrors = 10
+
   const poll = async () => {
     if (unmounted) return
     try {
       const snap = await fetchOperationJobStatus(jobId)
+      consecutiveErrors = 0
       activeJob.value = snap
       if (snap.finished !== null && snap.finished !== undefined) {
+        void queryClient.invalidateQueries({ queryKey: ['nodectl', 'versions-last-result'] })
         if (snap.ok) {
           const resultObj = (snap.result ?? {}) as Record<string, unknown>
           const targetTag =
             typeof resultObj.target_tag === 'string'
               ? resultObj.target_tag
               : expectedTarget || updateReport.value?.latest_tag || ''
-          if (resultObj.restart_scheduled && targetTag) {
-            startReconnectWatcher(targetTag)
+          if (resultObj.restart_scheduled) {
+            startReconnectWatcher(targetTag || undefined)
           } else {
             await query.refetch()
             await queryClient.invalidateQueries({ queryKey: ['nodectl', 'versions-check'] })
@@ -206,8 +217,13 @@ function scheduleJobPoll(jobId: string, expectedTarget?: string) {
         s => s.id === 'stage_and_publish' && (s.status === 'done' || s.status === 'running'),
       )
       const target = expectedTarget || updateReport.value?.latest_tag
-      if (staged && target) {
-        startReconnectWatcher(target)
+      if (staged) {
+        startReconnectWatcher(target || undefined)
+        return
+      }
+      consecutiveErrors += 1
+      if (consecutiveErrors >= maxConsecutiveErrors) {
+        toast.warning(t('operations.versions.pollErrorLimitToast'))
         return
       }
       pollTimer = setTimeout(poll, 1800)
@@ -286,7 +302,7 @@ const jobBadgeText = computed(() => {
         variant="filled"
         icon="download"
         :loading="upgrading"
-        :disabled="Boolean(restartingInto)"
+        :disabled="isRestarting || Boolean(activeJob && activeJob.finished == null)"
         @click="confirmOpen = true"
       >
         {{ t('operations.versions.upgradeNowAction', { version: updateReport.latest_tag }) }}
@@ -296,10 +312,12 @@ const jobBadgeText = computed(() => {
       </DkButton>
     </template>
 
+    <HighSecSessionBanner />
+
     <DkBanner
-      v-if="restartingInto"
+      v-if="isRestarting"
       tone="info"
-      :title="t('operations.versions.restartingNotice', { version: restartingInto })"
+      :title="restartingInto ? t('operations.versions.restartingNotice', { version: restartingInto }) : t('operations.versions.restartingNoticeGeneric')"
     />
     <DkBanner
       v-else-if="restartTimedOut"
@@ -370,10 +388,10 @@ const jobBadgeText = computed(() => {
               rel="noopener noreferrer"
               class="nc-release-notes__link"
             >
-              {{ t('operations.versions.viewReleaseLink') }} ↗
+              {{ t('operations.versions.viewReleaseLink') }} <span aria-hidden="true">↗</span>
             </a>
           </div>
-          <DkCodeBlock :code="updateReport.notes" language="markdown" max-height="220px" />
+          <DkCodeBlock :code="updateReport.notes" max-height="220px" />
         </div>
       </DkSettingGroup>
 
@@ -467,7 +485,7 @@ const jobBadgeText = computed(() => {
             :label="item.name"
             :description="t('operations.versions.pinnedDesc')"
           >
-            <DkBadge tone="primary" size="sm">{{ item.version }}</DkBadge>
+            <DkBadge tone="primary" size="sm" class="dk-tabular">{{ item.version }}</DkBadge>
           </DkTonalRow>
         </DkGrid>
       </DkSettingGroup>
@@ -513,6 +531,12 @@ const jobBadgeText = computed(() => {
 
 .nc-release-notes__link:hover {
   text-decoration: underline;
+}
+
+.nc-release-notes__link:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+  border-radius: var(--dk-radius-xs, 4px);
 }
 
 .nc-step-list {

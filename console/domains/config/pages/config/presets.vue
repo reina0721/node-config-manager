@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { HighSecSessionBanner } from '~/platform/auth'
 import { useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
@@ -28,6 +29,20 @@ function openApplyDialog(id: string, name: string) {
 
 <template>
   <DkWorkPage :title="t('config.presets.title')" :description="t('config.presets.description')">
+    <template #actions>
+      <DkButton
+        variant="tonal"
+        size="sm"
+        icon="refresh-cw"
+        :loading="query.isFetching.value"
+        @click="query.refetch()"
+      >
+        {{ t('config.common.refresh') }}
+      </DkButton>
+    </template>
+
+    <HighSecSessionBanner />
+
     <DkAsyncBoundary
       :loading="query.isFetching.value"
       :has-data="Boolean(query.data.value)"
@@ -39,7 +54,7 @@ function openApplyDialog(id: string, name: string) {
       <DkGrid v-if="query.data.value" :columns="2" gap="md">
         <DkElevatedCard v-for="preset in query.data.value.presets" :key="preset.id">
           <div class="nc-preset-head">
-            <h3>{{ preset.display_name }}</h3>
+            <h2>{{ preset.display_name }}</h2>
             <DkBadge :tone="preset.default_active ? 'success' : 'neutral'" size="sm">
               {{ preset.default_active ? t('config.presets.defaultBadge') : preset.id }}
             </DkBadge>
@@ -83,7 +98,7 @@ function openApplyDialog(id: string, name: string) {
   justify-content: space-between;
   gap: 8px;
 }
-.nc-preset-head h3 {
+.nc-preset-head h2 {
   margin: 0;
   font-size: var(--dk-text-lg);
 }

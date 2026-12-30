@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { HighSecSessionBanner } from '~/platform/auth'
-import { reportApiErrorToast, useScopedQuery } from '~/platform/data'
+import { reportApiErrorToast, useRouteQueryState, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -31,8 +31,10 @@ import {
 const { t, formatDateTime } = useConsoleI18n()
 const toast = useToast()
 
-const selectedSource = ref('journal:nodectl-admin')
-const selectedLines = ref('150')
+const selectedSource = useRouteQueryState<string>('source', 'journal:nodectl-admin')
+const selectedLines = useRouteQueryState<string>('lines', '150', {
+  allowed: ['100', '150', '300', '500'],
+})
 const runningProbe = ref<DiagnosticProbeKind | null>(null)
 const runningAction = ref<SafeAdminAction | null>(null)
 const exportingBundle = ref(false)
@@ -80,6 +82,13 @@ const PROBES: readonly { kind: DiagnosticProbeKind; labelKey: string }[] = [
   { kind: 'apt_repos', labelKey: 'operations.diagnostics.probeAptRepos' },
 ]
 
+const PROBE_LABEL_MAP = new Map<string, string>(PROBES.map(p => [p.kind, p.labelKey]))
+
+function probeTitle(probe: string): string {
+  const key = PROBE_LABEL_MAP.get(probe)
+  return key ? t(key) : probe
+}
+
 async function onRunProbe(kind: DiagnosticProbeKind) {
   runningProbe.value = kind
   try {
@@ -118,6 +127,13 @@ const SAFE_ACTIONS: readonly { action: SafeAdminAction; labelKey: string }[] = [
   { action: 'flush_share_cache', labelKey: 'operations.diagnostics.actionFlushShare' },
 ]
 
+const ACTION_LABEL_MAP = new Map<string, string>(SAFE_ACTIONS.map(a => [a.action, a.labelKey]))
+
+function actionTitle(action: string): string {
+  const key = ACTION_LABEL_MAP.get(action)
+  return key ? t(key) : action
+}
+
 async function onRunSafeAction(action: SafeAdminAction) {
   runningAction.value = action
   try {
@@ -145,7 +161,7 @@ async function onDownloadBundle() {
     link.href = url
     link.download = `nodectl-diagnostics-v${bundle.version}-${bundle.generated_at}.json`
     link.click()
-    URL.revokeObjectURL(url)
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
     toast.success(t('operations.diagnostics.bundleExportedToast'))
   } catch (err) {
     reportApiErrorToast(err)
@@ -231,8 +247,9 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
       <div v-if="lastSuite?.results.length" class="nc-probe-results">
         <div v-for="res in lastSuite.results" :key="res.probe" class="nc-probe-card">
           <DkTonalRow
-            :label="res.probe"
-            :description="`${res.summary} · ${res.duration_ms} ms (exit ${res.exit_code})`"
+            class="dk-tabular"
+            :label="probeTitle(res.probe)"
+            :description="t('operations.diagnostics.runMeta', { summary: res.summary, duration: res.duration_ms, code: res.exit_code })"
           >
             <div class="nc-row-actions">
               <DkBadge :tone="res.ok ? 'success' : 'danger'" size="sm">
@@ -242,6 +259,7 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
                 v-if="formatProbeOutput(res)"
                 variant="text"
                 size="sm"
+                :aria-expanded="Boolean(expandedProbes[res.probe])"
                 @click="toggleExpanded(res.probe)"
               >
                 {{ expandedProbes[res.probe] ? t('operations.diagnostics.hideOutput') : t('operations.diagnostics.showOutput') }}
@@ -251,7 +269,7 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
           <DkCodeBlock
             v-if="expandedProbes[res.probe] && formatProbeOutput(res)"
             :code="formatProbeOutput(res)"
-            language="text"
+            :copy-label="t('operations.common.copy')"
             max-height="320px"
           />
         </div>
@@ -278,8 +296,9 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
       </div>
       <div v-if="lastActionResult" class="nc-probe-card">
         <DkTonalRow
-          :label="lastActionResult.action"
-          :description="`${lastActionResult.summary} · ${lastActionResult.duration_ms} ms (exit ${lastActionResult.exit_code})`"
+          class="dk-tabular"
+          :label="actionTitle(lastActionResult.action)"
+          :description="t('operations.diagnostics.runMeta', { summary: lastActionResult.summary, duration: lastActionResult.duration_ms, code: lastActionResult.exit_code })"
         >
           <DkBadge :tone="lastActionResult.ok ? 'success' : 'danger'" size="sm">
             {{ lastActionResult.ok ? t('operations.diagnostics.passBadge') : t('operations.diagnostics.failBadge') }}
@@ -288,7 +307,7 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
         <DkCodeBlock
           v-if="lastActionResult.stdout || lastActionResult.stderr"
           :code="[lastActionResult.stdout, lastActionResult.stderr].filter(Boolean).join('\n--- stderr ---\n')"
-          language="text"
+          :copy-label="t('operations.common.copy')"
           max-height="260px"
         />
       </div>
@@ -300,8 +319,16 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
       :description="t('operations.diagnostics.logsDesc')"
     >
       <div class="nc-logs-controls">
-        <DkSelect v-model="selectedSource" :options="sourceOptions" />
-        <DkSelect v-model="selectedLines" :options="lineOptions" />
+        <DkSelect
+          v-model="selectedSource"
+          :options="sourceOptions"
+          :aria-label="t('operations.diagnostics.logSourceLabel')"
+        />
+        <DkSelect
+          v-model="selectedLines"
+          :options="lineOptions"
+          :aria-label="t('operations.diagnostics.logLinesLabel')"
+        />
         <DkButton
           variant="tonal"
           size="sm"
@@ -321,12 +348,17 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
         show-progress
         @retry="logsQuery.refetch()"
       >
-        <DkCodeBlock v-if="logText" :code="logText" language="text" max-height="420px" />
+        <DkCodeBlock
+          v-if="logText"
+          :code="logText"
+          :copy-label="t('operations.common.copy')"
+          max-height="420px"
+        />
         <DkEmptyState
           v-else
           icon="terminal"
-          :title="t('operations.services.logsEmptyTitle')"
-          :description="t('operations.services.logsEmptyDesc')"
+          :title="t('operations.diagnostics.logsEmptyTitle')"
+          :description="t('operations.diagnostics.logsEmptyDesc')"
         />
       </DkAsyncBoundary>
     </DkSettingGroup>

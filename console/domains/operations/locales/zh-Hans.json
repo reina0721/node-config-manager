@@ -3,6 +3,7 @@
     "common": {
       "refresh": "刷新",
       "cancel": "取消",
+      "copy": "复制",
       "yes": "是",
       "no": "否",
       "none": "暂无",
@@ -141,7 +142,9 @@
       "progressDone": "已完成",
       "progressFailed": "失败",
       "restartingNotice": "控制面正在重启并切换至 {version}，正在等待新版本就绪后自动刷新页面…",
+      "restartingNoticeGeneric": "控制面正在重启并切换至新版本，正在等待新版本就绪后自动刷新页面…",
       "restartTimeoutNotice": "控制面重启耗时超出预期，请手动刷新页面或在宿主机查看 systemd 状态。",
+      "pollErrorLimitToast": "连续多次无法获取升级任务状态，已暂停自动轮询；请稍后手动刷新页面确认结果。",
       "upgradeCompleteToast": "已成功升级至 {version}，即将刷新控制台…",
       "stepPreflight": "1. 环境预检与版本防降级校验",
       "stepEnsureCosign": "2. 校验锁定版 Cosign v3.1.3",
@@ -239,7 +242,12 @@
       "downloadBundleAction": "导出脱敏诊断包",
       "bundleExportedToast": "已导出双重脱敏诊断包",
       "logsTitle": "多源脱敏日志查看器",
-      "logsDesc": "查看受管服务日志、瞬态切流/在线更新单元日志及 Nginx/Xray 错误日志"
+      "logsDesc": "查看受管服务日志、瞬态切流/在线更新单元日志及 Nginx/Xray 错误日志",
+      "runMeta": "{summary} · {duration} ms（退出码 {code}）",
+      "logSourceLabel": "日志源",
+      "logLinesLabel": "显示行数",
+      "logsEmptyTitle": "暂无日志输出",
+      "logsEmptyDesc": "当前所选 systemd 日志源或错误日志文件暂无近期条目。"
     }
   }
 }

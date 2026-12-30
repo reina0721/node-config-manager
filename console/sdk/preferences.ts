@@ -12,7 +12,6 @@ import type {
   VisualSettingKey,
   WorkbenchDevicePreferences,
 } from '~/ui/tokens/types.ts'
-import { z } from 'zod'
 
 export type {
   CornerRadiusPreset,
@@ -129,13 +128,3 @@ export function humanizeIdentifier(raw: string): string {
     })
     .join(' ')
 }
-
-export const consolePublicConfigSchema = z.object({
-  appName: z.string().min(1).default('nodectl Console'),
-  apiBase: z.string().default('/nc/api'),
-  defaultLocale: z.enum(['zh-Hans', 'en']).default('zh-Hans'),
-  environment: z.enum(['development', 'staging', 'production']).default('production'),
-  excludedDomains: z.array(z.string()).default([]),
-})
-
-export type ConsolePublicConfig = z.infer<typeof consolePublicConfigSchema>
