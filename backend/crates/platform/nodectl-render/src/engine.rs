@@ -239,7 +239,300 @@ pub fn render_outbound(
     }))
 }
 
+/// Synthesize an Xray outbound JSON object for one explicit `(Host, address)` target.
+pub fn render_host_outbound(
+    c: &Config,
+    s: &Secrets,
+    host: &nodectl_contracts::catalogue::Host,
+    address: &str,
+    tag: &str,
+) -> Result<Value, DomainError> {
+    use nodectl_contracts::catalogue::{
+        Catalogue, Protocol, Security, Transport, VlessFlow, XhttpMode, derive_inbound_password,
+        derive_inbound_ss2022_key, derive_inbound_uuid,
+    };
+
+    let target = Catalogue::resolve_inbound_target(c, &host.inbound)
+        .ok_or_else(|| DomainError::validation("host references an unknown inbound"))?;
+    let eff_sec = host.resolve_security(&target)?;
+    let eff_sni = if host.sni.is_empty() {
+        target.default_sni.as_str()
+    } else {
+        host.sni.as_str()
+    };
+    let eff_fp = if host.fingerprint.is_empty() {
+        "chrome"
+    } else {
+        host.fingerprint.as_str()
+    };
+    let eff_path = if host.path.is_empty() {
+        target.path.as_str()
+    } else {
+        host.path.as_str()
+    };
+    let eff_host_header = if host.host_header.is_empty() {
+        eff_sni
+    } else {
+        host.host_header.as_str()
+    };
+
+    let network = match target.stack.transport {
+        Transport::Raw => "raw",
+        Transport::Xhttp => "xhttp",
+        Transport::Ws => "ws",
+        Transport::Grpc => "grpc",
+        Transport::Httpupgrade => "httpupgrade",
+        Transport::Mkcp => "kcp",
+        Transport::Hysteria => "hysteria",
+        _ => "raw",
+    };
+    let sec_str = match eff_sec {
+        Security::None => "none",
+        Security::Tls => "tls",
+        Security::Reality => "reality",
+    };
+
+    let mut stream = json!({ "network": network, "security": sec_str });
+    match target.stack.transport {
+        Transport::Ws => {
+            stream["wsSettings"] =
+                json!({ "path": eff_path, "headers": { "Host": eff_host_header } });
+        }
+        Transport::Xhttp => {
+            let mode = match host
+                .xhttp_mode
+                .or(target.xhttp_mode)
+                .unwrap_or(XhttpMode::StreamOne)
+            {
+                XhttpMode::Auto => "auto",
+                XhttpMode::PacketUp => "packet-up",
+                XhttpMode::StreamUp => "stream-up",
+                XhttpMode::StreamOne => "stream-one",
+            };
+            stream["xhttpSettings"] =
+                json!({ "path": eff_path, "mode": mode, "host": eff_host_header });
+        }
+        Transport::Grpc => {
+            stream["grpcSettings"] = json!({ "serviceName": eff_path.trim_matches('/') });
+        }
+        Transport::Httpupgrade => {
+            stream["httpupgradeSettings"] = json!({ "path": eff_path, "host": eff_host_header });
+        }
+        Transport::Hysteria => {
+            let uid = target
+                .id
+                .parse()
+                .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
+            stream["hysteriaSettings"] = json!({ "auth": derive_inbound_password(s, uid) });
+        }
+        _ => {}
+    }
+
+    if eff_sec == Security::Tls {
+        let alpn: Vec<&str> = if !host.alpn.is_empty() {
+            host.alpn.iter().map(String::as_str).collect()
+        } else if network == "ws" {
+            vec!["http/1.1"]
+        } else {
+            vec!["h2", "http/1.1"]
+        };
+        let mut tls_obj = json!({
+            "serverName": eff_sni,
+            "fingerprint": eff_fp,
+            "allowInsecure": false,
+            "alpn": alpn,
+            "minVersion": "1.3"
+        });
+        if let Some(pcs) = &host.pinned_peer_cert_sha256 {
+            tls_obj["pinnedPeerCertSha256"] = json!(pcs.to_ascii_lowercase());
+        }
+        stream["tlsSettings"] = tls_obj;
+    } else if eff_sec == Security::Reality {
+        let pbk = match &host.reality_public_key {
+            Some(v) => v.clone(),
+            None => s.public_key()?,
+        };
+        let sid = host
+            .reality_short_id
+            .as_deref()
+            .unwrap_or(s.reality_short_id.as_str());
+        let mut real_obj = json!({
+            "serverName": eff_sni,
+            "fingerprint": eff_fp,
+            "password": pbk,
+            "shortId": sid
+        });
+        if let Some(spx) = &host.reality_spider_x {
+            real_obj["spiderX"] = json!(spx);
+        }
+        stream["realitySettings"] = real_obj;
+    }
+
+    let (protocol_str, settings) = match target.protocol {
+        Protocol::Vless | Protocol::Xhttp | Protocol::Ws | Protocol::Reality => {
+            let uuid = match target.id.as_str() {
+                "xhttp" => s.xhttp_uuid.clone(),
+                "ws" => s.ws_uuid.clone(),
+                "reality" => s.reality_uuid.clone(),
+                other => {
+                    let uid = other
+                        .parse()
+                        .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
+                    derive_inbound_uuid(s, uid).to_string()
+                }
+            };
+            let mut st = json!({
+                "address": address,
+                "port": host.port,
+                "id": uuid,
+                "encryption": "none"
+            });
+            if target.builtin
+                && c.encrypted()
+                && let Some(pair) = s.vless.as_ref().and_then(|v| v.pair(&target.id))
+            {
+                st["encryption"] = json!(pair.encryption);
+                st["flow"] = json!("xtls-rprx-vision-udp443");
+            } else if target.flow == Some(VlessFlow::Vision) {
+                st["flow"] = json!("xtls-rprx-vision-udp443");
+            }
+            ("vless", st)
+        }
+        Protocol::Vmess => {
+            let uid = target
+                .id
+                .parse()
+                .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
+            (
+                "vmess",
+                json!({
+                    "address": address,
+                    "port": host.port,
+                    "id": derive_inbound_uuid(s, uid).to_string()
+                }),
+            )
+        }
+        Protocol::Trojan => {
+            let uid = target
+                .id
+                .parse()
+                .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
+            (
+                "trojan",
+                json!({
+                    "address": address,
+                    "port": host.port,
+                    "password": derive_inbound_password(s, uid)
+                }),
+            )
+        }
+        Protocol::Shadowsocks => {
+            let uid = target
+                .id
+                .parse()
+                .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
+            (
+                "shadowsocks",
+                json!({
+                    "address": address,
+                    "port": host.port,
+                    "method": "chacha20-ietf-poly1305",
+                    "password": derive_inbound_password(s, uid)
+                }),
+            )
+        }
+        Protocol::Shadowsocks2022 => {
+            let uid = target
+                .id
+                .parse()
+                .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
+            (
+                "shadowsocks",
+                json!({
+                    "address": address,
+                    "port": host.port,
+                    "method": "2022-blake3-aes-128-gcm",
+                    "password": derive_inbound_ss2022_key(s, uid)
+                }),
+            )
+        }
+        Protocol::Hysteria2 => (
+            "hysteria",
+            json!({
+                "address": address,
+                "port": host.port
+            }),
+        ),
+        _ => (
+            "vless",
+            json!({
+                "address": address,
+                "port": host.port
+            }),
+        ),
+    };
+
+    let mut out = json!({
+        "tag": tag,
+        "protocol": protocol_str,
+        "settings": settings,
+        "streamSettings": stream
+    });
+    if let Some(mux) = host.mux_enabled {
+        out["mux"] = json!({ "enabled": mux });
+    }
+    Ok(out)
+}
+
 pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
+    if let Some(m) = c.management.as_ref().filter(|m| !m.hosts.is_empty()) {
+        use nodectl_contracts::catalogue::Format;
+        use std::collections::BTreeSet;
+
+        let mut enabled: Vec<_> = m.hosts.iter().filter(|(_, h)| h.enabled).collect();
+        enabled.sort_by_key(|(id, h)| (h.order, **id));
+
+        let mut seen_names = BTreeSet::new();
+        let mut list = Vec::new();
+        for (host_id, host) in enabled {
+            if !host.formats.contains(&Format::Xray) {
+                continue;
+            }
+            let multi = host.addresses.len() > 1;
+            for (idx, addr) in host.addresses.iter().enumerate() {
+                let base = if multi {
+                    format!("{}-{}", host.remark, idx + 1)
+                } else {
+                    host.remark.clone()
+                };
+                let display_name = if seen_names.insert(base.clone()) {
+                    base
+                } else {
+                    let disambig = format!("{base}-{}", &host_id.simple().to_string()[..6]);
+                    seen_names.insert(disambig.clone());
+                    disambig
+                };
+                let fp = if host.fingerprint.is_empty() {
+                    "chrome"
+                } else {
+                    host.fingerprint.as_str()
+                };
+                list.push(json!({
+                    "name": display_name,
+                    "transport": host.inbound,
+                    "fingerprint": fp,
+                    "weight": host.weight,
+                    "outbound": render_host_outbound(c, s, host, addr, &display_name)?
+                }));
+            }
+        }
+        return Ok(json!({
+            "schema_version": 2,
+            "node": c.node.domain,
+            "profiles": list
+        }));
+    }
+
     let mut list = Vec::new();
     let weights = [
         ("xhttp", c.clients.xhttp_weight),

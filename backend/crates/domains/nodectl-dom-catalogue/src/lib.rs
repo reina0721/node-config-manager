@@ -13,7 +13,11 @@ pub use http::{CatalogueApiDoc, CatalogueHttpContributor};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nodectl_contracts::{
     Config, DomainDescriptor, DomainModule, LifecycleContributor, RenderContributor, Secrets,
-    catalogue::{Listener, Protocol, Transport},
+    catalogue::{
+        Listener, Protocol, Transport, derive_inbound_password, derive_inbound_ss2022_key,
+        derive_inbound_uuid,
+    },
+    ports::ProxyClientLookupPort,
     spi::{NginxFragments, RenderContext},
 };
 use nodectl_kernel::DomainError;
@@ -22,12 +26,18 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CatalogueDomain;
+#[derive(Clone, Default)]
+pub struct CatalogueDomain {
+    pub clients: Option<Arc<dyn ProxyClientLookupPort>>,
+}
 
 impl CatalogueDomain {
-    pub const fn new() -> Self {
-        Self
+    pub fn new() -> Self {
+        Self { clients: None }
+    }
+
+    pub fn with_clients(clients: Option<Arc<dyn ProxyClientLookupPort>>) -> Self {
+        Self { clients }
     }
 
     /// Derive deterministic per-inbound secret material without persisting duplicate secrets.
@@ -134,12 +144,31 @@ impl RenderContributor for CatalogueDomain {
                 continue;
             }
             let tag = format!("managed-{}", id.simple());
-            let secret_hex =
-                hex::encode(&Self::derive_listener_secret(secrets, *id, "client")[..16]);
+            let settings = match ib.protocol {
+                Protocol::Vless | Protocol::Vmess => {
+                    json!({ "id": derive_inbound_uuid(secrets, *id).to_string() })
+                }
+                Protocol::Trojan | Protocol::Hysteria2 => {
+                    json!({ "password": derive_inbound_password(secrets, *id) })
+                }
+                Protocol::Shadowsocks => json!({
+                    "method": "chacha20-ietf-poly1305",
+                    "password": derive_inbound_password(secrets, *id)
+                }),
+                Protocol::Shadowsocks2022 => json!({
+                    "method": "2022-blake3-aes-128-gcm",
+                    "password": derive_inbound_ss2022_key(secrets, *id)
+                }),
+                _ => {
+                    let secret_hex =
+                        hex::encode(&Self::derive_listener_secret(secrets, *id, "client")[..16]);
+                    json!({ "id": secret_hex })
+                }
+            };
             let mut node = json!({
                 "tag": tag,
                 "protocol": format!("{:?}", ib.protocol).to_ascii_lowercase(),
-                "settings": { "id": secret_hex },
+                "settings": settings,
                 "streamSettings": { "network": format!("{:?}", stack.transport).to_ascii_lowercase() }
             });
             match stack.listener {
@@ -176,10 +205,10 @@ impl DomainModule for CatalogueDomain {
     }
 
     fn render(&self) -> Option<Arc<dyn RenderContributor>> {
-        Some(Arc::new(*self))
+        Some(Arc::new(self.clone()))
     }
 
     fn lifecycle(&self) -> Option<Arc<dyn LifecycleContributor>> {
-        Some(Arc::new(*self))
+        Some(Arc::new(self.clone()))
     }
 }
