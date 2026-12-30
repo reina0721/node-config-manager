@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQueryClient } from '@tanstack/vue-query'
-import { HighSecSessionBanner } from '~/platform/auth'
+import { HighSecSessionBanner, useAuth } from '~/platform/auth'
 import { reportApiErrorToast, scopedQueryKey, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
@@ -20,6 +20,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import ReleaseNotesRenderer from '../../components/ReleaseNotesRenderer.vue'
 import {
   checkVersionUpdate,
+  fetchHealth,
   fetchLastSelfUpdateResult,
   fetchOperationJobStatus,
   fetchOperations,
@@ -32,6 +33,7 @@ import {
 
 const { t, formatDateTime } = useConsoleI18n()
 const toast = useToast()
+const auth = useAuth()
 const queryClient = useQueryClient()
 
 const query = useScopedQuery({
@@ -156,16 +158,23 @@ function startReconnectWatcher(targetVersion?: string) {
     if (unmounted) return
     attempts += 1
     try {
-      const res = await fetchVersions()
-      const matched = cleanTarget
-        ? res.data.nodectl === cleanTarget
-        : Boolean(res.data.nodectl && initialVersion && res.data.nodectl !== initialVersion)
+      const health = await fetchHealth()
+      const matched = Boolean(
+        health.ok
+        && health.version
+        && (cleanTarget
+          ? health.version === cleanTarget
+          : !initialVersion || health.version !== initialVersion || attempts >= 3),
+      )
       if (matched) {
         restartingInto.value = null
-        toast.success(t('operations.versions.upgradeCompleteToast', { version: `v${res.data.nodectl}` }))
-        setTimeout(() => {
-          if (typeof window !== 'undefined') window.location.reload()
-        }, 900)
+        toast.success(t('operations.versions.upgradeCompleteToast', { version: `v${health.version}` }))
+        await auth.hydrateSession()
+        await Promise.all([
+          query.refetch(),
+          queryClient.invalidateQueries({ queryKey: ['nodectl', 'versions-check'] }),
+          queryClient.invalidateQueries({ queryKey: ['nodectl', 'versions-last-result'] }),
+        ])
         return
       }
     } catch {

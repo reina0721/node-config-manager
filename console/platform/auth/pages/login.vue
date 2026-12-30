@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { reportApiErrorToast } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
-import { DkButton, DkElevatedCard, DkField, DkIcon, DkIconButton, DkSelect } from '~/ui'
+import { DkButton, DkCheckbox, DkElevatedCard, DkField, DkIcon, DkIconButton, DkSelect } from '~/ui'
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '../composables/useAuth.ts'
@@ -17,6 +17,7 @@ const localeOptions = supportedLocales.map(value => ({ value, label: localeLabel
 
 const username = ref('')
 const password = ref('')
+const rememberMe = ref(true)
 const showPassword = ref(false)
 const busy = ref(false)
 
@@ -32,7 +33,11 @@ async function onSubmit() {
   if (!username.value.trim() || !password.value) return
   busy.value = true
   try {
-    await auth.login({ username: username.value.trim(), password: password.value })
+    await auth.login({
+      username: username.value.trim(),
+      password: password.value,
+      remember_me: rememberMe.value,
+    })
     const target = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
       ? route.query.redirect
       : '/'
@@ -100,6 +105,7 @@ async function onSubmit() {
             />
           </template>
         </DkField>
+        <DkCheckbox v-model="rememberMe" :label="t('auth.rememberDevice')" />
         <DkButton variant="filled" type="submit" :loading="busy">
           {{ t('auth.signIn') }}
         </DkButton>

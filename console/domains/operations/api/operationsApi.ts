@@ -25,6 +25,7 @@ export type ReleaseSummaryDto = ApiSchemas['ReleaseSummaryDto']
 export type SelfUpdateRequest = ApiSchemas['SelfUpdateRequest']
 export type SelfUpdateResultDto = ApiSchemas['SelfUpdateResultDto']
 export type SelfUpdateLastResultResponse = ApiSchemas['SelfUpdateLastResultResponse']
+export type HealthResponse = ApiSchemas['HealthResponse']
 export type OperationsRequest = ApiSchemas['OperationsRequest']
 export type ConfigRollbackRequest = ApiSchemas['ConfigRollbackRequest']
 export type TaskResponse = ApiSchemas['TaskResponse']
@@ -54,7 +55,7 @@ export function runOperation(req: OperationsRequest): Promise<TaskResponse> {
 }
 
 export function rollbackRelease(req: ConfigRollbackRequest): Promise<TaskResponse> {
-  return useApiClient().post<TaskResponse>('/config/rollback', req)
+  return useApiClient().post<TaskResponse>('/config/rollback', req, { injectUnlock: true })
 }
 
 export function fetchBackups(): Promise<BackupsListResponse> {
@@ -99,6 +100,10 @@ export function probeFleetPeer(peerId: string): Promise<FleetProbeResponse> {
 
 export function fetchVersions(): Promise<VersionsResponse> {
   return useApiClient().get<VersionsResponse>('/versions')
+}
+
+export function fetchHealth(): Promise<HealthResponse> {
+  return useApiClient().get<HealthResponse>('/health', { localOnly: true, noDedup: true })
 }
 
 export function checkVersionUpdate(force = false): Promise<UpdateCheckResponse> {

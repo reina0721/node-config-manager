@@ -18,6 +18,8 @@ type ApiSchemas = components['schemas']
 export type LoginRequest = ApiSchemas['LoginRequest']
 export type LoginResponse = ApiSchemas['LoginResponse']
 export type SessionResponse = ApiSchemas['SessionResponse']
+export type SudoMode = ApiSchemas['SudoMode']
+export type AuthPolicy = ApiSchemas['AuthPolicy']
 export type UnlockRequest = ApiSchemas['UnlockRequest']
 export type UnlockResponse = ApiSchemas['UnlockResponse']
 export type SetupStatusResponse = ApiSchemas['SetupStatusResponse']
@@ -36,6 +38,11 @@ const setupConfigured = ref(true)
 const csrfToken = ref<string | null>(null)
 const sessionExpiresIn = ref(0)
 const reauthModalOpen = ref(false)
+const username = ref<string | null>(null)
+const rememberMe = ref(false)
+const sudoMode = ref<SudoMode>('sensitive')
+const sudoTtlSecs = ref(1800)
+const serverUnlocked = ref(false)
 
 const unlockTicket = ref<string | null>(null)
 const unlockExpiresAt = ref<number>(0)
@@ -67,7 +74,8 @@ function ensureTicker() {
   if (typeof window === 'undefined' || tickTimer !== null) return
   tickTimer = setInterval(() => {
     nowTick.value = Date.now()
-    if (unlockTicket.value && nowTick.value >= unlockExpiresAt.value) {
+    if ((serverUnlocked.value || unlockTicket.value) && nowTick.value >= unlockExpiresAt.value) {
+      serverUnlocked.value = false
       unlockTicket.value = null
       unlockExpiresAt.value = 0
       stopTicker()
@@ -79,16 +87,20 @@ function ensureTicker() {
 function ensureBroadcastChannel() {
   if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined' || highSecChannel) return
   highSecChannel = new BroadcastChannel('nodectl-console-highsec')
-  highSecChannel.onmessage = (ev: MessageEvent<{ type?: string; ticket?: string; expiresAt?: number }>) => {
+  highSecChannel.onmessage = (ev: MessageEvent<{ type?: string; ticket?: string | null; expiresAt?: number }>) => {
     const msg = ev.data
     if (!msg) return
     if (msg.type === 'lock') {
+      serverUnlocked.value = false
       unlockTicket.value = null
       unlockExpiresAt.value = 0
       stopTicker()
       notifyStepUpLocked()
-    } else if (msg.type === 'unlock' && msg.ticket && msg.expiresAt && msg.expiresAt > Date.now()) {
-      unlockTicket.value = msg.ticket
+    } else if (msg.type === 'unlock' && msg.expiresAt && msg.expiresAt > Date.now()) {
+      serverUnlocked.value = true
+      if (msg.ticket) {
+        unlockTicket.value = msg.ticket
+      }
       unlockExpiresAt.value = msg.expiresAt
       nowTick.value = Date.now()
       ensureTicker()
@@ -232,14 +244,36 @@ export function useAuth() {
       csrfToken.value = res.csrf
       sessionExpiresIn.value = res.expires_in
       authenticated.value = true
-      if (res.unlocked && res.unlock_expires_in && res.unlock_expires_in > 0 && unlockTicket.value) {
+      username.value = res.username ?? null
+      rememberMe.value = Boolean(res.remember_me)
+      sudoMode.value = res.sudo_mode ?? 'sensitive'
+      if (typeof res.sudo_ttl_secs === 'number' && res.sudo_ttl_secs > 0) {
+        sudoTtlSecs.value = res.sudo_ttl_secs
+      }
+      if (res.unlocked && res.unlock_expires_in && res.unlock_expires_in > 0) {
+        serverUnlocked.value = true
         unlockExpiresAt.value = Date.now() + res.unlock_expires_in * 1000
+        nowTick.value = Date.now()
+        ensureBroadcastChannel()
+        ensureTicker()
+      } else {
+        serverUnlocked.value = false
+        if (!unlockTicket.value) {
+          unlockExpiresAt.value = 0
+          stopTicker()
+        }
       }
       initialized.value = true
       return true
     } catch {
       authenticated.value = false
       csrfToken.value = null
+      username.value = null
+      rememberMe.value = false
+      serverUnlocked.value = false
+      unlockTicket.value = null
+      unlockExpiresAt.value = 0
+      stopTicker()
       initialized.value = true
       return false
     }
@@ -256,6 +290,12 @@ export function useAuth() {
   async function login(creds: LoginRequest): Promise<LoginResponse> {
     const res = await client.post<LoginResponse>('/login', creds, { localOnly: true })
     applySessionResponse(res)
+    if (creds.username) {
+      username.value = creds.username
+    }
+    if (typeof creds.remember_me === 'boolean') {
+      rememberMe.value = creds.remember_me
+    }
     return res
   }
 
@@ -265,10 +305,14 @@ export function useAuth() {
     } finally {
       authenticated.value = false
       csrfToken.value = null
+      username.value = null
+      rememberMe.value = false
       setupChecked.value = true
       setupConfigured.value = true
+      serverUnlocked.value = false
       unlockTicket.value = null
       unlockExpiresAt.value = 0
+      stopTicker()
     }
   }
 
@@ -319,6 +363,7 @@ export function useAuth() {
     ensureBroadcastChannel()
     const res = await client.post<UnlockResponse>('/unlock', creds, { localOnly: true })
     const expiresAt = Date.now() + res.expires_in * 1000
+    serverUnlocked.value = true
     unlockTicket.value = res.unlock
     unlockExpiresAt.value = expiresAt
     nowTick.value = Date.now()
@@ -328,21 +373,29 @@ export function useAuth() {
     return res
   }
 
-  function lockStepUp(): void {
+  async function lockStepUp(): Promise<void> {
     ensureBroadcastChannel()
+    serverUnlocked.value = false
     unlockTicket.value = null
     unlockExpiresAt.value = 0
     stopTicker()
     highSecChannel?.postMessage({ type: 'lock' })
     notifyStepUpLocked()
+    try {
+      await client.post('/lock', {}, { localOnly: true })
+    } catch {
+      // Ignore network/session errors when explicitly locking step-up
+    }
   }
+
+  const sudoModeOff = computed(() => sudoMode.value === 'off')
 
   const stepUpRemainingSeconds = computed(() => {
     const delta = Math.ceil((unlockExpiresAt.value - nowTick.value) / 1000)
-    return unlockTicket.value && delta > 0 ? delta : 0
+    return (serverUnlocked.value || unlockTicket.value) && delta > 0 ? delta : 0
   })
 
-  const stepUpUnlocked = computed(() => stepUpRemainingSeconds.value > 0)
+  const stepUpUnlocked = computed(() => sudoModeOff.value || stepUpRemainingSeconds.value > 0)
 
   return {
     authenticated: computed(() => authenticated.value),
@@ -350,6 +403,12 @@ export function useAuth() {
     setupChecked: computed(() => setupChecked.value),
     setupConfigured: computed(() => setupConfigured.value),
     csrfToken: computed(() => csrfToken.value),
+    username: computed(() => username.value),
+    rememberMe: computed(() => rememberMe.value),
+    sudoMode: computed(() => sudoMode.value),
+    sudoTtlSecs: computed(() => sudoTtlSecs.value),
+    sudoModeOff,
+    serverUnlocked: computed(() => serverUnlocked.value),
     reauthModalOpen,
     stepUpModalOpen,
     stepUpUnlocked,

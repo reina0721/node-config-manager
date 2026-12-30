@@ -9,6 +9,7 @@
     "showPassword": "Show password",
     "hidePassword": "Hide password",
     "toggleTheme": "Toggle light/dark theme",
+    "rememberDevice": "Remember this device (30 days)",
     "signIn": "Sign In",
     "signOut": "Sign Out",
     "cancel": "Cancel",

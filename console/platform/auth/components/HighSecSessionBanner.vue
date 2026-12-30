@@ -27,12 +27,13 @@ async function onUnlock() {
 }
 
 function onLock() {
-  auth.lockStepUp()
+  void auth.lockStepUp()
 }
 </script>
 
 <template>
   <DkBanner
+    v-if="!auth.sudoModeOff.value"
     :tone="auth.stepUpUnlocked.value ? 'warning' : 'info'"
     :title="auth.stepUpUnlocked.value ? t('auth.highSec.activeTitle') : t('auth.highSec.lockedTitle')"
     :description="description || (auth.stepUpUnlocked.value ? t('auth.highSec.activeDesc') : t('auth.highSec.lockedDesc'))"

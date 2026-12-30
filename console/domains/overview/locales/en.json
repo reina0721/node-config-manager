@@ -27,6 +27,19 @@
       "network": "Network I/O",
       "uptime": "Host Uptime"
     },
+    "telemetry": {
+      "swap": "Swap Usage",
+      "avgPeak": "Avg {avg} · Peak {peak}",
+      "peakShort": "Peak {peak}",
+      "networkTitle": "Live Network Speed (RX / TX)",
+      "sampleWindow": "Last {count} samples · {interval}s interval",
+      "rxPeak": "Peak RX: {value}",
+      "txPeak": "Peak TX: {value}",
+      "socketsTitle": "Open Sockets (TCP / UDP)",
+      "socketsDesc": "Real-time host TCP and UDP socket count trends",
+      "tcpPeak": "Peak TCP: {value}",
+      "udpPeak": "Peak UDP: {value}"
+    },
     "services": {
       "cardTitle": "Managed Systemd Units",
       "cardDesc": "Live state of core proxy and web services",

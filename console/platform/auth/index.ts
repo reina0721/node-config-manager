@@ -13,7 +13,9 @@ export {
   triggerInPlaceReauth,
   updateVisualSettings,
   useAuth,
+  type AuthPolicy,
   type LoginResponse,
   type SessionResponse,
+  type SudoMode,
   type UnlockResponse,
 } from './composables/useAuth.ts'

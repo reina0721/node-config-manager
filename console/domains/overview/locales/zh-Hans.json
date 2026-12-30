@@ -27,6 +27,19 @@
       "network": "网络吞吐",
       "uptime": "宿主机运行时长"
     },
+    "telemetry": {
+      "swap": "Swap 交换区",
+      "avgPeak": "均值 {avg} · 峰值 {peak}",
+      "peakShort": "峰值 {peak}",
+      "networkTitle": "实时网络吞吐 (RX / TX)",
+      "sampleWindow": "最近 {count} 个采样点 · 每 {interval} 秒更新",
+      "rxPeak": "下行峰值：{value}",
+      "txPeak": "上行峰值：{value}",
+      "socketsTitle": "活跃连接数 (TCP / UDP)",
+      "socketsDesc": "宿主机实时打开的 TCP 与 UDP 套接字数量趋势",
+      "tcpPeak": "TCP 峰值：{value}",
+      "udpPeak": "UDP 峰值：{value}"
+    },
     "services": {
       "cardTitle": "受管 Systemd 服务",
       "cardDesc": "核心代理与控制台守护进程实时状态",

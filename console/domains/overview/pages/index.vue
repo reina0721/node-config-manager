@@ -13,13 +13,15 @@ import {
   DkKeyValue,
   DkMeter,
   DkSettingGroup,
+  DkSparkline,
   DkStatCard,
   DkTonalRow,
   DkWorkPage,
+  type DkSparklineTone,
 } from '~/ui'
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { fetchOverview } from '../api/overviewApi.ts'
+import { fetchOverview, fetchOverviewTelemetry } from '../api/overviewApi.ts'
 
 const { t, formatBytes } = useConsoleI18n()
 const router = useRouter()
@@ -30,19 +32,109 @@ const query = useScopedQuery({
   refetchInterval: 10_000,
 })
 
-const data = computed(() => query.data.value)
+const telemetryQuery = useScopedQuery({
+  queryKey: ['nodectl', 'overview-telemetry'],
+  queryFn: fetchOverviewTelemetry,
+  refetchInterval: 5000,
+  staleTime: 4000,
+})
 
-const cpuPct = computed(() => Math.min(100, Math.max(0, Math.round(data.value?.telemetry.cpu_percent ?? 0))))
+const data = computed(() => query.data.value)
+const samples = computed(() => telemetryQuery.data.value?.samples ?? [])
+const latestSample = computed(() =>
+  samples.value.length > 0 ? samples.value[samples.value.length - 1] : null,
+)
+const sampleIntervalSecs = computed(() => telemetryQuery.data.value?.interval_secs ?? 5)
+
+function seriesStats(values: readonly number[]): { avg: number; peak: number } {
+  if (values.length === 0) return { avg: 0, peak: 0 }
+  let sum = 0
+  let peak = values[0] ?? 0
+  for (const v of values) {
+    sum += v
+    if (v > peak) peak = v
+  }
+  return { avg: sum / values.length, peak }
+}
+
+function pctTone(pct: number, base: DkSparklineTone = 'primary'): DkSparklineTone {
+  if (pct >= 85) return 'danger'
+  if (pct >= 70) return 'warning'
+  return base
+}
+
+const cpuPct = computed(() => {
+  const raw = latestSample.value?.cpu_pct ?? data.value?.telemetry.cpu_percent ?? 0
+  return Math.min(100, Math.max(0, Number(raw.toFixed(1))))
+})
 const memPct = computed(() => {
+  if (latestSample.value) {
+    return Math.min(100, Math.max(0, Number(latestSample.value.mem_pct.toFixed(1))))
+  }
   const s = data.value?.telemetry
   if (!s || !s.memory_total_bytes) return 0
-  return Math.min(100, Math.round((s.memory_used_bytes / s.memory_total_bytes) * 100))
+  return Math.min(100, Number(((s.memory_used_bytes / s.memory_total_bytes) * 100).toFixed(1)))
+})
+const swapPct = computed(() => {
+  const raw = latestSample.value?.swap_pct ?? 0
+  return Math.min(100, Math.max(0, Number(raw.toFixed(1))))
 })
 const diskPct = computed(() => {
+  if (latestSample.value) {
+    return Math.min(100, Math.max(0, Number(latestSample.value.disk_pct.toFixed(1))))
+  }
   const s = data.value?.telemetry
   if (!s || !s.disk_total_bytes) return 0
-  return Math.min(100, Math.round((s.disk_used_bytes / s.disk_total_bytes) * 100))
+  return Math.min(100, Number(((s.disk_used_bytes / s.disk_total_bytes) * 100).toFixed(1)))
 })
+
+const cpuSeries = computed(() =>
+  samples.value.length > 0 ? samples.value.map(s => s.cpu_pct) : [cpuPct.value],
+)
+const memSeries = computed(() =>
+  samples.value.length > 0 ? samples.value.map(s => s.mem_pct) : [memPct.value],
+)
+const swapSeries = computed(() =>
+  samples.value.length > 0 ? samples.value.map(s => s.swap_pct) : [swapPct.value],
+)
+const diskSeries = computed(() =>
+  samples.value.length > 0 ? samples.value.map(s => s.disk_pct) : [diskPct.value],
+)
+
+const cpuStats = computed(() => seriesStats(cpuSeries.value))
+const memStats = computed(() => seriesStats(memSeries.value))
+const swapStats = computed(() => seriesStats(swapSeries.value))
+const diskStats = computed(() => seriesStats(diskSeries.value))
+
+const netRxSeries = computed(() =>
+  samples.value.length > 0
+    ? samples.value.map(s => s.net_rx_bps)
+    : [data.value?.telemetry.net_rx_bytes_per_sec ?? 0],
+)
+const netTxSeries = computed(() =>
+  samples.value.length > 0
+    ? samples.value.map(s => s.net_tx_bps)
+    : [data.value?.telemetry.net_tx_bytes_per_sec ?? 0],
+)
+const netRxNow = computed(() =>
+  latestSample.value?.net_rx_bps ?? data.value?.telemetry.net_rx_bytes_per_sec ?? 0,
+)
+const netTxNow = computed(() =>
+  latestSample.value?.net_tx_bps ?? data.value?.telemetry.net_tx_bytes_per_sec ?? 0,
+)
+const netRxStats = computed(() => seriesStats(netRxSeries.value))
+const netTxStats = computed(() => seriesStats(netTxSeries.value))
+
+const tcpSeries = computed(() =>
+  samples.value.length > 0 ? samples.value.map(s => s.tcp_conns) : [0],
+)
+const udpSeries = computed(() =>
+  samples.value.length > 0 ? samples.value.map(s => s.udp_conns) : [0],
+)
+const tcpNow = computed(() => latestSample.value?.tcp_conns ?? 0)
+const udpNow = computed(() => latestSample.value?.udp_conns ?? 0)
+const tcpStats = computed(() => seriesStats(tcpSeries.value))
+const udpStats = computed(() => seriesStats(udpSeries.value))
 
 const memSummary = computed(() => {
   const s = data.value?.telemetry
@@ -55,9 +147,7 @@ const diskSummary = computed(() => {
   return `${formatBytes(s.disk_used_bytes)} / ${formatBytes(s.disk_total_bytes)}`
 })
 const netSummary = computed(() => {
-  const s = data.value?.telemetry
-  if (!s) return '—'
-  return `↓ ${formatBytes(s.net_rx_bytes_per_sec)}/s · ↑ ${formatBytes(s.net_tx_bytes_per_sec)}/s`
+  return `↓ ${formatBytes(netRxNow.value)}/s · ↑ ${formatBytes(netTxNow.value)}/s`
 })
 const uptimeFormatted = computed(() => {
   const secs = data.value?.telemetry.uptime_seconds ?? 0
@@ -67,6 +157,11 @@ const uptimeFormatted = computed(() => {
   const mins = Math.floor((secs % 3600) / 60)
   return days > 0 ? `${days}d ${hours}h ${mins}m` : `${hours}h ${mins}m`
 })
+
+function refreshAll() {
+  void query.refetch()
+  void telemetryQuery.refetch()
+}
 
 function serviceStateLabel(state: string): string {
   switch (state) {
@@ -129,7 +224,12 @@ function checkComponentLabel(component: string): string {
 <template>
   <DkWorkPage :title="t('overview.page.title')" :description="t('overview.page.description')">
     <template #actions>
-      <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
+      <DkButton
+        variant="tonal"
+        icon="refresh-cw"
+        :loading="query.isFetching.value || telemetryQuery.isFetching.value"
+        @click="refreshAll"
+      >
         {{ t('overview.page.refresh') }}
       </DkButton>
       <DkButton variant="filled" icon="download" @click="router.push('/access/clients-export')">
@@ -143,7 +243,7 @@ function checkComponentLabel(component: string): string {
       :resolved="query.isSuccess.value"
       :error="query.error.value"
       show-progress
-      @retry="query.refetch()"
+      @retry="refreshAll"
     >
       <DkGrid :cols="4" gap="md">
         <DkStatCard
@@ -156,14 +256,148 @@ function checkComponentLabel(component: string): string {
           :value="data?.preset || 'generic'"
         />
         <DkStatCard
-          :label="t('overview.kpi.cpu')"
-          :value="data ? `${data.telemetry.cpu_percent.toFixed(1)}%` : '—'"
+          :label="t('overview.detail.version')"
+          :value="data?.version ? `v${data.version}` : '—'"
         />
         <DkStatCard
-          :label="t('overview.kpi.memory')"
-          :value="memSummary"
+          :label="t('overview.detail.uptime')"
+          :value="uptimeFormatted"
         />
       </DkGrid>
+
+      <DkGrid :cols="4" gap="md">
+        <DkElevatedCard padding="md" class="nc-gauge-card">
+          <div class="nc-gauge-card__head">
+            <span class="nc-gauge-card__label">{{ t('overview.kpi.cpu') }}</span>
+            <span class="nc-gauge-card__value dk-tabular">{{ cpuPct.toFixed(1) }}%</span>
+          </div>
+          <DkSparkline
+            :data="cpuSeries"
+            :min="0"
+            :max="100"
+            :tone="pctTone(cpuPct, 'primary')"
+            size="compact"
+            show-mean
+            :aria-label="t('overview.kpi.cpu')"
+          />
+          <div class="nc-gauge-card__foot dk-tabular">
+            <span>{{ t('overview.telemetry.avgPeak', { avg: `${cpuStats.avg.toFixed(1)}%`, peak: `${cpuStats.peak.toFixed(1)}%` }) }}</span>
+          </div>
+        </DkElevatedCard>
+
+        <DkElevatedCard padding="md" class="nc-gauge-card">
+          <div class="nc-gauge-card__head">
+            <span class="nc-gauge-card__label">{{ t('overview.kpi.memory') }}</span>
+            <span class="nc-gauge-card__value dk-tabular">{{ memPct.toFixed(1) }}%</span>
+          </div>
+          <DkSparkline
+            :data="memSeries"
+            :min="0"
+            :max="100"
+            :tone="pctTone(memPct, 'success')"
+            size="compact"
+            show-mean
+            :aria-label="t('overview.kpi.memory')"
+          />
+          <div class="nc-gauge-card__foot dk-tabular">
+            <span>{{ memSummary }}</span>
+            <span>{{ t('overview.telemetry.peakShort', { peak: `${memStats.peak.toFixed(1)}%` }) }}</span>
+          </div>
+        </DkElevatedCard>
+
+        <DkElevatedCard padding="md" class="nc-gauge-card">
+          <div class="nc-gauge-card__head">
+            <span class="nc-gauge-card__label">{{ t('overview.telemetry.swap') }}</span>
+            <span class="nc-gauge-card__value dk-tabular">{{ swapPct.toFixed(1) }}%</span>
+          </div>
+          <DkSparkline
+            :data="swapSeries"
+            :min="0"
+            :max="100"
+            :tone="pctTone(swapPct, 'info')"
+            size="compact"
+            show-mean
+            :aria-label="t('overview.telemetry.swap')"
+          />
+          <div class="nc-gauge-card__foot dk-tabular">
+            <span>{{ t('overview.telemetry.avgPeak', { avg: `${swapStats.avg.toFixed(1)}%`, peak: `${swapStats.peak.toFixed(1)}%` }) }}</span>
+          </div>
+        </DkElevatedCard>
+
+        <DkElevatedCard padding="md" class="nc-gauge-card">
+          <div class="nc-gauge-card__head">
+            <span class="nc-gauge-card__label">{{ t('overview.detail.disk') }}</span>
+            <span class="nc-gauge-card__value dk-tabular">{{ diskPct.toFixed(1) }}%</span>
+          </div>
+          <DkSparkline
+            :data="diskSeries"
+            :min="0"
+            :max="100"
+            :tone="pctTone(diskPct, 'warning')"
+            size="compact"
+            show-mean
+            :aria-label="t('overview.detail.disk')"
+          />
+          <div class="nc-gauge-card__foot dk-tabular">
+            <span>{{ diskSummary }}</span>
+            <span>{{ t('overview.telemetry.peakShort', { peak: `${diskStats.peak.toFixed(1)}%` }) }}</span>
+          </div>
+        </DkElevatedCard>
+      </DkGrid>
+
+      <div class="nc-overview-grid">
+        <DkSettingGroup
+          icon="activity"
+          :title="t('overview.telemetry.networkTitle')"
+          :description="t('overview.telemetry.sampleWindow', { count: String(samples.length), interval: String(sampleIntervalSecs) })"
+        >
+          <template #badge>
+            <div class="nc-chart-legend dk-tabular">
+              <DkBadge tone="primary" size="sm">↓ {{ formatBytes(netRxNow) }}/s</DkBadge>
+              <DkBadge tone="success" size="sm">↑ {{ formatBytes(netTxNow) }}/s</DkBadge>
+            </div>
+          </template>
+          <DkSparkline
+            :data="netRxSeries"
+            :secondary-data="netTxSeries"
+            tone="primary"
+            secondary-tone="success"
+            size="chart"
+            :min="0"
+            :aria-label="t('overview.telemetry.networkTitle')"
+          />
+          <div class="nc-chart-foot dk-tabular">
+            <span>{{ t('overview.telemetry.rxPeak', { value: `${formatBytes(netRxStats.peak)}/s` }) }}</span>
+            <span>{{ t('overview.telemetry.txPeak', { value: `${formatBytes(netTxStats.peak)}/s` }) }}</span>
+          </div>
+        </DkSettingGroup>
+
+        <DkSettingGroup
+          icon="network"
+          :title="t('overview.telemetry.socketsTitle')"
+          :description="t('overview.telemetry.socketsDesc')"
+        >
+          <template #badge>
+            <div class="nc-chart-legend dk-tabular">
+              <DkBadge tone="info" size="sm">TCP {{ tcpNow }}</DkBadge>
+              <DkBadge tone="warning" size="sm">UDP {{ udpNow }}</DkBadge>
+            </div>
+          </template>
+          <DkSparkline
+            :data="tcpSeries"
+            :secondary-data="udpSeries"
+            tone="info"
+            secondary-tone="warning"
+            size="chart"
+            :min="0"
+            :aria-label="t('overview.telemetry.socketsTitle')"
+          />
+          <div class="nc-chart-foot dk-tabular">
+            <span>{{ t('overview.telemetry.tcpPeak', { value: String(Math.round(tcpStats.peak)) }) }}</span>
+            <span>{{ t('overview.telemetry.udpPeak', { value: String(Math.round(udpStats.peak)) }) }}</span>
+          </div>
+        </DkSettingGroup>
+      </div>
 
       <DkExtensionSlot point-id="overview.kpi.cards@1" layout="grid" />
 
@@ -174,9 +408,9 @@ function checkComponentLabel(component: string): string {
           :description="t('overview.detail.telemetryDesc', { uptime: uptimeFormatted })"
         >
           <div class="nc-meters">
-            <DkMeter :label="t('overview.kpi.cpu')" :value="cpuPct" :value-text="`${cpuPct}%`" :max="100" />
-            <DkMeter :label="`${t('overview.kpi.memory')} (${memSummary})`" :value="memPct" :value-text="`${memPct}%`" :max="100" />
-            <DkMeter :label="`${t('overview.detail.disk')} (${diskSummary})`" :value="diskPct" :value-text="`${diskPct}%`" :max="100" />
+            <DkMeter :label="t('overview.kpi.cpu')" :value="Math.round(cpuPct)" :value-text="`${cpuPct.toFixed(1)}%`" :max="100" />
+            <DkMeter :label="`${t('overview.kpi.memory')} (${memSummary})`" :value="Math.round(memPct)" :value-text="`${memPct.toFixed(1)}%`" :max="100" />
+            <DkMeter :label="`${t('overview.detail.disk')} (${diskSummary})`" :value="Math.round(diskPct)" :value-text="`${diskPct.toFixed(1)}%`" :max="100" />
           </div>
           <DkKeyValue
             :columns="2"
@@ -269,6 +503,50 @@ function checkComponentLabel(component: string): string {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
   gap: 16px;
+}
+.nc-gauge-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.nc-gauge-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nc-gauge-card__label {
+  font-size: var(--dk-text-body);
+  font-weight: var(--dk-weight-medium);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.nc-gauge-card__value {
+  font-size: var(--dk-text-lg);
+  font-weight: var(--dk-weight-bold);
+  color: var(--md-sys-color-on-surface);
+}
+.nc-gauge-card__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.nc-chart-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.nc-chart-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px;
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
 }
 .nc-meters {
   display: flex;

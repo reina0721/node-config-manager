@@ -9,6 +9,7 @@
     "showPassword": "显示密码",
     "hidePassword": "隐藏密码",
     "toggleTheme": "切换明暗主题",
+    "rememberDevice": "记住此设备（30 天）",
     "signIn": "登录",
     "signOut": "退出登录",
     "cancel": "取消",

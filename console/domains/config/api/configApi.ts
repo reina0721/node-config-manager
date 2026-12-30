@@ -45,7 +45,7 @@ export function fetchConfigRevisions(): Promise<ConfigRevisionsResponse> {
 }
 
 export function rollbackConfigRevision(req: ConfigRollbackRequest): Promise<TaskResponse> {
-  return useApiClient().post<TaskResponse>('/config/rollback', req)
+  return useApiClient().post<TaskResponse>('/config/rollback', req, { injectUnlock: true })
 }
 
 export function fetchPresets(): Promise<PresetsResponse> {

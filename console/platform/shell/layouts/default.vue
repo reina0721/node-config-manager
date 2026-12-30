@@ -408,26 +408,28 @@ const availableUpdateTag = computed(() =>
             <DkKbd size="xs">{{ isMac ? '⌘ K' : 'Ctrl K' }}</DkKbd>
           </DkButton>
 
-          <DkTooltip v-if="auth.stepUpUnlocked.value" :label="t('shell.clickToLockHighSec')">
+          <template v-if="!auth.sudoModeOff.value">
+            <DkTooltip v-if="auth.stepUpUnlocked.value" :label="t('shell.clickToLockHighSec')">
+              <DkButton
+                variant="success"
+                size="sm"
+                icon="unlock"
+                class="dk-tabular"
+                @click="auth.lockStepUp()"
+              >
+                <span>{{ t('auth.stepUpActive', { seconds: auth.stepUpRemainingSeconds.value }) }}</span>
+              </DkButton>
+            </DkTooltip>
             <DkButton
-              variant="success"
+              v-else
+              variant="tonal"
               size="sm"
-              icon="unlock"
-              class="dk-tabular"
-              @click="auth.lockStepUp()"
+              icon="lock"
+              @click="auth.promptStepUpUnlock()"
             >
-              <span>{{ t('auth.stepUpActive', { seconds: auth.stepUpRemainingSeconds.value }) }}</span>
+              <span>{{ t('auth.stepUpLocked') }}</span>
             </DkButton>
-          </DkTooltip>
-          <DkButton
-            v-else
-            variant="tonal"
-            size="sm"
-            icon="lock"
-            @click="auth.promptStepUpUnlock()"
-          >
-            <span>{{ t('auth.stepUpLocked') }}</span>
-          </DkButton>
+          </template>
 
           <DkSelect
             appearance="compact"

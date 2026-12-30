@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { useAuth } from '~/platform/auth'
 import { useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
   DkBadge,
+  DkBanner,
   DkButton,
   DkCodeBlock,
   DkKeyValue,
@@ -11,20 +13,33 @@ import {
   DkWorkPage,
   useToast,
 } from '~/ui'
-import { computed } from 'vue'
+import { computed, onBeforeUnmount } from 'vue'
 import { fetchXraySnapshot } from '../../api/systemApi.ts'
 
 const { t } = useConsoleI18n()
 const toast = useToast()
+const auth = useAuth()
 
 const query = useScopedQuery({
   queryKey: ['nodectl', 'xray'],
   queryFn: fetchXraySnapshot,
 })
 
+const offLock = auth.onStepUpLocked(() => {
+  void query.refetch()
+})
+onBeforeUnmount(() => offLock())
+
 const formatted = computed(() =>
   query.data.value ? JSON.stringify(query.data.value.configuration, null, 2) : '',
 )
+
+async function onUnlockPlaintext() {
+  const ticket = await auth.promptStepUpUnlock()
+  if (ticket) {
+    await query.refetch()
+  }
+}
 
 async function copyConfig() {
   if (!formatted.value) return
@@ -52,6 +67,19 @@ async function copyConfig() {
       show-progress
       @retry="query.refetch()"
     >
+      <DkBanner
+        v-if="query.data.value?.redacted"
+        tone="warning"
+        :title="t('system.xray.redactedTitle')"
+        :description="t('system.xray.redactedDesc')"
+      >
+        <template #actions>
+          <DkButton variant="filled" size="sm" icon="shield-check" @click="onUnlockPlaintext">
+            {{ t('system.xray.unlockPlaintextAction') }}
+          </DkButton>
+        </template>
+      </DkBanner>
+
       <DkSettingGroup v-if="query.data.value" icon="cpu" :title="t('system.xray.summaryTitle')">
         <template #badge>
           <DkBadge :tone="query.data.value.encrypted ? 'info' : 'success'" size="sm">
