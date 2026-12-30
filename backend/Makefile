@@ -1,10 +1,10 @@
 SHELL := /bin/sh
 CARGO ?= cargo
 
-.PHONY: help fmt clippy deny arch-check schema-check openapi-export openapi-check surface-check surface-record doccheck test test-integration-feat cold-check gate-auto verify
+.PHONY: help fmt clippy deny arch-check schema-check openapi-export openapi-check surface-check surface-record doccheck test test-integration-feat cold-check linux-check gate-auto verify
 
 help:
-	@echo "Targets: fmt, clippy, deny, arch-check, schema-check, openapi-export, openapi-check, surface-check, surface-record, doccheck, test, cold-check, gate-auto, verify"
+	@echo "Targets: fmt, clippy, deny, arch-check, schema-check, openapi-export, openapi-check, surface-check, surface-record, doccheck, test, cold-check, linux-check, gate-auto, verify"
 
 fmt:
 	$(CARGO) fmt --all -- --check
@@ -45,6 +45,17 @@ test-integration-feat:
 
 cold-check:
 	$(CARGO) run --locked -p xtask -- cold-check
+
+linux-check:
+	@if [ "$$(uname -s 2>/dev/null)" = "Linux" ]; then \
+		$(CARGO) check --workspace --all-targets --locked; \
+	elif command -v rustup >/dev/null 2>&1 && rustup target list --installed 2>/dev/null | grep -qx 'x86_64-unknown-linux-gnu'; then \
+		$(CARGO) check --workspace --locked --target x86_64-unknown-linux-gnu; \
+	elif command -v wsl >/dev/null 2>&1 && wsl -- bash -lc 'command -v cargo >/dev/null 2>&1' >/dev/null 2>&1; then \
+		wsl -- bash -lc 'cargo check --workspace --all-targets --locked'; \
+	else \
+		echo "linux-check prerequisite not installed: add target via 'rustup target add x86_64-unknown-linux-gnu' or run inside WSL/Docker Linux toolchain."; \
+	fi
 
 gate-auto:
 	$(CARGO) run --locked -p xtask -- gate-auto

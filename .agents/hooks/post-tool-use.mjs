@@ -25,6 +25,12 @@ const DEFAULT_REPO_ROOT = path.resolve(SCRIPT_DIR, '../..');
 const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const PRIVATE_ID_RE =
   /dash\.cloudflare\.com\/[a-f0-9]{32}|(?<![A-Za-z])[A-Za-z]:[\\/](?:Users|coder)[\\/]/i;
+const CRITICAL_GUARD_TOKENS = [
+  'limit_req',
+  'Content-Security-Policy',
+  'RollbackLedger',
+  'WizardDefaults',
+];
 
 async function readStdin() {
   if (process.stdin.isTTY) return '';
@@ -104,6 +110,91 @@ function isConsoleProductSource(relPosix) {
   if (!/^console\/(?:domains|platform|app)\//.test(relPosix)) return false;
   if (/\.(?:test|spec)\.(?:ts|tsx)$/.test(relPosix)) return false;
   return /\.(?:ts|tsx|vue|json)$/.test(relPosix);
+}
+
+function isShrinkageGuardedSource(relPosix) {
+  if (/^backend\/crates\/.+\.rs$/.test(relPosix)) return true;
+  if (/^console\/(?:domains|platform)\/.+\.(?:ts|vue)$/.test(relPosix)) {
+    return !/\.(?:test|spec)\.ts$/.test(relPosix);
+  }
+  return false;
+}
+
+function splitCleanLines(text) {
+  const normalized = String(text ?? '').replaceAll('\r\n', '\n');
+  const trimmedEnd = normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized;
+  if (!trimmedEnd) return [];
+  return trimmedEnd.split('\n');
+}
+
+function countProductionLines(text) {
+  const lines = splitCleanLines(text);
+  let prod = 0;
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t || t.startsWith('//')) continue;
+    prod += 1;
+  }
+  return { totalLines: lines.length, prodLines: prod };
+}
+
+function countTokenOccurrences(text, token) {
+  if (!text || !token) return 0;
+  let count = 0;
+  let idx = 0;
+  while ((idx = text.indexOf(token, idx)) !== -1) {
+    count += 1;
+    idx += token.length;
+  }
+  return count;
+}
+
+function checkEditShrinkage(relPosix, toolName, args) {
+  if (toolName !== 'edit_file' || !args || !isShrinkageGuardedSource(relPosix)) {
+    return [];
+  }
+
+  const hunks = [];
+  if (Array.isArray(args.Edits)) {
+    for (const edit of args.Edits) {
+      if (edit && typeof edit.Target === 'string' && typeof edit.Replacement === 'string') {
+        hunks.push({ target: edit.Target, replacement: edit.Replacement });
+      }
+    }
+  } else if (typeof args.Target === 'string' && typeof args.Replacement === 'string') {
+    hunks.push({ target: args.Target, replacement: args.Replacement });
+  }
+  if (hunks.length === 0) return [];
+
+  const alerts = [];
+  for (let i = 0; i < hunks.length; i++) {
+    const { target, replacement } = hunks[i];
+    const tgtStats = countProductionLines(target);
+    const repStats = countProductionLines(replacement);
+
+    if (tgtStats.totalLines >= 20 && tgtStats.prodLines > 0) {
+      const shrinkRatio = (tgtStats.prodLines - repStats.prodLines) / tgtStats.prodLines;
+      if (shrinkRatio > 0.3) {
+        const pct = Math.round(shrinkRatio * 100);
+        alerts.push({
+          code: 'diff-shrinkage-alert',
+          message: `Hunk #${i + 1} shrank production line count by ${pct}% (${tgtStats.prodLines} -> ${repStats.prodLines} lines); verify no domain behavior, error branch, or security invariant was silently dropped`,
+        });
+      }
+    }
+
+    const removedGuards = CRITICAL_GUARD_TOKENS.filter(
+      tok => countTokenOccurrences(target, tok) > countTokenOccurrences(replacement, tok)
+    );
+    if (removedGuards.length > 0) {
+      alerts.push({
+        code: 'diff-shrinkage-alert',
+        message: `Hunk #${i + 1} removed critical guard token(s): ${removedGuards.join(', ')}; confirm parity and negative-control test coverage`,
+      });
+    }
+  }
+
+  return alerts;
 }
 
 function checkConsoleAntiSlop(relPosix, content) {
@@ -376,14 +467,35 @@ async function main() {
     return;
   }
 
+  const toolName = String(payload?.toolCall?.name ?? payload?.tool ?? payload?.toolName ?? '');
   const args = payload?.toolCall?.args;
   const rawPath = args?.Path ?? args?.TargetFile ?? args?.file_path ?? '';
   const target = resolveTarget(rawPath, payload);
-  const isAgentMd = Boolean(target && isGovernedAgentMarkdown(target.relPosix));
-  const isConsoleSrc = Boolean(target && isConsoleProductSource(target.relPosix));
-  if (!target || (!isAgentMd && !isConsoleSrc)) {
+  if (!target) {
     emit({});
     return;
+  }
+
+  const isAgentMd = isGovernedAgentMarkdown(target.relPosix);
+  const isConsoleSrc = isConsoleProductSource(target.relPosix);
+  const isShrinkageSrc = isShrinkageGuardedSource(target.relPosix);
+  if (!isAgentMd && !isConsoleSrc && !isShrinkageSrc) {
+    emit({});
+    return;
+  }
+
+  const warningBlocks = [];
+
+  if (isShrinkageSrc) {
+    const shrinkageAlerts = checkEditShrinkage(target.relPosix, toolName, args);
+    if (shrinkageAlerts.length > 0) {
+      const details = shrinkageAlerts
+        .map(a => `- ${target.relPosix} [${a.code}] ${a.message}`)
+        .join('\n');
+      warningBlocks.push(
+        `[PostToolUse semantic-shrinkage-warning] Found ${shrinkageAlerts.length} alert(s) in ${target.relPosix}:\n${details}`
+      );
+    }
   }
 
   let content = null;
@@ -396,37 +508,37 @@ async function main() {
   } else if (typeof args?.Content === 'string') {
     content = args.Content;
   }
-  if (typeof content !== 'string') {
-    emit({});
-    return;
-  }
 
-  if (isConsoleSrc) {
+  if (isConsoleSrc && typeof content === 'string') {
     const slopIssues = checkConsoleAntiSlop(target.relPosix, content);
-    if (slopIssues.length === 0) {
-      emit({});
-      return;
+    if (slopIssues.length > 0) {
+      const details = slopIssues
+        .map(issue => `- ${target.relPosix}:${issue.line} [${issue.code}] ${issue.message}`)
+        .join('\n');
+      warningBlocks.push(
+        `[PostToolUse anti-slop-guard] Found ${slopIssues.length} issue(s) in ${target.relPosix}:\n${details}`
+      );
     }
-    const priorResult =
-      typeof payload.result === 'string' && payload.result.trim().length > 0
-        ? `${payload.result.trimEnd()}\n\n`
-        : '';
-    const details = slopIssues
-      .map(issue => `- ${target.relPosix}:${issue.line} [${issue.code}] ${issue.message}`)
-      .join('\n');
-    emit({
-      overwriteResult: `${priorResult}[PostToolUse anti-slop-guard] Found ${slopIssues.length} issue(s) in ${target.relPosix}:\n${details}`,
-    });
-    return;
   }
 
-  const lines = content.replaceAll('\r\n', '\n').split('\n');
-  const { issues: fmIssues, bodyStartLineIdx } = checkFrontmatter(target.relPosix, lines);
-  const maskedLines = maskCodePreservingLines(lines, bodyStartLineIdx);
-  const linkIssues = checkRelativeLinks(target.repoRoot, target.absPath, maskedLines);
-  const privIssues = checkPrivateIdentifiers(maskedLines);
-  const allIssues = [...fmIssues, ...linkIssues, ...privIssues].sort((a, b) => a.line - b.line);
-  if (allIssues.length === 0) {
+  if (isAgentMd && typeof content === 'string') {
+    const lines = content.replaceAll('\r\n', '\n').split('\n');
+    const { issues: fmIssues, bodyStartLineIdx } = checkFrontmatter(target.relPosix, lines);
+    const maskedLines = maskCodePreservingLines(lines, bodyStartLineIdx);
+    const linkIssues = checkRelativeLinks(target.repoRoot, target.absPath, maskedLines);
+    const privIssues = checkPrivateIdentifiers(maskedLines);
+    const allIssues = [...fmIssues, ...linkIssues, ...privIssues].sort((a, b) => a.line - b.line);
+    if (allIssues.length > 0) {
+      const details = allIssues
+        .map(issue => `- ${target.relPosix}:${issue.line} [${issue.code}] ${issue.message}`)
+        .join('\n');
+      warningBlocks.push(
+        `[PostToolUse agent-doc-check] Found ${allIssues.length} issue(s) in ${target.relPosix}:\n${details}`
+      );
+    }
+  }
+
+  if (warningBlocks.length === 0) {
     emit({});
     return;
   }
@@ -435,11 +547,8 @@ async function main() {
     typeof payload.result === 'string' && payload.result.trim().length > 0
       ? `${payload.result.trimEnd()}\n\n`
       : '';
-  const details = allIssues
-    .map(issue => `- ${target.relPosix}:${issue.line} [${issue.code}] ${issue.message}`)
-    .join('\n');
   emit({
-    overwriteResult: `${priorResult}[PostToolUse agent-doc-check] Found ${allIssues.length} issue(s) in ${target.relPosix}:\n${details}`,
+    overwriteResult: `${priorResult}${warningBlocks.join('\n\n')}`,
   });
 }
 

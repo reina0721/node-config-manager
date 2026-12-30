@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
-use nodectl_contracts::Config;
+use nodectl_contracts::{Config, PresetProvider, PresetSeed};
 use nodectl_kernel::{ErrorCode, digest_bytes};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -8,13 +8,15 @@ use std::{
     path::Path,
 };
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SurfaceLock {
     pub schema_version: u32,
     pub package_version: String,
     pub node_schema_sha256: String,
     #[serde(default)]
     pub openapi_sha256: String,
+    #[serde(default)]
+    pub preset_defaults_sha256: String,
     #[serde(default)]
     pub openapi_paths: Vec<String>,
     #[serde(default)]
@@ -60,10 +62,63 @@ fn collect_schema_properties(schema_val: &serde_json::Value) -> Vec<String> {
     props.into_iter().collect()
 }
 
-fn composed_openapi_json() -> Result<String> {
+fn build_assembly_snapshot() -> Result<(String, String)> {
     let tmp = tempfile::tempdir()?;
     let app = nodectl_assemble::Assembly::build(tmp.path().join("cfg"), tmp.path().join("state"))?;
-    Ok(format!("{}\n", app.admin_openapi_json()?))
+    let openapi = format!("{}\n", app.admin_openapi_json()?);
+    let preset_sha = compute_preset_defaults_sha256(&app.presets)?;
+    Ok((openapi, preset_sha))
+}
+
+fn composed_openapi_json() -> Result<String> {
+    Ok(build_assembly_snapshot()?.0)
+}
+
+/// Deterministically serialize every registered preset's `PresetDescriptor` (including
+/// `WizardDefaults` and `SafetyPolicy`) alongside its materialized default `Config` so any
+/// silent disabling of camouflage `web_services`, `cn_warp`, `warp`, `http3`, or transport
+/// weights triggers `PRESET_DEFAULTS_DRIFT`.
+pub fn compute_preset_defaults_sha256(
+    presets: &[std::sync::Arc<dyn PresetProvider>],
+) -> Result<String> {
+    let mut entries = BTreeMap::new();
+    for preset in presets {
+        let desc = preset.descriptor();
+        let wd = &desc.wizard_defaults;
+        let seed = PresetSeed {
+            domain: format!("{}.example.com", wd.primary_prefix),
+            reality_domain: format!("{}.example.com", wd.reality_prefix),
+            ipv4: "203.0.113.10".into(),
+            ipv6: "2001:db8::10".into(),
+            enable_warp: wd.enable_warp,
+            enable_cn_warp: wd.enable_cn_warp,
+            enable_web_services: wd.enable_web_services,
+            enable_distribution: wd.enable_distribution,
+            enable_shared_console: wd.enable_shared_console,
+            enable_vless_encryption: wd.enable_vless_encryption,
+        };
+        let materialized = preset.materialize(&seed);
+        entries.insert(
+            desc.id.clone(),
+            serde_json::json!({
+                "descriptor": desc,
+                "default_config": materialized,
+            }),
+        );
+    }
+    let canonical = serde_json::to_vec(&entries)?;
+    Ok(digest_bytes(&canonical))
+}
+
+/// Hash the canonical `(parameters, requestBody, responses)` contract tuple of an OpenAPI operation.
+pub fn hash_http_operation(op: &serde_json::Value) -> String {
+    let canonical_tuple = serde_json::json!([
+        op.get("parameters").unwrap_or(&serde_json::Value::Null),
+        op.get("requestBody").unwrap_or(&serde_json::Value::Null),
+        op.get("responses").unwrap_or(&serde_json::Value::Null),
+    ]);
+    let bytes = serde_json::to_vec(&canonical_tuple).unwrap_or_default();
+    digest_bytes(&bytes)[..16].to_owned()
 }
 
 fn all_error_codes() -> Vec<String> {
@@ -130,7 +185,7 @@ pub fn build_surface_lock() -> Result<SurfaceLock> {
     let schema_val: serde_json::Value = serde_json::from_str(&schema)?;
     let node_schema_properties = collect_schema_properties(&schema_val);
 
-    let openapi = composed_openapi_json()?;
+    let (openapi, preset_defaults_sha256) = build_assembly_snapshot()?;
     let val: serde_json::Value = serde_json::from_str(&openapi)?;
     let mut openapi_paths = Vec::new();
     let mut http_operations = BTreeMap::new();
@@ -140,9 +195,7 @@ pub fn build_surface_lock() -> Result<SurfaceLock> {
             if let Some(obj) = methods.as_object() {
                 for (method, op) in obj {
                     let key = format!("{} {route}", method.to_ascii_uppercase());
-                    let resp_bytes =
-                        serde_json::to_vec(&op["responses"]["200"]).unwrap_or_default();
-                    http_operations.insert(key, digest_bytes(&resp_bytes)[..16].to_owned());
+                    http_operations.insert(key, hash_http_operation(op));
                 }
             }
         }
@@ -154,6 +207,7 @@ pub fn build_surface_lock() -> Result<SurfaceLock> {
         package_version: env!("CARGO_PKG_VERSION").to_owned(),
         node_schema_sha256: digest_bytes(schema.as_bytes()),
         openapi_sha256: digest_bytes(openapi.as_bytes()),
+        preset_defaults_sha256,
         openapi_paths,
         http_operations,
         node_schema_properties,
@@ -196,7 +250,7 @@ pub fn diff_surface(recorded: &SurfaceLock, live: &SurfaceLock) -> SurfaceDiff {
             None => diff.additive.push(format!("added HTTP operation `{op}`")),
             Some(old_hash) if old_hash != hash => diff
                 .additive
-                .push(format!("updated HTTP operation response schema `{op}`")),
+                .push(format!("updated HTTP operation contract `{op}`")),
             Some(_) => {}
         }
     }
@@ -212,6 +266,18 @@ pub fn diff_surface(recorded: &SurfaceLock, live: &SurfaceLock) -> SurfaceDiff {
             diff.additive
                 .push(format!("added node.toml schema property `{prop}`"));
         }
+    }
+
+    if recorded.preset_defaults_sha256 != live.preset_defaults_sha256 {
+        let prev = if recorded.preset_defaults_sha256.is_empty() {
+            "<unset>"
+        } else {
+            &recorded.preset_defaults_sha256
+        };
+        diff.additive.push(format!(
+            "PRESET_DEFAULTS_DRIFT: preset_defaults_sha256 changed ({prev} -> {})",
+            live.preset_defaults_sha256
+        ));
     }
 
     if recorded.openapi_sha256 != live.openapi_sha256 && diff.is_empty() {
@@ -260,15 +326,19 @@ pub fn check_surface(root: &Path) -> Result<()> {
     }
     if recorded != live {
         for item in &diff.additive {
-            eprintln!("SURFACE_DRIFT: {item}");
+            if item.starts_with("PRESET_DEFAULTS_DRIFT:") {
+                eprintln!("{item}");
+            } else {
+                eprintln!("SURFACE_DRIFT: {item}");
+            }
         }
         bail!(
-            "surface-lock.json drift detected ({} additive change(s)); run `cargo run -p xtask -- surface-record`",
+            "surface-lock.json drift detected ({} change(s)); run `cargo run -p xtask -- surface-record`",
             diff.additive.len()
         );
     }
     println!(
-        "surface-check passed ({} HTTP operations, {} schema properties, {} error codes locked).",
+        "surface-check passed ({} HTTP operations, {} schema properties, {} error codes, preset defaults locked).",
         live.http_operations.len(),
         live.node_schema_properties.len(),
         live.error_codes.len()
@@ -302,10 +372,82 @@ pub fn record_surface(root: &Path, upgrade_guide: Option<&str>) -> Result<()> {
         format!("{}\n", serde_json::to_string_pretty(&live)?),
     )?;
     println!(
-        "Updated {} ({} HTTP operations, {} error codes).",
+        "Updated {} ({} HTTP operations, {} error codes, preset_defaults_sha256={}).",
         lock_path.display(),
         live.http_operations.len(),
-        live.error_codes.len()
+        live.error_codes.len(),
+        &live.preset_defaults_sha256[..16]
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_operation_hash_captures_parameters_request_body_and_all_responses() {
+        let base = serde_json::json!({
+            "parameters": [{ "name": "format", "in": "path", "required": true }],
+            "requestBody": { "content": { "application/json": { "schema": { "type": "object" } } } },
+            "responses": {
+                "200": { "description": "ok" },
+                "403": { "description": "step_up_required" }
+            }
+        });
+        let base_hash = hash_http_operation(&base);
+
+        let mut changed_param = base.clone();
+        changed_param["parameters"][0]["required"] = serde_json::json!(false);
+        assert_ne!(
+            hash_http_operation(&changed_param),
+            base_hash,
+            "parameter mutation must alter http_operations digest"
+        );
+
+        let mut changed_req = base.clone();
+        changed_req["requestBody"]["required"] = serde_json::json!(true);
+        assert_ne!(
+            hash_http_operation(&changed_req),
+            base_hash,
+            "requestBody mutation must alter http_operations digest"
+        );
+
+        let mut changed_403 = base.clone();
+        changed_403["responses"]["403"]["description"] = serde_json::json!("forbidden");
+        assert_ne!(
+            hash_http_operation(&changed_403),
+            base_hash,
+            "non-200 response mutation must alter http_operations digest"
+        );
+    }
+
+    #[test]
+    fn preset_defaults_drift_and_backward_compatible_deserialization() {
+        let legacy_json = r#"{
+            "schema_version": 2,
+            "package_version": "0.23.0",
+            "node_schema_sha256": "aaa",
+            "openapi_sha256": "bbb",
+            "openapi_paths": ["/overview"],
+            "http_operations": {"GET /overview": "1234567890abcdef"},
+            "node_schema_properties": ["node"],
+            "error_codes": ["internal"]
+        }"#;
+        let recorded: SurfaceLock = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(recorded.preset_defaults_sha256, "");
+
+        let mut live = recorded.clone();
+        live.preset_defaults_sha256 =
+            "f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f".into();
+
+        let diff = diff_surface(&recorded, &live);
+        assert!(
+            diff.additive
+                .iter()
+                .any(|d| d.starts_with("PRESET_DEFAULTS_DRIFT:")),
+            "expected PRESET_DEFAULTS_DRIFT in additive diff, got: {:?}",
+            diff.additive
+        );
+    }
 }

@@ -14,10 +14,12 @@ description: Use when reviewing PRs or self-auditing changes in node-config-mana
 3. **P0-3 事务回滚链或单向门不变量破损**：`apply` 失败未完整恢复入口与服务态、覆写首次 `installation.json`、破坏历史 v1–v5 快照验证或破坏根目录 `install.sh` / 发行归档 `webui-manifest.json` 契约。
 4. **P0-4 凭据外泄或错误语义污染**：密钥/Token 经命令行参数暴露、第三方原始错误进入公开响应、通过字符串子串匹配错误、或在 Rust API 响应硬编码中文文案。
 
-## 2. 测试强度与负向对照复核
+## 2. 重构语义等价与反幻觉复核（Refactor Parity Protocol）
 
-- 测试必须验证可观测外部状态（文件权限、原子替换、真实 HTTP 状态与 JSON 载荷、回滚后系统快照、资源释放），不以复述内部实现充数；
-- 新增架构守卫与回归用例须具备负向对照证据。
+- **门禁凭据与全装配闭环**：核验 `.agents/scratch/last-gate-receipt.json` 的 `exit_code == 0` 且 `git_tree_sha` 与当前工作区指纹一致；单叶或多叶域改动必须同时跑通 `-p nodectl-assemble`（含 [behavior_parity.rs](../../../backend/crates/app/nodectl-assemble/tests/behavior_parity.rs)）。
+- **跨产物引用完整性与预设锁**：核对 [surface-lock.json](../../../backend/docs/specs/surface-lock.json) 的 `preset_defaults_sha256` 与 `http_operations`（含 `parameters`、`requestBody`、全部 `responses`）无非预期漂移；核验 Nginx `proxy_pass`/`grpc_pass` 的全部 UDS 套接字与回环端口均与 `xray.json`、`web/librespeed.toml`、OpenList 及 `nodectl-share` 单元一一闭合。
+- **AST 语义守卫与删行审计**：确认全文件 `syn` AST（含内联 `#[cfg(test)]` 之后的生产代码）通过 G1–G9，无静默渲染回退（G8）与零生产调用的悬空域 `pub fn`（G9）；对缩减 `>30%` 的代码块或触碰 `limit_req`、`Content-Security-Policy`、`RollbackLedger`、`WizardDefaults` 的改动，结合只读伙伴 `behavior-parity-auditor` 构造输入反例核验行为等价。
+- **测试强度与负向对照复核**：测试必须验证可观测外部状态（文件权限、原子替换、真实 HTTP 状态与 JSON 载荷、跨产物引用闭合、回滚后系统快照、资源释放），新增架构守卫与回归用例须具备红转绿负向对照证据。
 
 ## 3. 输出分级
 
