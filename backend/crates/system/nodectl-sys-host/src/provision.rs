@@ -541,6 +541,7 @@ impl HostProvisionerPort for HostProvisioner {
         Self::ensure_dir_mode(Path::new("/etc/xray"), 0o750)?;
         Self::ensure_dir_mode(Path::new("/etc/nodectl-admin/shared.d"), 0o755)?;
         Self::ensure_dir_mode(Path::new("/usr/local/share/xray"), 0o755)?;
+        Self::ensure_dir_mode(Path::new("/usr/local/share/nodectl-admin"), 0o755)?;
         Self::ensure_dir_mode(Path::new("/var/www/acme"), 0o755)?;
 
         private_dir(Path::new(&config.tls.domain_cert_dir))?;

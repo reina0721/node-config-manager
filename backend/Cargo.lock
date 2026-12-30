@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-assemble"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "nodectl-contracts",
@@ -690,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-contracts"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "base64",
  "hex",
@@ -705,7 +705,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-admin"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "nodectl-contracts",
@@ -719,7 +719,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-catalogue"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "base64",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-cn-warp"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -749,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-deploy"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "base64",
@@ -774,7 +774,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-egress"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "nodectl-contracts",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-fleet"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "hex",
@@ -809,7 +809,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-proxy-access"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "hex",
@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-share"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "hex",
@@ -852,7 +852,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-web-services"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -864,7 +864,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-http"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "axum",
  "base64",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-int-infra"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-int-proxy-adapters"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-kernel"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "fs2",
  "hex",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-preset-dmit"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -939,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-render"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "base64",
  "minijinja",
@@ -957,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-sys-host"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "hex",
  "libc",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-sys-store"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -985,7 +985,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-tx"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -1875,7 +1875,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.22.2"
+version = "0.22.3"
 dependencies = [
  "anyhow",
  "hex",
