@@ -48,6 +48,7 @@ impl DmitPreset {
             enable_warp: true,
             enable_cn_warp: true,
             enable_web_services: true,
+            enable_distribution: true,
             enable_shared_console: false,
             enable_vless_encryption: true,
         };
@@ -83,6 +84,12 @@ impl PresetProvider for DmitPreset {
             xhttp_weight: 80,
             ws_weight: 15,
             reality_weight: 5,
+            enable_warp: true,
+            enable_cn_warp: true,
+            enable_web_services: true,
+            enable_distribution: true,
+            enable_vless_encryption: true,
+            enable_shared_console: true,
         }
     }
 
@@ -160,7 +167,9 @@ impl PresetProvider for DmitPreset {
             vless: seed
                 .enable_vless_encryption
                 .then_some(Vless { encryption: true }),
-            distribution: Some(Distribution { enabled: true }),
+            distribution: Some(Distribution {
+                enabled: seed.enable_distribution,
+            }),
             cn_warp: Some(CnWarp::default_managed(seed.enable_cn_warp)),
             web_services: Some(WebServices::default_managed(seed.enable_web_services)),
             management: None,
@@ -200,6 +209,12 @@ impl PresetProvider for GenericPreset {
             xhttp_weight: 60,
             ws_weight: 20,
             reality_weight: 20,
+            enable_warp: false,
+            enable_cn_warp: false,
+            enable_web_services: false,
+            enable_distribution: true,
+            enable_vless_encryption: true,
+            enable_shared_console: true,
         }
     }
 

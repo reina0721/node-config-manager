@@ -17,6 +17,7 @@ fn dmit_default_and_generic_preset_both_render_deterministically() {
         enable_warp: true,
         enable_cn_warp: true,
         enable_web_services: true,
+        enable_distribution: true,
         enable_shared_console: true,
         enable_vless_encryption: false,
     };
@@ -37,20 +38,66 @@ fn dmit_default_and_generic_preset_both_render_deterministically() {
     let xray = std::fs::read_to_string(rel_dir.join("xray.json")).unwrap();
     assert!(nginx.contains("/nodes/"), "dom-share contributed /nodes/");
     assert!(
-        nginx.contains("/librespeed/"),
-        "dom-web-services contributed /librespeed/"
+        nginx.contains(
+            "location = / { root /var/www/nodectl-services/current; try_files /index.html =404;"
+        ),
+        "dom-web-services contributed Network Lab camouflage landing page"
+    );
+    assert!(
+        nginx.contains("proxy_pass http://127.0.0.1:8989;"),
+        "dom-web-services contributed /librespeed/ loopback proxy without stripping url_base"
+    );
+    assert!(
+        nginx.contains("server_name speedtest.example.com;"),
+        "primary server excludes reality_domain when OpenList files server is active"
+    );
+    assert!(
+        nginx.contains("server_name files.example.com;"),
+        "dom-web-services contributed OpenList FILES_SERVER"
     );
     assert!(
         nginx.contains("shared.d/*.conf"),
         "shared console include present"
     );
     assert!(
-        xray.contains("cn-warp"),
-        "dom-cn-warp contributed cn-warp outbound"
+        xray.contains("cn-warp") && xray.contains("\"dns-cn\"") && xray.contains("\"ForceIP\""),
+        "dom-cn-warp contributed cn-warp outbound and tagged DNS routing"
     );
     assert!(rel_dir.join("systemd/usque-cn.service").exists());
     assert!(rel_dir.join("systemd/nodectl-share.service").exists());
     assert!(rel_dir.join("systemd/librespeed.service").exists());
+    assert!(rel_dir.join("web/librespeed.toml").exists());
+    assert!(rel_dir.join("website/index.html").exists());
+    assert!(rel_dir.join("website/speedtest.html").exists());
+
+    // 1b. Verify SetupInitRequest with default DMIT preset turns on full DMIT stack!
+    let tmp_setup = tempfile::tempdir().unwrap();
+    let app_setup =
+        Assembly::build(tmp_setup.path().join("cfg"), tmp_setup.path().join("state")).unwrap();
+    use nodectl_contracts::ports::SetupPort;
+    let init_res = app_setup
+        .deploy
+        .initialize_minimal(&nodectl_contracts::api_dto::SetupInitRequest {
+            domain: "speedtest-demo.example.com".into(),
+            ipv4: Some("203.0.113.20".into()),
+            execute: false,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(init_res.preset, "dmit");
+    assert_eq!(init_res.config.node.domain, "speedtest-demo.example.com");
+    assert_eq!(
+        init_res.config.node.reality_domain,
+        "files-demo.example.com"
+    );
+    assert!(init_res.config.warp.enabled);
+    assert!(init_res.config.routes_cn());
+    assert!(init_res.config.serves_web());
+    assert!(init_res.config.distributes());
+    assert!(init_res.config.shared_console);
+    assert_eq!(init_res.config.ports.http, 80);
+    assert_eq!(init_res.config.ports.https, 443);
+    assert_eq!(init_res.config.ports.reality, 8443);
 
     // 2. Generic preset works identically without any DMIT coupling.
     let tmp2 = tempfile::tempdir().unwrap();
@@ -77,6 +124,7 @@ async fn live_admin_http_auth_step_up_presets_and_dual_prefix_contract() {
         enable_warp: false,
         enable_cn_warp: false,
         enable_web_services: false,
+        enable_distribution: true,
         enable_shared_console: true,
         enable_vless_encryption: false,
     };
@@ -742,6 +790,7 @@ async fn autonomous_domains_end_to_end_fleet_proxy_access_share_backups_and_arch
         enable_warp: false,
         enable_cn_warp: false,
         enable_web_services: false,
+        enable_distribution: true,
         enable_shared_console: true,
         enable_vless_encryption: false,
     };

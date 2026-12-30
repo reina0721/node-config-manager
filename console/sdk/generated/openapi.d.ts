@@ -1888,11 +1888,22 @@ export interface components {
             admin_username?: string | null;
             cloudflare_token?: string | null;
             domain: string;
+            enable_cn_warp?: boolean | null;
+            enable_distribution?: boolean | null;
+            enable_vless_encryption?: boolean | null;
+            enable_warp?: boolean | null;
+            enable_web_services?: boolean | null;
             execute?: boolean;
+            /** Format: int32 */
+            http_port?: number | null;
+            /** Format: int32 */
+            https_port?: number | null;
             ipv4?: string | null;
             ipv6?: string | null;
             preset?: string | null;
             reality_domain?: string | null;
+            /** Format: int32 */
+            reality_port?: number | null;
             tls_mode?: components["schemas"]["TlsBootstrapMode"];
         };
         SetupInitResponse: {
@@ -2078,6 +2089,12 @@ export interface components {
             root: string;
         };
         WizardDefaults: {
+            enable_cn_warp?: boolean;
+            enable_distribution?: boolean;
+            enable_shared_console?: boolean;
+            enable_vless_encryption?: boolean;
+            enable_warp?: boolean;
+            enable_web_services?: boolean;
             /** Format: int32 */
             http_port: number;
             /** Format: int32 */

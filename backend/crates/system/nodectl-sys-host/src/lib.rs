@@ -5,6 +5,7 @@
 //! cleanly below `platform/*` and `domains/*`.
 
 pub mod artifacts;
+pub mod cn_route;
 pub mod diagnostics;
 pub mod exec;
 pub mod network;
@@ -13,6 +14,7 @@ pub mod self_update;
 pub mod static_pub;
 pub mod systemd;
 pub mod telemetry;
+pub mod web_provision;
 
 pub use diagnostics::HostDiagnosticsRunner;
 pub use exec::{HostProcessRunner, LeaseGuard, linux_root, trusted_binary};

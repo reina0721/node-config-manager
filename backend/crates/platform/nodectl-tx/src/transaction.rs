@@ -142,9 +142,15 @@ impl Transaction<Prepared> {
         if let Some(prov) = provisioner
             && let Ok(rel_dir) = store.release_path(&self.release_id)
         {
+            // Ensure geodata & camouflage assets exist before testing Xray/Nginx configs.
+            prov.provision_cn_geodata(cfg, &rel_dir)?;
+            prov.provision_web_services(cfg, &rel_dir, &self.release_id)?;
+
             let xray_conf = rel_dir.join("xray.json");
             if xray_conf.is_file() && Path::new(&cfg.runtime.xray_binary).is_file() {
                 prov.test_xray_config(Path::new(&cfg.runtime.xray_binary), &xray_conf)?;
+                // best-effort: re-align log dir ownership if xray -test touched log files as root.
+                let _ = prov.ensure_runtime_prerequisites(cfg);
             }
             let nginx_conf = rel_dir.join("nginx.conf");
             let cert_dir = Path::new(&cfg.tls.domain_cert_dir);
@@ -349,6 +355,9 @@ impl Transaction<Checked> {
                 if let Err(err) = prov
                     .ensure_runtime_prerequisites(cfg)
                     .and_then(|()| prov.ensure_ip_tls_cert(cfg))
+                    .and_then(|()| prov.provision_cn_geodata(cfg, &rel_dir))
+                    .and_then(|()| prov.provision_web_services(cfg, &rel_dir, &self.release_id))
+                    .and_then(|()| prov.provision_warp_and_cn(cfg))
                 {
                     let _ = self.ledger.rollback();
                     return Err(err);
@@ -453,6 +462,10 @@ impl Transaction<Checked> {
                     }
                     // best-effort: clear stale failed state before activating unit.
                     let _ = systemd.reset_failed(svc);
+                    if let Err(err) = systemd.enable(svc) {
+                        let _ = self.ledger.rollback();
+                        return Err(err);
+                    }
                     if let Some(sd_undo) = hooks.systemd.as_ref().map(Arc::clone) {
                         let svc_undo = svc.clone();
                         self.ledger.push(format!("restart-prev:{svc}"), move || {
@@ -477,6 +490,16 @@ impl Transaction<Checked> {
                         let _ = self.ledger.rollback();
                         return Err(err);
                     }
+                }
+                if cfg.serves_web()
+                    && activated_units.iter().any(|u| u == "openlist")
+                    && (!cfg!(target_os = "linux")
+                        || optional_unit_missing_reason(cfg, "openlist").is_none())
+                    && let Some(prov) = &hooks.provisioner
+                    && let Err(err) = prov.initialize_web_services_post_start(cfg)
+                {
+                    let _ = self.ledger.rollback();
+                    return Err(err);
                 }
             }
         }
@@ -614,6 +637,17 @@ pub fn recover_interrupted(
                 store.set_pointer("current", Some(prev))?;
                 restored_release = Some(prev.clone());
                 if let (Some(prov), Ok(rel_dir)) = (provisioner, store.release_path(prev)) {
+                    for (rel_subpath, host_path, mode) in [
+                        ("nginx/nginx.conf", "/etc/nginx/nginx.conf", 0o644),
+                        ("xray/config.json", "/etc/xray/config.json", 0o600),
+                    ] {
+                        let artifact = rel_dir.join(rel_subpath);
+                        if artifact.is_file()
+                            && let Ok(bytes) = fs::read(&artifact)
+                        {
+                            prov.install_host_file(Path::new(host_path), &bytes, mode)?;
+                        }
+                    }
                     let units = discover_release_units(&rel_dir)?;
                     for (unit_file, content) in units {
                         prov.write_systemd_unit(&unit_file, &content)?;

@@ -383,15 +383,24 @@ async function onConfirmApply() {
       confirm: previewResult.value.plan,
     })
     applyDialogOpen.value = false
-    void jobTracker.pollJob(task.job)
     toast.success(t('config.node.applySubmitted'))
     previewResult.value = null
-    baseline.value = draft.value ? deepClone(draft.value) : null
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['nodectl', 'config'] }),
-      queryClient.invalidateQueries({ queryKey: ['nodectl', 'config-revisions'] }),
-      queryClient.invalidateQueries({ queryKey: ['nodectl', 'overview'] }),
-    ])
+    void jobTracker.pollJob(task.job, 1200, 300).then(async (status) => {
+      if (status.ok === false) {
+        const failedStep = status.steps?.find(s => s.status === 'failed')?.detail
+        toast.error(
+          t('config.node.applyFailedTitle'),
+          failedStep || status.message || status.error || undefined,
+        )
+      } else if (status.ok === true) {
+        baseline.value = draft.value ? deepClone(draft.value) : null
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['nodectl', 'config'] }),
+        queryClient.invalidateQueries({ queryKey: ['nodectl', 'config-revisions'] }),
+        queryClient.invalidateQueries({ queryKey: ['nodectl', 'overview'] }),
+      ])
+    })
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
@@ -580,9 +589,19 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
               <DkSettingGroup v-else-if="activeSection === 'transport'" icon="radio" :title="t('config.node.sec.transport')">
                 <DkSettingRow :title="t('config.node.field.xhttpPath')"><DkField v-model="draft.transport.xhttp.path" /></DkSettingRow>
                 <DkSettingRow :title="t('config.node.field.xhttpMode')"><DkField v-model="draft.transport.xhttp.mode" /></DkSettingRow>
-                <DkSettingRow :title="t('config.node.field.xhttpSocket')"><DkField v-model="draft.transport.xhttp.socket" /></DkSettingRow>
+                <DkSettingRow :title="t('config.node.field.xhttpSocket')" :description="t('config.node.immutableBoundaryDesc')">
+                  <div class="nc-field-ctrl">
+                    <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+                    <DkField :model-value="draft.transport.xhttp.socket" readonly disabled />
+                  </div>
+                </DkSettingRow>
                 <DkSettingRow :title="t('config.node.field.wsPath')"><DkField v-model="draft.transport.ws.path" /></DkSettingRow>
-                <DkSettingRow :title="t('config.node.field.wsSocket')"><DkField v-model="draft.transport.ws.socket" /></DkSettingRow>
+                <DkSettingRow :title="t('config.node.field.wsSocket')" :description="t('config.node.immutableBoundaryDesc')">
+                  <div class="nc-field-ctrl">
+                    <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+                    <DkField :model-value="draft.transport.ws.socket" readonly disabled />
+                  </div>
+                </DkSettingRow>
                 <DkSettingRow :title="t('config.node.field.realityPath')"><DkField v-model="draft.transport.reality.path" /></DkSettingRow>
                 <DkSettingRow :title="t('config.node.field.realityMode')"><DkField v-model="draft.transport.reality.mode" /></DkSettingRow>
               </DkSettingGroup>
@@ -598,11 +617,17 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
                 <DkSettingRow :title="t('config.node.field.altSvcMaxAge')">
                   <DkField :model-value="String(draft.tls.alt_svc_max_age)" type="number" @update:model-value="v => { if (draft) draft.tls.alt_svc_max_age = Number(v) || 86400 }" />
                 </DkSettingRow>
-                <DkSettingRow :title="t('config.node.certDirLabel')" :description="t('config.node.certDirDesc')">
-                  <DkField v-model="draft.tls.domain_cert_dir" />
+                <DkSettingRow :title="t('config.node.certDirLabel')" :description="t('config.node.immutableBoundaryDesc')">
+                  <div class="nc-field-ctrl">
+                    <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+                    <DkField :model-value="draft.tls.domain_cert_dir" readonly disabled />
+                  </div>
                 </DkSettingRow>
-                <DkSettingRow :title="t('config.node.field.ipCertDir')">
-                  <DkField v-model="draft.tls.ip_cert_dir" />
+                <DkSettingRow :title="t('config.node.field.ipCertDir')" :description="t('config.node.immutableBoundaryDesc')">
+                  <div class="nc-field-ctrl">
+                    <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+                    <DkField :model-value="draft.tls.ip_cert_dir" readonly disabled />
+                  </div>
                 </DkSettingRow>
               </DkSettingGroup>
 
@@ -619,7 +644,7 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
                   <DkField :model-value="String(draft.clients.reality_weight)" type="number" @update:model-value="v => { if (draft) draft.clients.reality_weight = Number(v) || 0 }" />
                 </DkSettingRow>
                 <DkSettingRow :title="t('config.node.field.fingerprints')">
-                  <DkField v-model="fingerprintText" placeholder="chrome=5, firefox=2, safari=3, edge=1" />
+                  <DkField v-model="fingerprintText" placeholder="chrome=5, firefox=3, ios=2, qq=1" />
                 </DkSettingRow>
               </DkSettingGroup>
 
@@ -653,7 +678,12 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
                 <DkSettingRow :title="t('config.node.warpEnabledLabel')" :description="t('config.node.warpEnabledDesc')">
                   <DkSwitch v-model="draft.warp.enabled" :aria-label="t('config.node.warpEnabledLabel')" />
                 </DkSettingRow>
-                <DkSettingRow :title="t('config.node.field.warpConfigFile')"><DkField v-model="draft.warp.config_file" /></DkSettingRow>
+                <DkSettingRow :title="t('config.node.field.warpConfigFile')" :description="t('config.node.immutableBoundaryDesc')">
+                  <div class="nc-field-ctrl">
+                    <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+                    <DkField :model-value="draft.warp.config_file" readonly disabled />
+                  </div>
+                </DkSettingRow>
                 <DkSettingRow :title="t('config.node.field.warpTakeOver')">
                   <DkSwitch v-model="draft.warp.take_over_default_route" :aria-label="t('config.node.field.warpTakeOver')" />
                 </DkSettingRow>
@@ -669,29 +699,63 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
                   <DkSettingRow :title="t('config.node.field.cnWarpTable')"><DkField :model-value="String(draft.cn_warp.routing_table)" type="number" @update:model-value="v => { if (draft?.cn_warp) draft.cn_warp.routing_table = Number(v) || 5271 }" /></DkSettingRow>
                   <DkSettingRow :title="t('config.node.field.cnWarpPriority')"><DkField :model-value="String(draft.cn_warp.rule_priority)" type="number" @update:model-value="v => { if (draft?.cn_warp) draft.cn_warp.rule_priority = Number(v) || 15271 }" /></DkSettingRow>
                   <DkSettingRow :title="t('config.node.field.cnWarpMark')"><DkField :model-value="String(draft.cn_warp.socket_mark)" type="number" @update:model-value="v => { if (draft?.cn_warp) draft.cn_warp.socket_mark = Number(v) || 5271 }" /></DkSettingRow>
-                  <DkSettingRow :title="t('config.node.field.cnWarpGeodata')"><DkField v-model="draft.cn_warp.geodata_dir" /></DkSettingRow>
+                  <DkSettingRow :title="t('config.node.field.cnWarpGeodata')" :description="t('config.node.immutableBoundaryDesc')">
+                    <div class="nc-field-ctrl">
+                      <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+                      <DkField :model-value="draft.cn_warp.geodata_dir" readonly disabled />
+                    </div>
+                  </DkSettingRow>
                 </template>
               </DkSettingGroup>
 
               <!-- 11. website -->
               <DkSettingGroup v-else-if="activeSection === 'website'" icon="layout-grid" :title="t('config.node.sec.website')">
-                <DkSettingRow :title="t('config.node.websiteRootLabel')" :description="t('config.node.websiteRootDesc')">
-                  <DkField v-model="draft.website.root" />
+                <DkSettingRow :title="t('config.node.websiteRootLabel')" :description="t('config.node.immutableBoundaryDesc')">
+                  <div class="nc-field-ctrl">
+                    <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+                    <DkField :model-value="draft.website.root" readonly disabled />
+                  </div>
                 </DkSettingRow>
-                <DkSettingRow :title="t('config.node.field.reservedPaths')">
-                  <DkField v-model="reservedPathsText" placeholder="/.well-known/, /nc/" />
+                <DkSettingRow :title="t('config.node.field.reservedPaths')" :description="t('config.node.immutableBoundaryDesc')">
+                  <div class="nc-field-ctrl">
+                    <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+                    <DkField :model-value="reservedPathsText" readonly disabled />
+                  </div>
                 </DkSettingRow>
               </DkSettingGroup>
 
               <!-- 12. web_services -->
               <DkSettingGroup v-else-if="activeSection === 'web_services'" icon="layers" :title="t('config.node.sec.web_services')">
-                <DkSettingRow :title="t('config.node.field.webServicesEnabled')">
+                <DkBanner
+                  tone="info"
+                  :title="t('config.node.webServicesCamouflageTitle')"
+                  :description="t('config.node.webServicesCamouflageDesc', { domain: draft.node.domain, realityDomain: draft.node.reality_domain })"
+                />
+                <DkSettingRow :title="t('config.node.field.webServicesEnabled')" :description="t('config.node.field.webServicesEnabledDesc')">
                   <DkSwitch :model-value="Boolean(draft.web_services?.enabled)" :aria-label="t('config.node.field.webServicesEnabled')" @update:model-value="v => toggleOptionalBlock('web_services', v)" />
                 </DkSettingRow>
                 <template v-if="draft.web_services">
-                  <DkSettingRow :title="t('config.node.field.librespeedPort')"><DkField :model-value="String(draft.web_services.librespeed_port)" type="number" @update:model-value="v => { if (draft?.web_services) draft.web_services.librespeed_port = Number(v) || 8989 }" /></DkSettingRow>
-                  <DkSettingRow :title="t('config.node.field.openlistPort')"><DkField :model-value="String(draft.web_services.openlist_port)" type="number" @update:model-value="v => { if (draft?.web_services) draft.web_services.openlist_port = Number(v) || 5244 }" /></DkSettingRow>
-                  <DkSettingRow :title="t('config.node.field.downloadSize')"><DkField :model-value="String(draft.web_services.download_size_mib)" type="number" @update:model-value="v => { if (draft?.web_services) draft.web_services.download_size_mib = Number(v) || 256 }" /></DkSettingRow>
+                  <DkSettingRow :title="t('config.node.field.librespeedPort')" :description="t('config.node.field.librespeedPortDesc')">
+                    <DkField :model-value="String(draft.web_services.librespeed_port)" type="number" @update:model-value="v => { if (draft?.web_services) draft.web_services.librespeed_port = Number(v) || 8989 }" />
+                  </DkSettingRow>
+                  <DkSettingRow :title="t('config.node.field.openlistPort')" :description="t('config.node.field.openlistPortDesc')">
+                    <DkField :model-value="String(draft.web_services.openlist_port)" type="number" @update:model-value="v => { if (draft?.web_services) draft.web_services.openlist_port = Number(v) || 5244 }" />
+                  </DkSettingRow>
+                  <DkSettingRow :title="t('config.node.field.downloadSize')" :description="t('config.node.field.downloadSizeDesc')">
+                    <DkField :model-value="String(draft.web_services.download_size_mib)" type="number" @update:model-value="v => { if (draft?.web_services) draft.web_services.download_size_mib = Number(v) || 256 }" />
+                  </DkSettingRow>
+                  <DkSettingRow :title="t('config.node.field.openlistDataDir')" :description="t('config.node.immutableBoundaryDesc')">
+                    <div class="nc-field-ctrl">
+                      <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+                      <DkField :model-value="draft.web_services.openlist_data_dir" readonly disabled />
+                    </div>
+                  </DkSettingRow>
+                  <DkSettingRow :title="t('config.node.field.openlistFilesDir')" :description="t('config.node.immutableBoundaryDesc')">
+                    <div class="nc-field-ctrl">
+                      <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+                      <DkField :model-value="draft.web_services.openlist_files_dir" readonly disabled />
+                    </div>
+                  </DkSettingRow>
                 </template>
               </DkSettingGroup>
 

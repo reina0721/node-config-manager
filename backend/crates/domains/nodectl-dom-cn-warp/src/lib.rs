@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Quadrant 3 autonomous domain leaf: isolated CN WARP tunnel and fail-closed RPDB policy routing.
+//! Quadrant 3 autonomous domain leaf: isolated CN-only WARP tunnel and fail-closed RPDB policy routing.
 //!
 //! Uses `nodectl-sys-host::static_pub` for asset publishing instead of importing `dom-web-services`.
 
@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 const USQUE_CN_SERVICE_TPL: &str = include_str!("../templates/usque-cn.service.tpl");
-pub const RUNTIME_ASSETS_DIR: &str = "/var/lib/nodectl-cn-assets";
+pub const RUNTIME_ASSETS_DIR: &str = "/var/lib/nodectl-cn-assets/current";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CnWarpDomain;
@@ -51,37 +51,54 @@ impl RenderContributor for CnWarpDomain {
         ctx: &RenderContext<'_>,
         xray_json: &mut Value,
     ) -> Result<(), DomainError> {
-        let Some(cn) = ctx
-            .validated
-            .config()
-            .cn_warp
-            .as_ref()
-            .filter(|c| c.enabled)
-        else {
+        let c = ctx.validated.config();
+        let Some(cn) = c.cn_warp.as_ref().filter(|cn| cn.enabled) else {
             return Ok(());
         };
         if let Some(outbounds) = xray_json["outbounds"].as_array_mut() {
+            // Route-time resolution alone does not replace Freedom's later OS lookup.
+            // Resolve direct sockets through the same tagged DNS model without marks
+            // or device binding so non-CN queries remain on the native exit.
+            if let Some(direct) = outbounds.iter_mut().find(|o| o["tag"] == "direct") {
+                direct["streamSettings"] = json!({
+                    "sockopt": { "domainStrategy": "ForceIP" }
+                });
+            }
             outbounds.push(json!({
                 "tag": "cn-warp",
                 "protocol": "freedom",
-                "settings": { "domainStrategy": "ForceIP" },
                 "streamSettings": {
                     "sockopt": {
                         "interface": cn.interface,
-                        "mark": cn.socket_mark
+                        "mark": cn.socket_mark,
+                        "domainStrategy": "ForceIP"
                     }
                 }
             }));
         }
         xray_json["dns"] = json!({
+            "queryStrategy": if c.node.ipv6.is_empty() { "UseIPv4" } else { "UseIP" },
+            "disableFallbackIfMatch": true,
+            "useSystemHosts": false,
             "servers": [
-                { "address": "223.5.5.5", "domains": ["geosite:cn"], "skipFallback": true },
-                "1.1.1.1"
+                {
+                    "address": "223.5.5.5",
+                    "domains": ["geosite:cn"],
+                    "skipFallback": true,
+                    "finalQuery": true,
+                    "tag": "dns-cn"
+                },
+                {
+                    "address": "1.1.1.1",
+                    "tag": "dns-direct"
+                }
             ]
         });
         xray_json["routing"] = json!({
             "domainStrategy": "IPIfNonMatch",
             "rules": [
+                { "type": "field", "inboundTag": ["dns-cn"], "outboundTag": "cn-warp" },
+                { "type": "field", "inboundTag": ["dns-direct"], "outboundTag": "direct" },
                 { "type": "field", "domain": ["geosite:cn"], "outboundTag": "cn-warp" },
                 { "type": "field", "ip": ["geoip:cn"], "outboundTag": "cn-warp" }
             ]
@@ -126,10 +143,17 @@ impl LifecycleContributor for CnWarpDomain {
         if !config.routes_cn() {
             return Ok(Vec::new());
         }
+        let assets_ready = Path::new(RUNTIME_ASSETS_DIR).join("geoip.dat").is_file()
+            && Path::new(RUNTIME_ASSETS_DIR).join("geosite.dat").is_file();
+        let summary = if assets_ready {
+            "CN WARP fail-closed routing and geodata assets ready".into()
+        } else {
+            "CN WARP policy configured fail-closed".into()
+        };
         Ok(vec![HealthCheck {
             component: "cn-warp".into(),
             ok: true,
-            summary: "CN WARP policy configured fail-closed".into(),
+            summary,
         }])
     }
 }
@@ -150,14 +174,7 @@ impl HealthContributor for CnWarpDomain {
     }
 
     fn check(&self, config: &Config) -> Result<Vec<HealthCheck>, DomainError> {
-        if !config.routes_cn() {
-            return Ok(Vec::new());
-        }
-        Ok(vec![HealthCheck {
-            component: "cn-warp".into(),
-            ok: true,
-            summary: "isolated CN WARP egress policy configured".into(),
-        }])
+        self.post_apply_health(config)
     }
 }
 
@@ -186,5 +203,142 @@ impl DomainModule for CnWarpDomain {
 
     fn downgrade_floor(&self) -> Option<Arc<dyn DowngradeFloorContributor>> {
         Some(Arc::new(*self))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodectl_contracts::{
+        Secrets, ValidatedConfig,
+        config::{
+            Clients, CnWarp, Node, Ports, Reality, Runtime, Tls, Transport, Warp, Website, Ws,
+            Xhttp,
+        },
+    };
+
+    #[test]
+    fn cn_and_its_dns_have_bound_marked_outbound_and_no_fallback() {
+        let mut fp = BTreeMap::new();
+        fp.insert("chrome".into(), 5);
+        let cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "speedtest.example.com".into(),
+                aliases: vec![],
+                reality_domain: "files.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: "2001:db8::10".into(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: Transport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/dmit/domain".into(),
+                ip_cert_dir: "/etc/ssl/dmit/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec!["/.well-known/".into()],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: fp,
+            },
+            warp: Warp {
+                enabled: true,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: Some(CnWarp::default_managed(true)),
+            web_services: None,
+            management: None,
+            auth_portal: None,
+            shared_console: false,
+            preset: Some("dmit".into()),
+            policy: None,
+        };
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: BTreeMap::new(),
+        };
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let contributors: Vec<Arc<dyn RenderContributor>> = vec![Arc::new(CnWarpDomain::new())];
+        let rendered = nodectl_render::render_xray(&validated, &contributors, "5").unwrap();
+
+        assert_eq!(rendered["outbounds"][0]["tag"], "direct");
+        assert_eq!(
+            rendered["outbounds"][0]["streamSettings"]["sockopt"],
+            json!({ "domainStrategy": "ForceIP" })
+        );
+        let cn_out = rendered["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["tag"] == "cn-warp")
+            .unwrap();
+        assert_eq!(
+            cn_out["streamSettings"]["sockopt"],
+            json!({ "interface": "warp-cn", "mark": 5271, "domainStrategy": "ForceIP" })
+        );
+        assert_eq!(rendered["dns"]["queryStrategy"], "UseIP");
+        assert_eq!(rendered["dns"]["disableFallbackIfMatch"], true);
+        assert_eq!(rendered["dns"]["useSystemHosts"], false);
+        assert_eq!(rendered["dns"]["servers"][0]["skipFallback"], true);
+        assert_eq!(rendered["dns"]["servers"][0]["finalQuery"], true);
+        assert_eq!(rendered["dns"]["servers"][0]["tag"], "dns-cn");
+        assert_eq!(
+            rendered["routing"]["rules"][0]["inboundTag"],
+            json!(["dns-cn"])
+        );
+        assert_eq!(rendered["routing"]["rules"][0]["outboundTag"], "cn-warp");
+        assert_eq!(
+            rendered["routing"]["rules"][1]["inboundTag"],
+            json!(["dns-direct"])
+        );
+        assert_eq!(rendered["routing"]["rules"][1]["outboundTag"], "direct");
+        assert_eq!(
+            rendered["routing"]["rules"][2]["domain"],
+            json!(["geosite:cn"])
+        );
+        assert_eq!(rendered["routing"]["rules"][3]["ip"], json!(["geoip:cn"]));
     }
 }

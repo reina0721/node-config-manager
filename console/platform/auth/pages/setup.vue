@@ -9,9 +9,10 @@ import {
   DkIcon,
   DkKeyValue,
   DkSelect,
+  DkSwitch,
   useToast,
 } from '~/ui'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   useAuth,
@@ -46,6 +47,11 @@ const ipv6 = ref('')
 const realityDomain = ref('')
 const cloudflareToken = ref('')
 const acmeEmail = ref('')
+const enableWebServices = ref(true)
+const enableVlessEncryption = ref(true)
+const enableWarp = ref(true)
+const enableCnWarp = ref(true)
+const enableDistribution = ref(true)
 const verifyingToken = ref(false)
 const tokenVerifyResult = ref<DnsVerifyResponse | null>(null)
 const previewResult = ref<SetupInitResponse | null>(null)
@@ -69,6 +75,20 @@ const selectedPreset = computed(() =>
   (status.value?.presets ?? []).find(p => p.id === preset.value) ?? status.value?.presets[0] ?? null,
 )
 
+watch(
+  selectedPreset,
+  (p) => {
+    const wd = p?.wizard_defaults
+    if (!wd) return
+    enableWebServices.value = Boolean(wd.enable_web_services)
+    enableVlessEncryption.value = wd.enable_vless_encryption ?? true
+    enableWarp.value = Boolean(wd.enable_warp)
+    enableCnWarp.value = Boolean(wd.enable_cn_warp)
+    enableDistribution.value = wd.enable_distribution ?? true
+  },
+  { immediate: true },
+)
+
 const derivedDomains = computed(() => {
   const clean = domain.value.trim().toLowerCase()
   if (!clean || !clean.includes('.')) return null
@@ -79,7 +99,12 @@ const derivedDomains = computed(() => {
   const realityPrefix = defaults?.reality_prefix || 'edge'
   const primary = labels.length === 2 ? `${primaryPrefix}.${clean}` : clean
   const baseRoot = labels.length === 2 ? clean : labels.slice(1).join('.')
-  const reality = realityDomain.value.trim().toLowerCase() || `${realityPrefix}.${baseRoot}`
+  const firstLabel = labels[0] ?? ''
+  const primaryDash = `${primaryPrefix}-`
+  const derivedReality = labels.length >= 3 && firstLabel.startsWith(primaryDash) && firstLabel.length > primaryDash.length
+    ? `${realityPrefix}-${firstLabel.slice(primaryDash.length)}.${baseRoot}`
+    : `${realityPrefix}.${baseRoot}`
+  const reality = realityDomain.value.trim().toLowerCase() || derivedReality
   return { primary, reality }
 })
 
@@ -216,6 +241,11 @@ async function submit(execute: boolean) {
       cloudflare_token: cloudflareToken.value.trim() || null,
       acme_email: acmeEmail.value.trim() || null,
       tls_mode: tlsMode.value,
+      enable_web_services: enableWebServices.value,
+      enable_vless_encryption: enableVlessEncryption.value,
+      enable_warp: enableWarp.value,
+      enable_cn_warp: enableCnWarp.value,
+      enable_distribution: enableDistribution.value,
       execute,
     })
     previewResult.value = res
@@ -333,6 +363,48 @@ async function openConsole() {
               { key: 'reality', label: t('auth.setup.derivedReality'), value: derivedDomains.reality },
             ]"
           />
+        </div>
+
+        <div class="nc-setup-stack">
+          <div class="nc-setup-stack__head">
+            <span class="nc-setup-stack__title">{{ t('auth.setup.stackTitle') }}</span>
+            <DkBadge tone="info" size="sm">{{ preset }}</DkBadge>
+          </div>
+          <label class="nc-setup-toggle-row">
+            <div class="nc-setup-toggle-row__text">
+              <span class="nc-setup-toggle-row__label">{{ t('auth.setup.optWebServices') }}</span>
+              <span class="nc-setup-toggle-row__desc">{{ t('auth.setup.optWebServicesDesc') }}</span>
+            </div>
+            <DkSwitch v-model="enableWebServices" :aria-label="t('auth.setup.optWebServices')" />
+          </label>
+          <label class="nc-setup-toggle-row">
+            <div class="nc-setup-toggle-row__text">
+              <span class="nc-setup-toggle-row__label">{{ t('auth.setup.optVlessEncryption') }}</span>
+              <span class="nc-setup-toggle-row__desc">{{ t('auth.setup.optVlessEncryptionDesc') }}</span>
+            </div>
+            <DkSwitch v-model="enableVlessEncryption" :aria-label="t('auth.setup.optVlessEncryption')" />
+          </label>
+          <label class="nc-setup-toggle-row">
+            <div class="nc-setup-toggle-row__text">
+              <span class="nc-setup-toggle-row__label">{{ t('auth.setup.optWarp') }}</span>
+              <span class="nc-setup-toggle-row__desc">{{ t('auth.setup.optWarpDesc') }}</span>
+            </div>
+            <DkSwitch v-model="enableWarp" :aria-label="t('auth.setup.optWarp')" />
+          </label>
+          <label class="nc-setup-toggle-row">
+            <div class="nc-setup-toggle-row__text">
+              <span class="nc-setup-toggle-row__label">{{ t('auth.setup.optCnWarp') }}</span>
+              <span class="nc-setup-toggle-row__desc">{{ t('auth.setup.optCnWarpDesc') }}</span>
+            </div>
+            <DkSwitch v-model="enableCnWarp" :aria-label="t('auth.setup.optCnWarp')" />
+          </label>
+          <label class="nc-setup-toggle-row">
+            <div class="nc-setup-toggle-row__text">
+              <span class="nc-setup-toggle-row__label">{{ t('auth.setup.optDistribution') }}</span>
+              <span class="nc-setup-toggle-row__desc">{{ t('auth.setup.optDistributionDesc') }}</span>
+            </div>
+            <DkSwitch v-model="enableDistribution" :aria-label="t('auth.setup.optDistribution')" />
+          </label>
         </div>
 
         <div class="nc-setup-optional-toggle">
@@ -557,6 +629,43 @@ async function openConsole() {
   flex-direction: column;
   gap: 12px;
   padding-top: 4px;
+}
+.nc-setup-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--dk-radius-md);
+  background: var(--md-sys-color-surface-container-low);
+}
+.nc-setup-stack__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nc-setup-stack__title {
+  font-size: var(--dk-text-sm);
+  font-weight: 600;
+}
+.nc-setup-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.nc-setup-toggle-row__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nc-setup-toggle-row__label {
+  font-size: var(--dk-text-sm);
+  font-weight: 500;
+}
+.nc-setup-toggle-row__desc {
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
 }
 .nc-setup-actions {
   display: flex;

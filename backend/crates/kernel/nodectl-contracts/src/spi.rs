@@ -104,6 +104,15 @@ pub struct NginxFragments {
     pub server_locations: Vec<String>,
     pub transport_routes: Vec<String>,
     pub extra_servers: Vec<String>,
+    /// Server-block templates rendered by `nodectl-render` with full template variables
+    /// (`DOMAIN_LISTEN`, `DOMAIN_CERT`, `ALT_SVC`, `TRANSPORT_ROUTES`, etc.).
+    pub extra_server_templates: Vec<String>,
+    /// Hostnames excluded from the primary server block's `DOMAINS` list (e.g. when a
+    /// companion domain mounts a dedicated virtual host for `reality_domain`).
+    pub exclude_primary_domains: Vec<String>,
+    /// Force query-free `node_safe` access logging and `error_log /dev/null;` so signed
+    /// download URLs never leak into Nginx logs.
+    pub force_safe_log_format: bool,
     pub xray_unit_deps: Vec<String>,
     pub xray_unit_env: Vec<String>,
 }
@@ -181,6 +190,10 @@ pub trait RuntimeAdapter: Send + Sync {
     fn verify_binary(&self) -> Result<(), DomainError>;
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// Operator inputs supplied when materializing a preset into a concrete `Config`.
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct PresetSeed {
@@ -195,6 +208,8 @@ pub struct PresetSeed {
     pub enable_cn_warp: bool,
     #[serde(default)]
     pub enable_web_services: bool,
+    #[serde(default = "default_true")]
+    pub enable_distribution: bool,
     #[serde(default)]
     pub enable_shared_console: bool,
     #[serde(default)]
@@ -221,6 +236,18 @@ pub struct WizardDefaults {
     pub xhttp_weight: u32,
     pub ws_weight: u32,
     pub reality_weight: u32,
+    #[serde(default)]
+    pub enable_warp: bool,
+    #[serde(default)]
+    pub enable_cn_warp: bool,
+    #[serde(default)]
+    pub enable_web_services: bool,
+    #[serde(default = "default_true")]
+    pub enable_distribution: bool,
+    #[serde(default = "default_true")]
+    pub enable_vless_encryption: bool,
+    #[serde(default = "default_true")]
+    pub enable_shared_console: bool,
 }
 
 /// First-class deployment preset provider (`nodectl-preset-dmit` implements this cleanly outside the kernel).

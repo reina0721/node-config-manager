@@ -1,14 +1,17 @@
-use crate::exec::HostProcessRunner;
+use crate::{artifacts, exec::HostProcessRunner, static_pub, web_provision};
+use base64::Engine;
 use nodectl_contracts::{
     Config,
     ports::{CommandSpec, HostProvisionerPort, ProcessRunner},
 };
 use nodectl_kernel::{
     DomainError, ErrorCode, digest_bytes,
-    fs_atomic::{atomic_write, private_dir},
+    fs_atomic::{atomic_write, check_private, private_dir},
     versions_lock,
 };
+use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     fs,
     net::TcpListener,
     path::{Path, PathBuf},
@@ -266,6 +269,274 @@ impl HostProvisioner {
         let _ = mode;
         Ok(())
     }
+
+    fn ensure_go_toolchain(&self) -> Result<String, DomainError> {
+        let ver_num = versions_lock().version("go")?;
+        let version = format!("go{ver_num}");
+        let parse_ver = |v: &str| -> Option<Vec<u32>> {
+            v.strip_prefix("go")
+                .unwrap_or(v)
+                .split('.')
+                .map(|p| p.parse::<u32>().ok())
+                .collect()
+        };
+        let min_ver = parse_ver(&version)
+            .ok_or_else(|| DomainError::new(ErrorCode::Internal, "invalid locked Go version"))?;
+        for candidate in ["/usr/local/go/bin/go", "/usr/bin/go"] {
+            if let Ok(out) = self
+                .runner
+                .run(&CommandSpec::new(candidate, ["version"]).with_allow_non_zero(true))
+                && out.exit_code == 0
+            {
+                let text = String::from_utf8_lossy(&out.stdout);
+                if text
+                    .split_whitespace()
+                    .filter_map(parse_ver)
+                    .any(|v| v >= min_ver)
+                {
+                    return Ok(candidate.to_owned());
+                }
+            }
+        }
+        let arch = Self::arch_key()?;
+        let tmp = tempfile::tempdir().map_err(|e| DomainError::io("create go tempdir", e))?;
+        let meta_path = tmp.path().join("go-releases.json");
+        let meta_s = meta_path
+            .to_str()
+            .ok_or_else(|| DomainError::validation("non-UTF-8 Go metadata path"))?;
+        let mut meta_cmd = CommandSpec::new(
+            "curl",
+            [
+                "--disable",
+                "--proto",
+                "=https",
+                "--fail",
+                "--silent",
+                "--show-error",
+                "--max-time",
+                "30",
+                "-o",
+                meta_s,
+                "https://go.dev/dl/?mode=json&include=all",
+            ],
+        )
+        .with_timeout(Duration::from_secs(40));
+        meta_cmd.inherit_proxy_env = true;
+        self.runner.run(&meta_cmd)?;
+        let meta_bytes =
+            fs::read(&meta_path).map_err(|e| DomainError::io("read go.dev metadata file", e))?;
+        let releases: Vec<Value> = serde_json::from_slice(&meta_bytes).map_err(|e| {
+            DomainError::new(ErrorCode::RuntimeFailed, "parse go.dev release metadata")
+                .with_source(e)
+        })?;
+        let release = releases
+            .iter()
+            .find(|r| r["version"] == version)
+            .ok_or_else(|| {
+                DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    format!("locked Go release {version} absent from official metadata"),
+                )
+            })?;
+        let artifact = release["files"]
+            .as_array()
+            .and_then(|files| {
+                files
+                    .iter()
+                    .find(|f| f["os"] == "linux" && f["arch"] == arch && f["kind"] == "archive")
+            })
+            .ok_or_else(|| {
+                DomainError::new(ErrorCode::DependencyMissing, "locked Go archive missing")
+            })?;
+        let filename = artifact["filename"]
+            .as_str()
+            .ok_or_else(|| DomainError::new(ErrorCode::Internal, "Go archive filename missing"))?;
+        let expected_sha = artifact["sha256"]
+            .as_str()
+            .ok_or_else(|| DomainError::new(ErrorCode::Internal, "Go archive sha256 missing"))?;
+        if filename != format!("{version}.linux-{arch}.tar.gz") {
+            return Err(DomainError::new(
+                ErrorCode::PolicyViolation,
+                "unexpected Go archive filename",
+            ));
+        }
+
+        let archive = tmp.path().join(filename);
+        let archive_s = archive
+            .to_str()
+            .ok_or_else(|| DomainError::validation("non-UTF-8 Go archive path"))?;
+        let mut dl = CommandSpec::new(
+            "curl",
+            [
+                "--disable",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--tlsv1.2",
+                "--fail",
+                "--location",
+                "--silent",
+                "--show-error",
+                "--connect-timeout",
+                "20",
+                "--max-time",
+                "600",
+                "-o",
+                archive_s,
+                &format!("https://go.dev/dl/{filename}"),
+            ],
+        )
+        .with_timeout(Duration::from_secs(620));
+        dl.inherit_proxy_env = true;
+        self.runner.run(&dl)?;
+        let bytes = fs::read(&archive).map_err(|e| DomainError::io("read Go archive", e))?;
+        if digest_bytes(&bytes) != expected_sha {
+            return Err(DomainError::new(
+                ErrorCode::PolicyViolation,
+                "downloaded Go archive SHA-256 mismatch",
+            ));
+        }
+        if Path::new("/usr/local/go").exists() {
+            fs::remove_dir_all("/usr/local/go")
+                .map_err(|e| DomainError::io("remove previous /usr/local/go", e))?;
+        }
+        self.runner.run(
+            &CommandSpec::new("tar", ["-xzf", archive_s, "-C", "/usr/local"])
+                .with_timeout(Duration::from_secs(120)),
+        )?;
+        Ok("/usr/local/go/bin/go".into())
+    }
+
+    fn ensure_usque_binary(&self, target_path: &Path) -> Result<(), DomainError> {
+        if target_path.is_file() {
+            return Ok(());
+        }
+        if self
+            .runner
+            .run(&CommandSpec::new("git", ["--version"]).with_allow_non_zero(true))
+            .map(|o| o.exit_code != 0)
+            .unwrap_or(true)
+        {
+            self.ensure_apt_packages(&["git", "ca-certificates", "curl"])?;
+        }
+        let go_bin = self.ensure_go_toolchain()?;
+        let lock = versions_lock();
+        let repo = lock.string_field("usque", "repository")?;
+        let git_ref = lock.string_field("usque", "ref")?;
+        let commit = lock.string_field("usque", "source_commit")?;
+
+        let tmp = tempfile::tempdir().map_err(|e| DomainError::io("create usque tempdir", e))?;
+        let src = tmp.path().join("usque-source");
+        let src_s = src
+            .to_str()
+            .ok_or_else(|| DomainError::validation("non-UTF-8 usque source path"))?;
+        let mut clone = CommandSpec::new(
+            "git",
+            ["clone", "--depth", "1", "--branch", git_ref, repo, src_s],
+        )
+        .with_timeout(Duration::from_secs(180));
+        clone.inherit_proxy_env = true;
+        self.runner.run(&clone)?;
+
+        let head_out = self
+            .runner
+            .run(&CommandSpec::new("git", ["-C", src_s, "rev-parse", "HEAD"]))?;
+        if String::from_utf8_lossy(&head_out.stdout).trim() != commit {
+            return Err(DomainError::new(
+                ErrorCode::PolicyViolation,
+                "locked usque source commit mismatch",
+            ));
+        }
+
+        let mut verify = CommandSpec::new(&go_bin, ["-C", src_s, "mod", "verify"])
+            .with_timeout(Duration::from_secs(120));
+        verify.env.push(("GOTOOLCHAIN".into(), "local".into()));
+        verify.env.push(("HOME".into(), "/root".into()));
+        verify.inherit_proxy_env = true;
+        self.runner.run(&verify)?;
+
+        let built = tmp.path().join("usque");
+        let built_s = built
+            .to_str()
+            .ok_or_else(|| DomainError::validation("non-UTF-8 usque build path"))?;
+        let mut build = CommandSpec::new(
+            &go_bin,
+            [
+                "-C",
+                src_s,
+                "build",
+                "-trimpath",
+                "-ldflags=-s -w",
+                "-o",
+                built_s,
+                ".",
+            ],
+        )
+        .with_timeout(Duration::from_secs(300));
+        build.env.push(("CGO_ENABLED".into(), "0".into()));
+        build.env.push(("GOTOOLCHAIN".into(), "local".into()));
+        build.env.push(("GOMAXPROCS".into(), "2".into()));
+        build.env.push(("HOME".into(), "/root".into()));
+        build.inherit_proxy_env = true;
+        self.runner.run(&build)?;
+
+        let binary = fs::read(&built).map_err(|e| DomainError::io("read built usque binary", e))?;
+        let arch = Self::arch_key()?;
+        artifacts::validate_service_elf(&binary, &format!("linux_{arch}"))?;
+        self.install_host_file(target_path, &binary, 0o755)
+    }
+
+    fn verify_distinct_cn_credentials(config: &Config) -> Result<(), DomainError> {
+        let Some(cn) = config.cn_warp.as_ref().filter(|c| c.enabled) else {
+            return Ok(());
+        };
+        let read_cred = |p: &Path| -> Result<Value, DomainError> {
+            check_private(p, false)?;
+            let raw = fs::read(p).map_err(|e| DomainError::io("read WARP credential", e))?;
+            serde_json::from_slice(&raw)
+                .map_err(|e| DomainError::validation("invalid WARP credential JSON").with_source(e))
+        };
+        let decode_key = |v: &Value| -> Result<Vec<u8>, DomainError> {
+            let enc = v["private_key"]
+                .as_str()
+                .ok_or_else(|| DomainError::validation("WARP private_key missing"))?;
+            let clean = enc.replace(['\r', '\n'], "");
+            let key = base64::engine::general_purpose::STANDARD
+                .decode(clean)
+                .map_err(|_| DomainError::validation("invalid WARP private_key encoding"))?;
+            if key.is_empty() {
+                return Err(DomainError::validation("empty WARP private_key"));
+            }
+            Ok(key)
+        };
+        let cn_val = read_cred(Path::new(&cn.config_file))?;
+        let cn_key = decode_key(&cn_val)?;
+        if cn_val["id"].as_str().is_none_or(str::is_empty)
+            || cn_val["access_token"].as_str().is_none_or(str::is_empty)
+        {
+            return Err(DomainError::validation(
+                "CN WARP device identity is incomplete",
+            ));
+        }
+        let primary_path = Path::new(&config.warp.config_file);
+        if primary_path.is_file() {
+            let orig = read_cred(primary_path)?;
+            if orig["private_key"].is_string() {
+                let orig_key = decode_key(&orig)?;
+                if orig_key == cn_key
+                    || orig["id"] == cn_val["id"]
+                    || orig["access_token"] == cn_val["access_token"]
+                {
+                    return Err(DomainError::new(
+                        ErrorCode::PolicyViolation,
+                        "CN WARP must use separately registered credentials distinct from primary WARP",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 fn parse_os_release_str(raw: &str) -> Option<(String, String)> {
@@ -464,9 +735,16 @@ impl HostProvisionerPort for HostProvisioner {
         let conf = conf_path
             .to_str()
             .ok_or_else(|| DomainError::validation("non-UTF-8 xray conf path"))?;
+        let cn_assets = Path::new("/var/lib/nodectl-cn-assets/current");
+        let asset_dir =
+            if cn_assets.join("geoip.dat").is_file() && cn_assets.join("geosite.dat").is_file() {
+                "/var/lib/nodectl-cn-assets/current"
+            } else {
+                "/usr/local/share/xray"
+            };
         let mut spec = CommandSpec::new(bin, ["run", "-test", "-config", conf]);
         spec.env
-            .push(("XRAY_LOCATION_ASSET".into(), "/usr/local/share/xray".into()));
+            .push(("XRAY_LOCATION_ASSET".into(), asset_dir.into()));
         self.runner.run(&spec)?;
         Ok(())
     }
@@ -709,6 +987,146 @@ rm -f /etc/systemd/system/nodectl-admin.service.pre-cutover.bak"#;
                 script,
             ],
         ))?;
+        Ok(())
+    }
+
+    fn provision_web_services(
+        &self,
+        config: &Config,
+        release_dir: &Path,
+        release_id: &str,
+    ) -> Result<(), DomainError> {
+        web_provision::provision_web_services(&self.runner, config, release_dir, release_id)
+    }
+
+    fn initialize_web_services_post_start(&self, config: &Config) -> Result<(), DomainError> {
+        web_provision::initialize_web_services_post_start(&self.runner, config)
+    }
+
+    fn provision_warp_and_cn(&self, config: &Config) -> Result<(), DomainError> {
+        if !cfg!(target_os = "linux") {
+            return Ok(());
+        }
+        if !config.warp.enabled && !config.routes_cn() {
+            return Ok(());
+        }
+        if !Path::new("/dev/net/tun").exists() {
+            return Err(DomainError::new(
+                ErrorCode::DependencyMissing,
+                "WARP / CN WARP requires /dev/net/tun device on the host",
+            ));
+        }
+        if config.routes_cn() {
+            let uname = self.runner.run(&CommandSpec::new("uname", ["-r"]))?;
+            let rel = String::from_utf8_lossy(&uname.stdout);
+            let parts: Vec<u32> = rel
+                .trim()
+                .split('.')
+                .take(2)
+                .filter_map(|p| p.parse::<u32>().ok())
+                .collect();
+            if parts.len() < 2 || (parts[0], parts[1]) < (5, 17) {
+                return Err(DomainError::new(
+                    ErrorCode::PolicyViolation,
+                    "CN WARP with minimal CAP_NET_RAW requires Linux kernel 5.17 or later",
+                ));
+            }
+        }
+
+        let usque_path = Path::new(&config.runtime.usque_binary);
+        self.ensure_usque_binary(usque_path)?;
+
+        let mut targets = Vec::new();
+        if config.warp.enabled {
+            targets.push(config.warp.config_file.as_str());
+        }
+        if let Some(cn) = config.cn_warp.as_ref().filter(|c| c.enabled) {
+            targets.push(cn.config_file.as_str());
+        }
+
+        for cfg_path_str in targets {
+            let cfg_path = Path::new(cfg_path_str);
+            if cfg_path.is_file() {
+                check_private(cfg_path, false)?;
+                continue;
+            }
+            if let Some(parent) = cfg_path.parent() {
+                private_dir(parent)?;
+            }
+            let mut reg = CommandSpec::new(
+                &config.runtime.usque_binary,
+                ["-c", cfg_path_str, "register", "--accept-tos"],
+            )
+            .with_timeout(Duration::from_secs(60));
+            reg.inherit_proxy_env = true;
+            self.runner.run(&reg)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(cfg_path, fs::Permissions::from_mode(0o600))
+                    .map_err(|e| DomainError::io("chmod WARP credential", e))?;
+            }
+            check_private(cfg_path, false)?;
+        }
+
+        Self::verify_distinct_cn_credentials(config)?;
+        Ok(())
+    }
+
+    fn provision_cn_geodata(
+        &self,
+        config: &Config,
+        _release_dir: &Path,
+    ) -> Result<(), DomainError> {
+        if !cfg!(target_os = "linux") {
+            return Ok(());
+        }
+        let Some(cn) = config.cn_warp.as_ref().filter(|c| c.enabled) else {
+            return Ok(());
+        };
+        let lock = versions_lock();
+        let geodata_dir = Path::new(&cn.geodata_dir);
+        private_dir(geodata_dir)?;
+
+        let mut bundle = BTreeMap::new();
+        let mut digest_material = String::new();
+        for (asset_key, filename) in [("geoip", "geoip.dat"), ("geosite", "geosite.dat")] {
+            let expected = lock.string_field("geodata", &format!("{asset_key}_sha256"))?;
+            let target = geodata_dir.join(filename);
+            let bytes = if target.is_file() {
+                let existing = fs::read(&target)
+                    .map_err(|e| DomainError::io(format!("read {filename}"), e))?;
+                if digest_bytes(&existing) == expected {
+                    existing
+                } else {
+                    let fetched = artifacts::fetch_locked_asset("geodata", asset_key)?;
+                    atomic_write(&target, &fetched)?;
+                    fetched
+                }
+            } else {
+                let fetched = artifacts::fetch_locked_asset("geodata", asset_key)?;
+                atomic_write(&target, &fetched)?;
+                fetched
+            };
+            digest_material.push_str(expected);
+            bundle.insert(filename.to_owned(), bytes.clone());
+
+            let shared_xray = Path::new("/usr/local/share/xray").join(filename);
+            if !shared_xray.is_file() {
+                // best-effort: keep default xray asset directory populated alongside CN assets.
+                let _ = self.install_host_file(&shared_xray, &bytes, 0o644);
+            }
+        }
+
+        let rel_id = digest_bytes(digest_material.as_bytes())[..32].to_owned();
+        let cn_assets_root = Path::new("/var/lib/nodectl-cn-assets");
+        Self::ensure_dir_mode(cn_assets_root, 0o755)?;
+        static_pub::publish_nonsecret_assets(
+            &cn_assets_root.join("releases"),
+            &rel_id,
+            &cn_assets_root.join("current"),
+            &bundle,
+        )?;
         Ok(())
     }
 }

@@ -555,6 +555,27 @@ impl SelfUpdatePort for HostSelfUpdater {
 
         let previous_webui_target = fs::read_link(static_root.join("current")).ok();
 
+        // Snapshot mutable admin unit + shared Nginx CSP fragment before the caller updates
+        // them so an unhealthy self-update rollback restores matching CSP hashes cleanly.
+        for (src, backup_name) in [
+            (
+                Path::new("/etc/systemd/system/nodectl-admin.service"),
+                "rollback-nodectl-admin.service",
+            ),
+            (
+                Path::new("/etc/nodectl-admin/shared.d/console.conf"),
+                "rollback-console.conf",
+            ),
+        ] {
+            if src.is_file()
+                && !fs::symlink_metadata(src)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(true)
+            {
+                let _ = fs::copy(src, staged.stage_dir.join(backup_name)); // best-effort pre-update rollback snapshot.
+            }
+        }
+
         let previous_binary_backup = if dest.exists() {
             let meta = fs::symlink_metadata(&dest)
                 .map_err(|e| DomainError::io("inspect installed nodectl binary", e))?;
@@ -701,6 +722,12 @@ if [ "$healthy" -ne 1 ]; then
   fi
   if [ -n "$PREV_WEBUI" ] && [ -d "$PREV_WEBUI" ]; then
     ln -sfn "$PREV_WEBUI" "$WEBUI_CUR"
+  fi
+  if [ -f "${STAGE_DIR}/rollback-nodectl-admin.service" ]; then
+    install -m 0644 "${STAGE_DIR}/rollback-nodectl-admin.service" "/etc/systemd/system/nodectl-admin.service"
+  fi
+  if [ -f "${STAGE_DIR}/rollback-console.conf" ]; then
+    install -m 0644 "${STAGE_DIR}/rollback-console.conf" "/etc/nodectl-admin/shared.d/console.conf"
   fi
   systemctl daemon-reload || true
   systemctl restart nodectl-admin || true

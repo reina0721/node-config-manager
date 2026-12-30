@@ -84,7 +84,18 @@
       "stepStatusRunning": "Running",
       "stepStatusDone": "Done",
       "stepStatusSkipped": "Skipped",
-      "stepStatusFailed": "Failed"
+      "stepStatusFailed": "Failed",
+      "stackTitle": "Default Capability Stack (preselected by preset)",
+      "optWebServices": "443 Camouflage Site & Companion Services (Network Lab / LibreSpeed / OpenList)",
+      "optWebServicesDesc": "Serves Network Lab & /librespeed/ on primary HTTPS 443 and OpenList on REALITY HTTPS 443; backends bind 127.0.0.1 loopback only",
+      "optVlessEncryption": "VLESS ML-KEM-768 Encryption",
+      "optVlessEncryptionDesc": "Generates independent post-quantum keys for XHTTP, WS, and REALITY transports",
+      "optWarp": "Isolated Primary WARP Tunnel (usque)",
+      "optWarpDesc": "Runs on a dedicated TUN without hijacking the host default route",
+      "optCnWarp": "Isolated CN WARP Routing (Table 5271)",
+      "optCnWarpDesc": "Routes China traffic and CN DNS via warp-cn with fail-closed RPDB guards",
+      "optDistribution": "Protected /nodes/ Distribution & Subscriptions",
+      "optDistributionDesc": "Serves token-protected node access page and Xray / Mihomo subscription exports"
     }
   }
 }

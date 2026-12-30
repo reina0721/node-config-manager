@@ -164,7 +164,16 @@ impl DeployDomain {
                 lower
             }
             None => {
-                let candidate = format!("{}.{base_root}", defaults.reality_prefix);
+                let first_label = labels[0];
+                let primary_dash = format!("{}-", defaults.primary_prefix);
+                let candidate = if labels.len() >= 3
+                    && let Some(suffix) = first_label.strip_prefix(&primary_dash)
+                    && !suffix.is_empty()
+                {
+                    format!("{}-{suffix}.{base_root}", defaults.reality_prefix)
+                } else {
+                    format!("{}.{base_root}", defaults.reality_prefix)
+                };
                 if candidate == primary {
                     format!("edge.{base_root}")
                 } else {
@@ -272,17 +281,51 @@ impl DeployDomain {
         } else {
             String::new()
         };
+        let defaults = provider.wizard_defaults();
         Ok(PresetSeed {
             domain: primary,
             reality_domain: reality,
             ipv4,
             ipv6,
-            enable_warp: false,
-            enable_cn_warp: false,
-            enable_web_services: false,
-            enable_shared_console: true,
-            enable_vless_encryption: false,
+            enable_warp: defaults.enable_warp,
+            enable_cn_warp: defaults.enable_cn_warp,
+            enable_web_services: defaults.enable_web_services,
+            enable_distribution: defaults.enable_distribution,
+            enable_shared_console: defaults.enable_shared_console,
+            enable_vless_encryption: defaults.enable_vless_encryption,
         })
+    }
+
+    /// Generate ML-KEM-768 VLESS encryption secrets on demand when encryption is enabled
+    /// and the host Xray binary is available (installing locked Xray first on Linux if needed).
+    pub fn ensure_vless_keys_if_needed(
+        &self,
+        config: &Config,
+        secrets: &mut Secrets,
+    ) -> Result<(), DomainError> {
+        if !config.encrypted() || secrets.vless.is_some() {
+            return Ok(());
+        }
+        let Some(keygen) = &self.key_generator else {
+            return Err(DomainError::new(
+                ErrorCode::DependencyMissing,
+                "VLESS encryption key generator is unavailable",
+            ));
+        };
+        if !keygen.is_available(config)
+            && cfg!(target_os = "linux")
+            && let Some(prov) = &self.provisioner
+        {
+            prov.ensure_xray_binary(Path::new(&config.runtime.xray_binary))?;
+        }
+        if !keygen.is_available(config) {
+            return Err(DomainError::new(
+                ErrorCode::DependencyMissing,
+                "Xray binary must be installed to generate VLESS ML-KEM-768 encryption keys",
+            ));
+        }
+        secrets.vless = Some(keygen.generate_vless_encryption(config)?);
+        Ok(())
     }
 
     pub fn minimum_downgrade_version(&self) -> Result<(u32, u32, u32), DomainError> {
@@ -328,6 +371,13 @@ impl DeployDomain {
 
         let rel_id = nodectl_render::render_to_store(store, render_contributors)?;
         let rel_dir = store.release_path(&rel_id)?;
+
+        // Provision enabled companion web services (Network Lab, LibreSpeed, OpenList),
+        // CN geodata assets, and isolated WARP / CN WARP credentials BEFORE validating
+        // staged configs and activating systemd units.
+        provisioner.provision_cn_geodata(cfg, &rel_dir)?;
+        provisioner.provision_web_services(cfg, &rel_dir, &rel_id)?;
+        provisioner.provision_warp_and_cn(cfg)?;
 
         let xray_bytes = std::fs::read(rel_dir.join("xray.json"))
             .map_err(|e| DomainError::io("read rendered xray.json", e))?;
@@ -378,6 +428,7 @@ impl DeployDomain {
         // Enable & start all rendered non-nginx core units (xray, nodectl-share, and any ready
         // optional companion units). Skip unprovisioned optional addons (e.g. usque-warp without
         // /etc/usque/config.json) so core proxy + HTTPS cutover never aborts.
+        let mut started_web_services = false;
         for unit_file in units.keys() {
             let svc = unit_file.trim_end_matches(".service");
             if svc == "nginx" {
@@ -390,6 +441,12 @@ impl DeployDomain {
             let _ = systemd.reset_failed(svc);
             systemd.enable(svc)?;
             systemd.restart(svc)?;
+            if svc == "openlist" {
+                started_web_services = true;
+            }
+        }
+        if cfg.serves_web() && started_web_services {
+            provisioner.initialize_web_services_post_start(cfg)?;
         }
 
         store.set_pointer("current", Some(&rel_id))?;
@@ -598,16 +655,24 @@ impl DeployDomain {
             None if detected.ipv6.len() == 1 => detected.ipv6[0].clone(),
             None => String::new(),
         };
+        let defaults = provider.wizard_defaults();
         let seed = PresetSeed {
             domain: primary,
             reality_domain: reality,
             ipv4,
             ipv6,
-            enable_warp: false,
-            enable_cn_warp: false,
-            enable_web_services: false,
-            enable_shared_console: true,
-            enable_vless_encryption: false,
+            enable_warp: req.enable_warp.unwrap_or(defaults.enable_warp),
+            enable_cn_warp: req.enable_cn_warp.unwrap_or(defaults.enable_cn_warp),
+            enable_web_services: req
+                .enable_web_services
+                .unwrap_or(defaults.enable_web_services),
+            enable_distribution: req
+                .enable_distribution
+                .unwrap_or(defaults.enable_distribution),
+            enable_shared_console: defaults.enable_shared_console,
+            enable_vless_encryption: req
+                .enable_vless_encryption
+                .unwrap_or(defaults.enable_vless_encryption),
         };
         Ok((provider, seed))
     }
@@ -702,13 +767,36 @@ impl SetupPort for DeployDomain {
 
         // Step 1: Config & cryptographic keys
         on_step("config", JobStepStatus::Running, None);
-        let plan = match self.initialize_from_preset(Some(&provider.descriptor().id), &seed, true) {
-            Ok(p) => p,
-            Err(err) => {
-                on_step("config", JobStepStatus::Failed, Some(&err.detail));
-                return Err(err);
+        let mut plan =
+            match self.initialize_from_preset(Some(&provider.descriptor().id), &seed, true) {
+                Ok(p) => p,
+                Err(err) => {
+                    on_step("config", JobStepStatus::Failed, Some(&err.detail));
+                    return Err(err);
+                }
+            };
+        if req.http_port.is_some() || req.https_port.is_some() || req.reality_port.is_some() {
+            let (mut cfg, secrets) = self.store.load_raw_inputs()?;
+            if let Some(p) = req.http_port {
+                cfg.ports.http = p;
             }
-        };
+            if let Some(p) = req.https_port {
+                cfg.ports.https = p;
+            }
+            if let Some(p) = req.reality_port {
+                cfg.ports.reality = p;
+            }
+            let validated = match ValidatedConfig::try_new(cfg.clone(), secrets) {
+                Ok(v) => v,
+                Err(err) => {
+                    self.rollback_fresh_inputs();
+                    on_step("config", JobStepStatus::Failed, Some(&err.detail));
+                    return Err(err);
+                }
+            };
+            self.store.save_inputs(&validated)?;
+            plan.config = cfg;
+        }
 
         let mut dns_token_saved = false;
         if let Some(token) = req
@@ -775,6 +863,22 @@ impl SetupPort for DeployDomain {
                 self.rollback_fresh_inputs();
                 on_step("dependencies", JobStepStatus::Failed, Some(&err.detail));
                 return Err(err);
+            }
+            // Now that locked Xray is installed, backfill VLESS ML-KEM-768 keys if Step 1
+            // had to defer them on a fresh host.
+            if seed.enable_vless_encryption && !plan.config.encrypted() {
+                let (mut cfg, mut secrets) = self.store.load_raw_inputs()?;
+                cfg.vless = Some(nodectl_contracts::config::Vless { encryption: true });
+                if let Err(err) = self
+                    .ensure_vless_keys_if_needed(&cfg, &mut secrets)
+                    .and_then(|()| ValidatedConfig::try_new(cfg.clone(), secrets))
+                    .and_then(|v| self.store.save_inputs(&v))
+                {
+                    self.rollback_fresh_inputs();
+                    on_step("dependencies", JobStepStatus::Failed, Some(&err.detail));
+                    return Err(err);
+                }
+                plan.config = cfg;
             }
             on_step(
                 "dependencies",
@@ -866,6 +970,14 @@ impl SetupPort for DeployDomain {
             && let Some(prov) = &self.provisioner
             && let Ok(rel_dir) = self.store.release_path(&release_id)
         {
+            if let Err(err) = prov
+                .provision_cn_geodata(&plan.config, &rel_dir)
+                .and_then(|()| prov.provision_web_services(&plan.config, &rel_dir, &release_id))
+            {
+                self.rollback_fresh_inputs();
+                on_step("render_verify", JobStepStatus::Failed, Some(&err.detail));
+                return Err(err);
+            }
             if let Err(err) = prov.test_xray_config(
                 Path::new(&plan.config.runtime.xray_binary),
                 &rel_dir.join("xray.json"),
@@ -874,6 +986,8 @@ impl SetupPort for DeployDomain {
                 on_step("render_verify", JobStepStatus::Failed, Some(&err.detail));
                 return Err(err);
             }
+            // best-effort: re-align log ownership if xray -test touched files as root.
+            let _ = prov.ensure_runtime_prerequisites(&plan.config);
             if tls_cert_ready
                 && let Err(err) = prov.test_nginx_config(
                     Path::new(&plan.config.runtime.nginx_binary),
@@ -1061,6 +1175,12 @@ mod tests {
                 xhttp_weight: 60,
                 ws_weight: 20,
                 reality_weight: 20,
+                enable_warp: false,
+                enable_cn_warp: false,
+                enable_web_services: false,
+                enable_distribution: true,
+                enable_vless_encryption: true,
+                enable_shared_console: true,
             }
         }
         fn default_safety_policy(&self) -> SafetyPolicy {
@@ -1203,6 +1323,7 @@ mod tests {
             enable_warp: false,
             enable_cn_warp: false,
             enable_web_services: false,
+            enable_distribution: true,
             enable_shared_console: true,
             enable_vless_encryption: true,
         };
@@ -1279,16 +1400,9 @@ mod tests {
             .execute_setup_stepwise(
                 &SetupInitRequest {
                     domain: "example.com".into(),
-                    admin_username: None,
-                    admin_password: None,
-                    preset: None,
-                    reality_domain: None,
-                    ipv4: None,
-                    ipv6: None,
-                    cloudflare_token: None,
-                    acme_email: None,
                     tls_mode: TlsBootstrapMode::ConfigOnly,
                     execute: true,
+                    ..Default::default()
                 },
                 &observer,
             )
@@ -1314,16 +1428,9 @@ mod tests {
         let err = dom
             .initialize_minimal(&SetupInitRequest {
                 domain: "other.com".into(),
-                admin_username: None,
-                admin_password: None,
-                preset: None,
-                reality_domain: None,
-                ipv4: None,
-                ipv6: None,
-                cloudflare_token: None,
-                acme_email: None,
                 tls_mode: TlsBootstrapMode::ConfigOnly,
                 execute: true,
+                ..Default::default()
             })
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::Conflict);

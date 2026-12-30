@@ -613,11 +613,19 @@ async fn handle_config_apply(
     };
     let job_id = job.id.clone();
     let http_bg = Arc::clone(&http);
+    let domain_bg = Arc::clone(&state.domain);
     let jid_bg = job_id.clone();
 
-    let outcome = http
-        .blocking
-        .run(move || {
+    if let Err(err) = http.blocking.spawn_background(move || {
+        let mark_step = |step: &str, status: JobStepStatus, detail: Option<String>| {
+            if let Ok(mut jobs) = http_bg.jobs.lock() {
+                // best-effort: progress telemetry update for polling UI.
+                let _ = jobs.update_step(&jid_bg, step, status, detail);
+            }
+        };
+
+        let outcome: Result<serde_json::Value, DomainError> = (|| {
+            mark_step("lock_verify", JobStepStatus::Running, None);
             let _lock = http_bg.store.lock()?;
             if let Ok(current_rev) = http_bg.store.fingerprint()
                 && !plan.revision.is_empty()
@@ -628,7 +636,14 @@ async fn handle_config_apply(
                     "configuration changed since preview; re-preview before applying",
                 ));
             }
-            let validated = ValidatedConfig::try_new(plan.config, plan.secrets)?;
+            let mut secrets = plan.secrets;
+            if plan.config.encrypted() && secrets.vless.is_none() {
+                domain_bg.ensure_vless_keys_if_needed(&plan.config, &mut secrets)?;
+            }
+            let validated = ValidatedConfig::try_new(plan.config, secrets)?;
+            mark_step("lock_verify", JobStepStatus::Done, None);
+
+            mark_step("backup_render", JobStepStatus::Running, None);
             let files = nodectl_render::render_files(
                 &validated,
                 &http_bg.render_contributors,
@@ -640,6 +655,9 @@ async fn handle_config_apply(
                 env!("CARGO_PKG_VERSION"),
                 files,
             )?;
+            mark_step("backup_render", JobStepStatus::Done, Some(rel_id.clone()));
+
+            mark_step("transaction_apply", JobStepStatus::Running, None);
             let prev_id = http_bg.store.pointer_raw("current").ok().flatten();
             let hooks = build_apply_hooks(&http_bg, validated.config());
 
@@ -653,46 +671,44 @@ async fn handle_config_apply(
                     hooks.provisioner.as_deref(),
                 )?;
             let applied = checked.apply_full(&http_bg.store, None, &hooks, "config_apply")?;
+            mark_step("transaction_apply", JobStepStatus::Done, None);
+
+            mark_step("commit", JobStepStatus::Running, None);
             let committed = applied.commit(&http_bg.store)?;
+            mark_step("commit", JobStepStatus::Done, None);
             Ok(json!({
                 "release": committed.release_id(),
                 "backup_id": committed.backup_id(),
                 "activated_units": committed.activated_units(),
                 "checks": committed.checks(),
             }))
-        })
-        .await;
+        })();
 
-    if let Ok(mut jobs) = http.jobs.lock() {
         match outcome {
             Ok(val) => {
-                // best-effort: progress telemetry update for polling UI.
-                let _ = jobs.update_step(&jid_bg, "lock_verify", JobStepStatus::Done, None);
-                // best-effort: progress telemetry update for polling UI.
-                let _ = jobs.update_step(&jid_bg, "backup_render", JobStepStatus::Done, None);
-                // best-effort: progress telemetry update for polling UI.
-                let _ = jobs.update_step(&jid_bg, "transaction_apply", JobStepStatus::Done, None);
-                // best-effort: progress telemetry update for polling UI.
-                let _ = jobs.update_step(&jid_bg, "commit", JobStepStatus::Done, None);
-                // best-effort: persist terminal job outcome for polling UI.
-                let _ = jobs.finish(&jid_bg, Ok(val));
+                if let Ok(mut jobs) = http_bg.jobs.lock() {
+                    // best-effort: persist terminal job outcome for polling UI.
+                    let _ = jobs.finish(&jid_bg, Ok(val));
+                }
                 // best-effort: append-only audit trail after transaction commit.
-                let _ = http.audit.append("admin", "config_apply", true, None);
+                let _ = http_bg.audit.append("admin", "config_apply", true, None);
             }
             Err(err) => {
-                // best-effort: progress telemetry update for polling UI.
-                let _ = jobs.update_step(
-                    &jid_bg,
+                mark_step(
                     "transaction_apply",
                     JobStepStatus::Failed,
                     Some(err.detail.clone()),
                 );
-                // best-effort: persist terminal job outcome for polling UI.
-                let _ = jobs.finish(&jid_bg, Err(err));
+                if let Ok(mut jobs) = http_bg.jobs.lock() {
+                    // best-effort: persist terminal job outcome for polling UI.
+                    let _ = jobs.finish(&jid_bg, Err(err));
+                }
                 // best-effort: append-only audit trail.
-                let _ = http.audit.append("admin", "config_apply", false, None);
+                let _ = http_bg.audit.append("admin", "config_apply", false, None);
             }
         }
+    }) {
+        return error_response(err);
     }
     json_ok(TaskResponse { job: job_id })
 }

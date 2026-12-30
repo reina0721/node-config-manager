@@ -84,7 +84,18 @@
       "stepStatusRunning": "执行中",
       "stepStatusDone": "已完成",
       "stepStatusSkipped": "已跳过",
-      "stepStatusFailed": "失败"
+      "stepStatusFailed": "失败",
+      "stackTitle": "默认启用栈（按预设自动预选，可按需调整）",
+      "optWebServices": "443 伪装站点与伴生服务（Network Lab / LibreSpeed / OpenList）",
+      "optWebServicesDesc": "主域名 443 托管 Network Lab 首页与 /librespeed/ 测速，REALITY 域名 443 托管 OpenList；后端仅监听 127.0.0.1 回环端口",
+      "optVlessEncryption": "VLESS ML-KEM-768 后量子加密",
+      "optVlessEncryptionDesc": "为 XHTTP / WS / REALITY 三传输生成独立后量子加密参数",
+      "optWarp": "独立主 WARP 出口（usque）",
+      "optWarpDesc": "独立 TUN 隧道，严禁接管宿主机默认路由",
+      "optCnWarp": "独立 CN WARP 回流路由（表 5271）",
+      "optCnWarpDesc": "仅中国大陆目标与 CN DNS 走 warp-cn，fail-closed 防泄漏",
+      "optDistribution": "受保护 /nodes/ 节点分发与订阅",
+      "optDistributionDesc": "提供受 Token 保护的节点页面与 Xray / Mihomo 订阅导出"
     }
   }
 }

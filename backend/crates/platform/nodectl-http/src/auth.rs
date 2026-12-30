@@ -327,6 +327,7 @@ pub struct Session {
     pub born: u64,
     pub seen: u64,
     pub unlock_ticket: Option<(String, u64)>,
+    pub step_up_attempts: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -442,6 +443,7 @@ impl AdminAuth {
                 born: now,
                 seen: now,
                 unlock_ticket: None,
+                step_up_attempts: Vec::new(),
             },
         );
         Ok((session_id, csrf))
@@ -494,7 +496,18 @@ impl AdminAuth {
         password: Option<&str>,
         token: Option<&str>,
     ) -> Result<String, DomainError> {
-        self.record_attempt()?;
+        let now = now_secs();
+        let session = self.validate_session(store, session_id, Some(csrf))?;
+        session
+            .step_up_attempts
+            .retain(|t| now.saturating_sub(*t) < 60);
+        if session.step_up_attempts.len() >= MAX_ATTEMPTS_PER_MINUTE {
+            return Err(DomainError::new(
+                ErrorCode::RateLimited,
+                "too many step-up attempts",
+            ));
+        }
+        session.step_up_attempts.push(now);
         let ok = match (password, token) {
             (Some(p), _) => verify_admin_password_only(store, p),
             (None, Some(t)) => verify_token(store, t),
@@ -506,9 +519,8 @@ impl AdminAuth {
                 "invalid step-up credentials",
             ));
         }
-        let session = self.validate_session(store, session_id, Some(csrf))?;
         let ticket = random_hex32();
-        session.unlock_ticket = Some((ticket.clone(), now_secs() + STEP_UP_LIFETIME));
+        session.unlock_ticket = Some((ticket.clone(), now + STEP_UP_LIFETIME));
         Ok(ticket)
     }
 

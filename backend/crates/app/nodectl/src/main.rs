@@ -105,12 +105,46 @@ enum ShareAction {
     },
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum CliCnRoutePhase {
+    Prepare,
+    Ready,
+    Block,
+}
+
+#[derive(Subcommand)]
+enum WebAction {
+    /// Show managed camouflage website URLs without printing credentials.
+    Status,
+    /// Reveal the saved initial OpenList administrator password on /dev/tty.
+    Reveal,
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// Print JSON Schema for node.toml.
     Schema,
     /// List registered deployment presets and their default policies.
     Presets,
+    /// Manage deployed camouflage websites (Network Lab / LibreSpeed / OpenList).
+    Web {
+        #[command(subcommand)]
+        action: WebAction,
+    },
+    /// Internal fail-closed dual-stack RPDB lifecycle for the isolated CN WARP tunnel.
+    #[command(hide = true)]
+    CnRoute {
+        #[arg(value_enum)]
+        phase: CliCnRoutePhase,
+        #[arg(long)]
+        interface: String,
+        #[arg(long)]
+        table: u32,
+        #[arg(long)]
+        priority: u32,
+        #[arg(long)]
+        mark: u32,
+    },
     /// Host bootstrap handoff invoked by `install.sh` (publishes /nc/ assets, starts setup UI or upgrades).
     Bootstrap {
         #[arg(long)]
@@ -142,6 +176,16 @@ enum Action {
         acme_email: Option<String>,
         #[arg(long, value_enum, default_value = "config-only")]
         tls_mode: CliTlsMode,
+        #[arg(long, action = clap::ArgAction::Set)]
+        warp: Option<bool>,
+        #[arg(long, action = clap::ArgAction::Set)]
+        cn_warp: Option<bool>,
+        #[arg(long, action = clap::ArgAction::Set)]
+        web_services: Option<bool>,
+        #[arg(long, action = clap::ArgAction::Set)]
+        vless_encryption: Option<bool>,
+        #[arg(long, action = clap::ArgAction::Set)]
+        distribution: Option<bool>,
         #[arg(long)]
         execute: bool,
     },
@@ -374,16 +418,9 @@ fn run_bootstrap(
     if let Some(domain) = domain {
         let res = app.deploy.initialize_minimal(&SetupInitRequest {
             domain,
-            admin_username: None,
-            admin_password: None,
-            preset: None,
-            reality_domain: None,
-            ipv4: None,
-            ipv6: None,
-            cloudflare_token: None,
-            acme_email: None,
             tls_mode: TlsBootstrapMode::ManualHttp01,
             execute: true,
+            ..Default::default()
         })?;
         let _ = app.admin_reset_token(false)?;
         println!(
@@ -448,10 +485,44 @@ fn run() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&schema)?);
         return Ok(());
     }
+    if let Action::CnRoute {
+        phase,
+        interface,
+        table,
+        priority,
+        mark,
+    } = cli.command
+    {
+        let policy = nodectl_sys_host::cn_route::CnRoutePolicy {
+            interface,
+            table,
+            priority,
+            mark,
+        };
+        let target_phase = match phase {
+            CliCnRoutePhase::Prepare => nodectl_sys_host::cn_route::CnRoutePhase::Prepare,
+            CliCnRoutePhase::Ready => nodectl_sys_host::cn_route::CnRoutePhase::Ready,
+            CliCnRoutePhase::Block => nodectl_sys_host::cn_route::CnRoutePhase::Block,
+        };
+        policy.reconcile(target_phase)?;
+        return Ok(());
+    }
 
     let app = Assembly::build(cli.config_dir, cli.state_dir)?;
     match cli.command {
-        Action::Schema => unreachable!(),
+        Action::Schema | Action::CnRoute { .. } => unreachable!(),
+        Action::Web { action } => match action {
+            WebAction::Status => {
+                let (cfg, _) = app.store.load_raw_inputs()?;
+                println!(
+                    "{}",
+                    nodectl_sys_host::web_provision::format_web_status(&cfg)
+                );
+            }
+            WebAction::Reveal => {
+                nodectl_sys_host::web_provision::reveal_initial_password()?;
+            }
+        },
         Action::Presets => {
             println!(
                 "{}",
@@ -479,6 +550,11 @@ fn run() -> Result<()> {
             token_file,
             acme_email,
             tls_mode,
+            warp,
+            cn_warp,
+            web_services,
+            vless_encryption,
+            distribution,
             execute,
         } => {
             let cloudflare_token = match token_file {
@@ -490,8 +566,6 @@ fn run() -> Result<()> {
             };
             let res = app.deploy.initialize_minimal(&SetupInitRequest {
                 domain,
-                admin_username: None,
-                admin_password: None,
                 preset,
                 reality_domain,
                 ipv4,
@@ -499,7 +573,13 @@ fn run() -> Result<()> {
                 cloudflare_token,
                 acme_email,
                 tls_mode: tls_mode.into(),
+                enable_warp: warp,
+                enable_cn_warp: cn_warp,
+                enable_web_services: web_services,
+                enable_vless_encryption: vless_encryption,
+                enable_distribution: distribution,
                 execute,
+                ..Default::default()
             })?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }

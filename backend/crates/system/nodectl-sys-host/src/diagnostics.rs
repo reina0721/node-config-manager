@@ -143,8 +143,13 @@ impl HostDiagnosticsRunner {
         let mut spec = CommandSpec::new(program, args.iter().copied())
             .with_timeout(Duration::from_secs(timeout_secs))
             .with_allow_non_zero(true);
+        let asset_dir = if Path::new("/var/lib/nodectl-cn-assets/current/geosite.dat").is_file() {
+            "/var/lib/nodectl-cn-assets/current"
+        } else {
+            "/usr/local/share/xray"
+        };
         spec.env
-            .push(("XRAY_LOCATION_ASSET".into(), "/usr/local/share/xray".into()));
+            .push(("XRAY_LOCATION_ASSET".into(), asset_dir.into()));
         match self.runner.run(&spec) {
             Ok(out) => (
                 out.exit_code,
@@ -236,16 +241,32 @@ impl HostDiagnosticsRunner {
         }
     }
 
-    fn probe_routes(&self, secrets: &[String]) -> DiagnosticProbeResult {
+    fn probe_routes(&self, config: Option<&Config>, secrets: &[String]) -> DiagnosticProbeResult {
         let started = Instant::now();
         let (c4, r4, e4) = self.run_captured("ip", &["-4", "route"], 10);
         let (c6, r6, e6) = self.run_captured("ip", &["-6", "route"], 10);
         let (cr, rr, er) = self.run_captured("ip", &["rule"], 10);
-        let has_default = r4.lines().any(|l| l.starts_with("default "));
-        let combined_out =
+        let default_lines: Vec<&str> = r4.lines().filter(|l| l.starts_with("default ")).collect();
+        let has_default = !default_lines.is_empty();
+        let warp_if = "usque0";
+        let cn_if = config
+            .and_then(|c| c.cn_warp.as_ref())
+            .map(|cw| cw.interface.as_str())
+            .unwrap_or("usque-cn0");
+        let default_hijacked = default_lines
+            .iter()
+            .any(|l| l.contains(&format!("dev {warp_if}")) || l.contains(&format!("dev {cn_if}")));
+        let mut combined_out =
             format!("=== ip -4 route ===\n{r4}\n=== ip -6 route ===\n{r6}\n=== ip rule ===\n{rr}");
+        if let Some(cw) = config.and_then(|c| c.cn_warp.as_ref())
+            && cw.enabled
+        {
+            let tbl = cw.routing_table.to_string();
+            let (_, rt4, _) = self.run_captured("ip", &["-4", "route", "show", "table", &tbl], 10);
+            combined_out.push_str(&format!("\n=== ip -4 route table {tbl} ===\n{rt4}"));
+        }
         let combined_err = format!("{e4}\n{e6}\n{er}").trim().to_owned();
-        let ok = c4 == 0 && has_default;
+        let ok = c4 == 0 && has_default && !default_hijacked;
         DiagnosticProbeResult {
             probe: DiagnosticProbeKind::Routes.as_str().into(),
             ok,
@@ -253,12 +274,16 @@ impl HostDiagnosticsRunner {
                 c4
             } else if c6 != 0 {
                 c6
+            } else if default_hijacked {
+                1
             } else {
                 cr
             },
             duration_ms: started.elapsed().as_millis() as u64,
-            summary: if has_default {
-                "IPv4 default route present".into()
+            summary: if default_hijacked {
+                "IPv4 default route hijacked by WARP tunnel interface".into()
+            } else if has_default {
+                "IPv4 default route present and not hijacked by WARP".into()
             } else {
                 "IPv4 default route missing or ip command unavailable".into()
             },
@@ -615,17 +640,181 @@ impl HostDiagnosticsRunner {
 
         let h2_ok = c_h2 == 0 && (h2_out.contains("HTTP/2 200") || h2_out.contains("HTTP/1.1 200"));
         let uds_ok = !cfg.distributes() || (c_uds == 0 && uds_out.contains("200"));
-        let ok = h2_ok && uds_ok;
+
+        // 4. Camouflage site & companion loopback probes when web_services is enabled
+        let web_cfg = cfg.web_services.as_ref().filter(|w| w.enabled);
+        let mut web_ok = true;
+        if let Some(web_cfg) = web_cfg {
+            let url_root = format!("https://{domain}:{https_port}/");
+            let (c_root, root_out, root_err) = self.run_captured(
+                "curl",
+                &[
+                    "--disable",
+                    "--silent",
+                    "--show-error",
+                    "--http2",
+                    "--tlsv1.3",
+                    "--max-time",
+                    "10",
+                    "--resolve",
+                    &resolve,
+                    &url_root,
+                ],
+                15,
+            );
+            let has_network_lab = c_root == 0 && root_out.contains("Network Lab");
+            out.push_str(&format!(
+                "=== Camouflage / (exit {c_root}, Network Lab={has_network_lab}) ===\n{root_err}\n"
+            ));
+
+            let url_ls = format!("https://{domain}:{https_port}/librespeed/");
+            let (c_ls, ls_out, ls_err) = self.run_captured(
+                "curl",
+                &[
+                    "--disable",
+                    "--silent",
+                    "--show-error",
+                    "--head",
+                    "--http2",
+                    "--tlsv1.3",
+                    "--max-time",
+                    "10",
+                    "--resolve",
+                    &resolve,
+                    &url_ls,
+                ],
+                15,
+            );
+            let ls_ok = c_ls == 0 && (ls_out.contains(" 200") || ls_out.contains("200 "));
+            out.push_str(&format!(
+                "=== HTTPS /librespeed/ (exit {c_ls}) ===\n{ls_out}{ls_err}\n"
+            ));
+
+            let url_getip = format!("https://{domain}:{https_port}/librespeed/getIP.php");
+            let (c_ip, ip_out, ip_err) = self.run_captured(
+                "curl",
+                &[
+                    "--disable",
+                    "--silent",
+                    "--show-error",
+                    "--head",
+                    "--http2",
+                    "--tlsv1.3",
+                    "--max-time",
+                    "10",
+                    "--resolve",
+                    &resolve,
+                    &url_getip,
+                ],
+                15,
+            );
+            let getip_blocked = c_ip == 0 && ip_out.contains("404");
+            out.push_str(&format!(
+                "=== HTTPS /librespeed/getIP.php (exit {c_ip}, 404={getip_blocked}) ===\n{ip_out}{ip_err}\n"
+            ));
+
+            let ls_loopback = format!("http://127.0.0.1:{}/empty.php", web_cfg.librespeed_port);
+            let (c_lsl, _, lsl_err) = self.run_captured(
+                "curl",
+                &[
+                    "--disable",
+                    "--silent",
+                    "--show-error",
+                    "--fail",
+                    "--max-time",
+                    "5",
+                    &ls_loopback,
+                ],
+                8,
+            );
+            out.push_str(&format!(
+                "=== Loopback LibreSpeed {ls_loopback} (exit {c_lsl}) ===\n{lsl_err}\n"
+            ));
+
+            let ol_loopback = format!(
+                "http://127.0.0.1:{}/api/public/settings",
+                web_cfg.openlist_port
+            );
+            let (c_oll, oll_out, oll_err) = self.run_captured(
+                "curl",
+                &[
+                    "--disable",
+                    "--silent",
+                    "--show-error",
+                    "--fail",
+                    "--max-time",
+                    "5",
+                    &ol_loopback,
+                ],
+                8,
+            );
+            let ol_loopback_ok = c_oll == 0 && oll_out.contains("\"code\":200");
+            out.push_str(&format!(
+                "=== Loopback OpenList {ol_loopback} (exit {c_oll}, code200={ol_loopback_ok}) ===\n{oll_err}\n"
+            ));
+
+            let reality_domain = cfg.node.reality_domain.trim();
+            let reality_resolve = format!("{reality_domain}:{https_port}:127.0.0.1");
+            let url_files = format!("https://{reality_domain}:{https_port}/api/public/settings");
+            let (c_files, files_out, files_err) = self.run_captured(
+                "curl",
+                &[
+                    "--disable",
+                    "--silent",
+                    "--show-error",
+                    "--http2",
+                    "--tlsv1.3",
+                    "--max-time",
+                    "10",
+                    "--resolve",
+                    &reality_resolve,
+                    &url_files,
+                ],
+                15,
+            );
+            let files_ok = c_files == 0 && files_out.contains("\"code\":200");
+            out.push_str(&format!(
+                "=== HTTPS OpenList {url_files} (exit {c_files}, code200={files_ok}) ===\n{files_err}\n"
+            ));
+
+            web_ok = has_network_lab
+                && ls_ok
+                && getip_blocked
+                && c_lsl == 0
+                && ol_loopback_ok
+                && files_ok;
+        }
+
+        // 5. REALITY TCP listener reachability check on loopback
+        let reality_port = cfg.ports.reality;
+        let reality_tcp_ok = std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], reality_port)),
+            Duration::from_secs(2),
+        )
+        .is_ok();
+        out.push_str(&format!(
+            "=== REALITY TCP 127.0.0.1:{reality_port} (reachable={reality_tcp_ok}) ===\n"
+        ));
+
+        let ok = h2_ok && uds_ok && web_ok && reality_tcp_ok;
         DiagnosticProbeResult {
             probe: DiagnosticProbeKind::LiveHandshake.as_str().into(),
             ok,
             exit_code: if ok { 0 } else { 1 },
             duration_ms: started.elapsed().as_millis() as u64,
             summary: format!(
-                "HTTPS/H2: {}, HTTP/3: {}, UDS /nodes/: {}",
+                "HTTPS/H2: {}, HTTP/3: {}, UDS /nodes/: {}, Web camouflage: {}, REALITY TCP: {}",
                 if h2_ok { "ok" } else { "failed" },
                 if c_h3 == 0 { "ok" } else { "n/a" },
-                if uds_ok { "ok" } else { "failed" }
+                if uds_ok { "ok" } else { "failed" },
+                if web_cfg.is_none() {
+                    "disabled"
+                } else if web_ok {
+                    "ok"
+                } else {
+                    "failed"
+                },
+                if reality_tcp_ok { "ok" } else { "failed" }
             ),
             stdout: Self::redact_and_cap(&out, secrets),
             stderr: String::new(),
@@ -767,7 +956,7 @@ impl HostDiagnosticsPort for HostDiagnosticsRunner {
             let res = match kind {
                 DiagnosticProbeKind::HostInfo => self.probe_host_info(config.as_ref(), &secrets),
                 DiagnosticProbeKind::Listeners => self.probe_listeners(&secrets),
-                DiagnosticProbeKind::Routes => self.probe_routes(&secrets),
+                DiagnosticProbeKind::Routes => self.probe_routes(config.as_ref(), &secrets),
                 DiagnosticProbeKind::SystemdUnits => {
                     self.probe_systemd_units(managed_units, &secrets)
                 }

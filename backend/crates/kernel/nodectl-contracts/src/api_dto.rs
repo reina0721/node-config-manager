@@ -313,7 +313,7 @@ pub struct SetupStatusResponse {
     pub detected_ipv6: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
 pub struct SetupInitRequest {
     pub domain: String,
     #[serde(default)]
@@ -334,6 +334,22 @@ pub struct SetupInitRequest {
     pub acme_email: Option<String>,
     #[serde(default)]
     pub tls_mode: TlsBootstrapMode,
+    #[serde(default)]
+    pub enable_warp: Option<bool>,
+    #[serde(default)]
+    pub enable_cn_warp: Option<bool>,
+    #[serde(default)]
+    pub enable_web_services: Option<bool>,
+    #[serde(default)]
+    pub enable_vless_encryption: Option<bool>,
+    #[serde(default)]
+    pub enable_distribution: Option<bool>,
+    #[serde(default)]
+    pub http_port: Option<u16>,
+    #[serde(default)]
+    pub https_port: Option<u16>,
+    #[serde(default)]
+    pub reality_port: Option<u16>,
     #[serde(default)]
     pub execute: bool,
 }

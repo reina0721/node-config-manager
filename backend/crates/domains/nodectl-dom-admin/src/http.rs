@@ -546,6 +546,20 @@ async fn handle_service_logs(
         .http
         .blocking
         .run(move || {
+            if let Some(diag) = &http.host_diagnostics_port {
+                let units = http.managed_units.managed_units();
+                let report = diag.read_logs(
+                    &format!("journal:{unit}"),
+                    lines_count,
+                    &http.store.config_dir,
+                    &http.store.state_dir,
+                    &units,
+                )?;
+                return Ok(ServiceLogsResponse {
+                    unit,
+                    lines: report.lines,
+                });
+            }
             let Some(systemd) = &http.systemd else {
                 return Ok(ServiceLogsResponse {
                     unit,

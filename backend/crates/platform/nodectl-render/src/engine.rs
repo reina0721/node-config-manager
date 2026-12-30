@@ -472,7 +472,14 @@ pub fn render_files(
         .map(|d| d.display().to_string())
         .unwrap_or_else(|| "/etc/usque".into());
 
-    let vars = BTreeMap::from([
+    let primary_domains: Vec<String> = c
+        .domains()
+        .into_iter()
+        .filter(|d| !fragments.exclude_primary_domains.iter().any(|ex| ex == d))
+        .collect();
+    let safe_logs = c.distribution.is_some() || fragments.force_safe_log_format;
+
+    let mut vars = BTreeMap::from([
         ("NGINX_USER", c.runtime.nginx_user.clone()),
         ("XRAY_USER", c.runtime.xray_user.clone()),
         ("LOG_ROOT", c.runtime.log_root.clone()),
@@ -509,14 +516,14 @@ pub fn render_files(
             },
         ),
         ("WEB_ROOT", c.website.root.clone()),
-        ("DOMAINS", c.domains().join(" ")),
+        ("DOMAINS", primary_domains.join(" ")),
         ("XHTTP_PATH", c.transport.xhttp.path.clone()),
         ("WS_PATH", c.transport.ws.path.clone()),
         ("XHTTP_SOCKET", c.transport.xhttp.socket.clone()),
         ("WS_SOCKET", c.transport.ws.socket.clone()),
         (
             "SHARE_LOG_FORMAT",
-            if c.distribution.is_some() {
+            if safe_logs {
                 "log_format node_safe '$remote_addr [$time_local] \"$request_method $uri\" $status $body_bytes_sent';".into()
             } else {
                 String::new()
@@ -524,7 +531,7 @@ pub fn render_files(
         ),
         (
             "SHARE_LOG_TYPE",
-            if c.distribution.is_some() {
+            if safe_logs {
                 "node_safe".into()
             } else {
                 String::new()
@@ -541,7 +548,7 @@ pub fn render_files(
         ),
         (
             "SHARE_ERROR",
-            if c.distribution.is_some() {
+            if safe_logs {
                 "error_log /dev/null;".into()
             } else {
                 String::new()
@@ -560,7 +567,7 @@ pub fn render_files(
         ("WEB_LIMITS", fragments.http_limits.join("\n    ")),
         ("WEB_ROUTES", fragments.server_locations.join("\n        ")),
         ("TRANSPORT_ROUTES", transport_blocks.join("\n")),
-        ("FILES_SERVER", fragments.extra_servers.join("\n")),
+        ("FILES_SERVER", String::new()),
         ("XRAY_BINARY", c.runtime.xray_binary.clone()),
         ("NGINX_BINARY", c.runtime.nginx_binary.clone()),
         ("USQUE_BINARY", c.runtime.usque_binary.clone()),
@@ -569,6 +576,12 @@ pub fn render_files(
         ("CN_UNIT", fragments.xray_unit_deps.join("\n")),
         ("CN_ASSETS", fragments.xray_unit_env.join("\n")),
     ]);
+
+    let mut rendered_extra_servers = fragments.extra_servers;
+    for tpl in &fragments.extra_server_templates {
+        rendered_extra_servers.push(render_template(tpl, &vars)?);
+    }
+    vars.insert("FILES_SERVER", rendered_extra_servers.join("\n"));
 
     let xray_json = render_xray(validated, contributors, template_version)?;
     let profiles_json = render_profiles(c, s)?;

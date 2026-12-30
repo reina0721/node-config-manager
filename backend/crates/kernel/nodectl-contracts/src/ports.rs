@@ -270,6 +270,38 @@ pub trait HostProvisionerPort: Send + Sync {
     ) -> Result<(), DomainError> {
         Ok(())
     }
+
+    /// Provision locked LibreSpeed + OpenList binaries, dedicated system accounts,
+    /// `/var/www/nodectl-services/current` camouflage static bundle, `/downloads/test.bin`,
+    /// `/etc/nodectl-services/librespeed.toml`, and OpenList loopback configuration.
+    fn provision_web_services(
+        &self,
+        _config: &Config,
+        _release_dir: &std::path::Path,
+        _release_id: &str,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    /// Wait for OpenList loopback readiness and mount its local storage directory idempotently.
+    fn initialize_web_services_post_start(&self, _config: &Config) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    /// Provision locked `usque` binary and register independent primary WARP / CN WARP credentials.
+    fn provision_warp_and_cn(&self, _config: &Config) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    /// Provision locked `geoip.dat` + `geosite.dat` and publish read-only copies to
+    /// `/var/lib/nodectl-cn-assets/current` for Xray CN routing.
+    fn provision_cn_geodata(
+        &self,
+        _config: &Config,
+        _release_dir: &std::path::Path,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
 }
 
 /// Narrow integration port for DNS record synchronization (Cloudflare) and ACME TLS issuance.
