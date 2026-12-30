@@ -142,9 +142,8 @@ impl Transaction<Prepared> {
         if let Some(prov) = provisioner
             && let Ok(rel_dir) = store.release_path(&self.release_id)
         {
-            // Ensure geodata & camouflage assets exist before testing Xray/Nginx configs.
+            // Ensure geodata exists before testing Xray config (read-only check never mutates live web bundles).
             prov.provision_cn_geodata(cfg, &rel_dir)?;
-            prov.provision_web_services(cfg, &rel_dir, &self.release_id)?;
 
             let xray_conf = rel_dir.join("xray.json");
             if xray_conf.is_file() && Path::new(&cfg.runtime.xray_binary).is_file() {
@@ -322,6 +321,15 @@ impl Transaction<Checked> {
         })?;
         atomic_write(&journal_path, &jbytes)?;
 
+        let rollback_and_clear = |ledger: &mut RollbackLedger| -> Result<(), DomainError> {
+            ledger.rollback()?;
+            if journal_path.exists() {
+                fs::remove_file(&journal_path)
+                    .map_err(|e| DomainError::io("clear transaction.json on rollback", e))?;
+            }
+            Ok(())
+        };
+
         // 3. Register LIFO rollback of inputs + release pointer BEFORE mutating them.
         if let (Some(old_toml), Some(old_secrets)) = prev_inputs {
             let cfg_dir = store.config_dir.clone();
@@ -338,7 +346,7 @@ impl Transaction<Checked> {
 
         // 4. Persist validated inputs & activate ALL rendered release systemd units.
         if let Err(err) = store.save_inputs(&self.validated) {
-            let _ = self.ledger.rollback();
+            let _ = rollback_and_clear(&mut self.ledger);
             return Err(err);
         }
 
@@ -348,6 +356,42 @@ impl Transaction<Checked> {
         if hooks.execute_host_units {
             // Prepare host prerequisites, install rendered Xray/Nginx/Console config files,
             // and install all rendered systemd/*.service units with LIFO rollback.
+            let prev_units = self
+                .previous_id
+                .as_deref()
+                .and_then(|pid| store.release_path(pid).ok())
+                .and_then(|dir| discover_release_units(&dir).ok())
+                .unwrap_or_default();
+
+            // Register deferred service reconcile BEFORE file/unit writes so LIFO rollback
+            // restores old config & unit files first, then reloads systemd and restarts
+            // previously active services (nginx last).
+            if let Some(sd_undo) = hooks.systemd.as_ref().map(Arc::clone)
+                && !prev_units.is_empty()
+            {
+                let mut prev_services: Vec<String> = prev_units
+                    .keys()
+                    .map(|f| f.trim_end_matches(".service").to_owned())
+                    .collect();
+                prev_services.sort_by_key(|s| if s == "nginx" { 1 } else { 0 });
+                let bootstrap_holding_443 = is_bootstrap_admin_holding_443();
+                self.ledger.push("reconcile-prev-services", move || {
+                    sd_undo.daemon_reload()?;
+                    for svc in &prev_services {
+                        if svc == "nginx" && cfg!(target_os = "linux") && bootstrap_holding_443 {
+                            continue;
+                        }
+                        let _ = sd_undo.reset_failed(svc);
+                        if svc == "nginx" {
+                            let _ = sd_undo.reload(svc).or_else(|_| sd_undo.restart(svc));
+                        } else {
+                            let _ = sd_undo.restart(svc);
+                        }
+                    }
+                    Ok(())
+                });
+            }
+
             if let Some(prov) = &hooks.provisioner
                 && let Ok(rel_dir) = store.release_path(&self.release_id)
             {
@@ -359,7 +403,7 @@ impl Transaction<Checked> {
                     .and_then(|()| prov.provision_web_services(cfg, &rel_dir, &self.release_id))
                     .and_then(|()| prov.provision_warp_and_cn(cfg))
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
 
@@ -386,7 +430,7 @@ impl Transaction<Checked> {
                         0o600,
                     )
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
 
@@ -398,7 +442,7 @@ impl Transaction<Checked> {
                         0o644,
                     )
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
 
@@ -411,19 +455,14 @@ impl Transaction<Checked> {
                         0o644,
                     )
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
 
                 let units = discover_release_units(&rel_dir)?;
-                let prev_units = self
-                    .previous_id
-                    .as_deref()
-                    .and_then(|pid| store.release_path(pid).ok())
-                    .and_then(|dir| discover_release_units(&dir).ok())
-                    .unwrap_or_default();
 
                 for (unit_file, content) in &units {
+                    let service_name = unit_file.trim_end_matches(".service").to_owned();
                     if let Some(prev_content) = prev_units.get(unit_file).cloned() {
                         let prov_undo = Arc::clone(prov);
                         let name_undo = unit_file.clone();
@@ -431,19 +470,29 @@ impl Transaction<Checked> {
                             .push(format!("restore-unit:{unit_file}"), move || {
                                 prov_undo.write_systemd_unit(&name_undo, &prev_content)
                             });
+                    } else if let Some(sd_undo) = hooks.systemd.as_ref().map(Arc::clone) {
+                        let svc_undo = service_name.clone();
+                        self.ledger
+                            .push(format!("stop-new-unit:{unit_file}"), move || {
+                                let _ = sd_undo.stop(&svc_undo);
+                                let _ = sd_undo.disable(&svc_undo);
+                                Ok(())
+                            });
                     }
                     if let Err(err) = prov.write_systemd_unit(unit_file, content) {
-                        let _ = self.ledger.rollback();
+                        let _ = rollback_and_clear(&mut self.ledger);
                         return Err(err);
                     }
-                    let service_name = unit_file.trim_end_matches(".service").to_owned();
                     activated_units.push(service_name);
                 }
             }
 
+            // Defer nginx activation until all upstream services (xray, share, librespeed, openlist, usque) are running.
+            activated_units.sort_by_key(|s| if s == "nginx" { 1 } else { 0 });
+
             if let Some(systemd) = systemd_ref {
                 if let Err(err) = systemd.daemon_reload() {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
                 let cfg = self.validated.config();
@@ -463,23 +512,8 @@ impl Transaction<Checked> {
                     // best-effort: clear stale failed state before activating unit.
                     let _ = systemd.reset_failed(svc);
                     if let Err(err) = systemd.enable(svc) {
-                        let _ = self.ledger.rollback();
+                        let _ = rollback_and_clear(&mut self.ledger);
                         return Err(err);
-                    }
-                    if let Some(sd_undo) = hooks.systemd.as_ref().map(Arc::clone) {
-                        let svc_undo = svc.clone();
-                        self.ledger.push(format!("restart-prev:{svc}"), move || {
-                            sd_undo.daemon_reload()?;
-                            // best-effort: clear failed counter before rollback restart.
-                            let _ = sd_undo.reset_failed(&svc_undo);
-                            if svc_undo == "nginx" {
-                                sd_undo
-                                    .reload(&svc_undo)
-                                    .or_else(|_| sd_undo.restart(&svc_undo))
-                            } else {
-                                sd_undo.restart(&svc_undo)
-                            }
-                        });
                     }
                     let activate_res = if svc == "nginx" {
                         systemd.reload(svc).or_else(|_| systemd.restart(svc))
@@ -487,7 +521,7 @@ impl Transaction<Checked> {
                         systemd.restart(svc)
                     };
                     if let Err(err) = activate_res {
-                        let _ = self.ledger.rollback();
+                        let _ = rollback_and_clear(&mut self.ledger);
                         return Err(err);
                     }
                 }
@@ -498,7 +532,7 @@ impl Transaction<Checked> {
                     && let Some(prov) = &hooks.provisioner
                     && let Err(err) = prov.initialize_web_services_post_start(cfg)
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
             }
@@ -510,7 +544,7 @@ impl Transaction<Checked> {
             match contributor.post_apply_health(self.validated.config()) {
                 Ok(mut list) => health_checks.append(&mut list),
                 Err(err) => {
-                    self.ledger.rollback()?;
+                    rollback_and_clear(&mut self.ledger)?;
                     return Err(err);
                 }
             }
@@ -519,13 +553,13 @@ impl Transaction<Checked> {
             match contributor.check(self.validated.config()) {
                 Ok(mut list) => health_checks.append(&mut list),
                 Err(err) => {
-                    self.ledger.rollback()?;
+                    rollback_and_clear(&mut self.ledger)?;
                     return Err(err);
                 }
             }
         }
         if let Some(failed) = health_checks.iter().find(|h| !h.ok) {
-            self.ledger.rollback()?;
+            rollback_and_clear(&mut self.ledger)?;
             return Err(DomainError::new(
                 ErrorCode::RuntimeFailed,
                 format!(
@@ -638,8 +672,8 @@ pub fn recover_interrupted(
                 restored_release = Some(prev.clone());
                 if let (Some(prov), Ok(rel_dir)) = (provisioner, store.release_path(prev)) {
                     for (rel_subpath, host_path, mode) in [
-                        ("nginx/nginx.conf", "/etc/nginx/nginx.conf", 0o644),
-                        ("xray/config.json", "/etc/xray/config.json", 0o600),
+                        ("nginx.conf", "/etc/nginx/nginx.conf", 0o644),
+                        ("xray.json", "/etc/xray/config.json", 0o600),
                     ] {
                         let artifact = rel_dir.join(rel_subpath);
                         if artifact.is_file()
@@ -653,10 +687,28 @@ pub fn recover_interrupted(
                         prov.write_systemd_unit(&unit_file, &content)?;
                         restored_units.push(unit_file.trim_end_matches(".service").to_owned());
                     }
+                    restored_units.sort_by_key(|s| if s == "nginx" { 1 } else { 0 });
                     if let Some(sd) = systemd {
+                        let recovered_cfg = store.load_raw_inputs().ok().map(|(c, _)| c);
+                        let bootstrap_holding_443 = is_bootstrap_admin_holding_443();
                         sd.daemon_reload()?;
                         for svc in &restored_units {
-                            sd.restart(svc)?;
+                            if let Some(cfg) = &recovered_cfg
+                                && cfg!(target_os = "linux")
+                                && optional_unit_missing_reason(cfg, svc).is_some()
+                            {
+                                continue;
+                            }
+                            if svc == "nginx" && cfg!(target_os = "linux") && bootstrap_holding_443
+                            {
+                                continue;
+                            }
+                            let _ = sd.reset_failed(svc);
+                            if svc == "nginx" {
+                                let _ = sd.reload(svc).or_else(|_| sd.restart(svc));
+                            } else {
+                                let _ = sd.restart(svc);
+                            }
                         }
                     }
                 }
@@ -984,7 +1036,19 @@ mod tests {
         assert_eq!(backups.len(), 1);
         assert_eq!(backups[0].2, "test-apply");
 
-        // Verify recover_interrupted clears transaction.json and unlocks normal mutations!
+        // Clean LIFO rollback removes transaction.json automatically so normal mutations resume.
+        assert!(store.lock().is_ok());
+
+        // Simulate a hard crash mid-apply leaving a dirty transaction.json behind, then verify
+        // recover_interrupted clears it and unlocks normal mutations.
+        let dirty = serde_json::to_vec(&TransactionJournal {
+            release: rel2,
+            previous: Some(rel1),
+            phase: "applying".into(),
+            backup_id: Some(backups[0].0.clone()),
+        })
+        .unwrap();
+        atomic_write(&store.state_dir.join("transaction.json"), &dirty).unwrap();
         assert!(store.lock().is_err());
         let report = recover_interrupted(&store, Some(prov.as_ref()), None).unwrap();
         assert!(report.recovered);

@@ -191,7 +191,7 @@ impl HostDiagnosticsRunner {
             ("nodectl", "/usr/local/bin/nodectl", &["--version"][..]),
             ("nginx", nginx_bin, &["-V"][..]),
             ("xray", xray_bin, &["version"][..]),
-            ("usque", usque_bin, &["--version"][..]),
+            ("usque", usque_bin, &["version"][..]),
             ("curl", "curl", &["--version"][..]),
         ] {
             let (code, s_out, s_err) = self.run_captured(bin, args, 10);
@@ -248,14 +248,15 @@ impl HostDiagnosticsRunner {
         let (cr, rr, er) = self.run_captured("ip", &["rule"], 10);
         let default_lines: Vec<&str> = r4.lines().filter(|l| l.starts_with("default ")).collect();
         let has_default = !default_lines.is_empty();
-        let warp_if = "usque0";
         let cn_if = config
             .and_then(|c| c.cn_warp.as_ref())
             .map(|cw| cw.interface.as_str())
-            .unwrap_or("usque-cn0");
-        let default_hijacked = default_lines
-            .iter()
-            .any(|l| l.contains(&format!("dev {warp_if}")) || l.contains(&format!("dev {cn_if}")));
+            .unwrap_or("warp-cn");
+        let default_hijacked = default_lines.iter().any(|l| {
+            l.contains("dev tun0")
+                || l.contains("dev usque0")
+                || l.contains(&format!("dev {cn_if}"))
+        });
         let mut combined_out =
             format!("=== ip -4 route ===\n{r4}\n=== ip -6 route ===\n{r6}\n=== ip rule ===\n{rr}");
         if let Some(cw) = config.and_then(|c| c.cn_warp.as_ref())
@@ -713,7 +714,10 @@ impl HostDiagnosticsRunner {
                 "=== HTTPS /librespeed/getIP.php (exit {c_ip}, 404={getip_blocked}) ===\n{ip_out}{ip_err}\n"
             ));
 
-            let ls_loopback = format!("http://127.0.0.1:{}/empty.php", web_cfg.librespeed_port);
+            let ls_loopback = format!(
+                "http://127.0.0.1:{}/librespeed/empty.php",
+                web_cfg.librespeed_port
+            );
             let (c_lsl, _, lsl_err) = self.run_captured(
                 "curl",
                 &[

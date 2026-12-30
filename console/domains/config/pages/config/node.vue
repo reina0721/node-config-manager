@@ -66,9 +66,9 @@ const ALL_SECTIONS: ReadonlyArray<{ id: SectionId; category: string; icon: strin
   { id: 'distribution', category: 'clients', icon: 'download', fields: ['distribution.enabled'] },
   { id: 'auth_portal', category: 'clients', icon: 'key', fields: ['auth_portal.root_domain', 'auth_portal.prefix'] },
   { id: 'warp', category: 'addons', icon: 'shield', fields: ['warp.enabled', 'warp.config_file', 'warp.take_over_default_route'] },
-  { id: 'cn_warp', category: 'addons', icon: 'network', fields: ['cn_warp.enabled', 'cn_warp.interface', 'cn_warp.routing_table', 'cn_warp.rule_priority', 'cn_warp.socket_mark', 'cn_warp.geodata_dir'] },
+  { id: 'cn_warp', category: 'addons', icon: 'network', fields: ['cn_warp.enabled', 'cn_warp.interface', 'cn_warp.config_file', 'cn_warp.routing_table', 'cn_warp.rule_priority', 'cn_warp.socket_mark', 'cn_warp.geodata_dir'] },
   { id: 'website', category: 'addons', icon: 'layout-grid', fields: ['website.root', 'website.reserved_paths'] },
-  { id: 'web_services', category: 'addons', icon: 'layers', fields: ['web_services.enabled', 'web_services.librespeed_port', 'web_services.openlist_port', 'web_services.download_size_mib'] },
+  { id: 'web_services', category: 'addons', icon: 'layers', fields: ['web_services.enabled', 'web_services.librespeed_port', 'web_services.openlist_port', 'web_services.download_size_mib', 'web_services.openlist_data_dir', 'web_services.openlist_files_dir'] },
   { id: 'policy', category: 'addons', icon: 'lock', fields: ['policy.protect_default_route', 'policy.require_tls13', 'policy.require_http2', 'policy.require_http3'] },
 ]
 
@@ -156,16 +156,21 @@ const isDirty = computed(() => {
   return JSON.stringify(draft.value) !== JSON.stringify(baseline.value)
 })
 
+const loadedRevision = ref<string | null>(null)
+
 watch(
   () => query.data.value,
   (val) => {
     if (!val) return
     if (draft.value && isDirty.value) {
-      staleOnDisk.value = true
+      if (loadedRevision.value && val.revision !== loadedRevision.value) {
+        staleOnDisk.value = true
+      }
       return
     }
     draft.value = deepClone(val.config)
     baseline.value = deepClone(val.config)
+    loadedRevision.value = val.revision
     rawJsonText.value = JSON.stringify(val.config, null, 2)
     staleOnDisk.value = false
     previewResult.value = null
@@ -249,6 +254,7 @@ function resetDraft() {
   if (!query.data.value) return
   draft.value = deepClone(query.data.value.config)
   baseline.value = deepClone(query.data.value.config)
+  loadedRevision.value = query.data.value.revision
   rawJsonText.value = JSON.stringify(query.data.value.config, null, 2)
   staleOnDisk.value = false
   previewResult.value = null
@@ -306,6 +312,43 @@ const fingerprintText = computed({
 
 function toggleOptionalBlock(block: 'vless' | 'cn_warp' | 'web_services' | 'distribution' | 'auth_portal', enable: boolean) {
   if (!draft.value) return
+  if (block === 'cn_warp') {
+    const existing = draft.value.cn_warp ?? (baseline.value?.cn_warp ? deepClone(baseline.value.cn_warp) : null)
+    if (existing) {
+      draft.value.cn_warp = { ...existing, enabled: enable }
+    } else if (enable) {
+      draft.value.cn_warp = {
+        enabled: true,
+        interface: 'warp-cn',
+        config_file: '/etc/usque-cn/config.json',
+        routing_table: 5271,
+        rule_priority: 15271,
+        socket_mark: 5271,
+        geodata_dir: '/var/lib/nodectl-geodata/202612290344',
+      }
+    } else {
+      draft.value.cn_warp = null
+    }
+    return
+  }
+  if (block === 'web_services') {
+    const existing = draft.value.web_services ?? (baseline.value?.web_services ? deepClone(baseline.value.web_services) : null)
+    if (existing) {
+      draft.value.web_services = { ...existing, enabled: enable }
+    } else if (enable) {
+      draft.value.web_services = {
+        enabled: true,
+        librespeed_port: 8989,
+        openlist_port: 5244,
+        openlist_data_dir: '/var/lib/nodectl-openlist',
+        openlist_files_dir: '/var/lib/nodectl-openlist-files',
+        download_size_mib: 256,
+      }
+    } else {
+      draft.value.web_services = null
+    }
+    return
+  }
   if (!enable) {
     draft.value[block] = null
     return
@@ -313,26 +356,6 @@ function toggleOptionalBlock(block: 'vless' | 'cn_warp' | 'web_services' | 'dist
   if (block === 'vless') draft.value.vless = { encryption: true }
   else if (block === 'distribution') draft.value.distribution = { enabled: true }
   else if (block === 'auth_portal') draft.value.auth_portal = { root_domain: draft.value.node.domain, prefix: 'auth' }
-  else if (block === 'cn_warp') {
-    draft.value.cn_warp = {
-      enabled: true,
-      interface: 'warp-cn',
-      config_file: '/etc/usque-cn/config.json',
-      routing_table: 5271,
-      rule_priority: 15271,
-      socket_mark: 5271,
-      geodata_dir: '/var/lib/nodectl-geodata/202612290344',
-    }
-  } else if (block === 'web_services') {
-    draft.value.web_services = {
-      enabled: true,
-      librespeed_port: 8989,
-      openlist_port: 5244,
-      openlist_data_dir: '/var/lib/nodectl-openlist',
-      openlist_files_dir: '/var/lib/nodectl-openlist-files',
-      download_size_mib: 256,
-    }
-  }
 }
 
 function ensurePolicyBlock() {
@@ -376,6 +399,7 @@ async function onPreflightCheck() {
 
 async function onConfirmApply() {
   if (!previewResult.value) return
+  const appliedSnapshot = draft.value ? deepClone(draft.value) : null
   busy.value = true
   try {
     const task = await applyNodeConfig({
@@ -392,14 +416,16 @@ async function onConfirmApply() {
           t('config.node.applyFailedTitle'),
           failedStep || status.message || status.error || undefined,
         )
-      } else if (status.ok === true) {
-        baseline.value = draft.value ? deepClone(draft.value) : null
+      } else if (status.ok === true && appliedSnapshot) {
+        baseline.value = appliedSnapshot
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['nodectl', 'config'] }),
         queryClient.invalidateQueries({ queryKey: ['nodectl', 'config-revisions'] }),
         queryClient.invalidateQueries({ queryKey: ['nodectl', 'overview'] }),
       ])
+    }).catch((err: unknown) => {
+      reportApiErrorToast(err)
     })
   } catch (err) {
     reportApiErrorToast(err)
@@ -679,10 +705,8 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
                   <DkSwitch v-model="draft.warp.enabled" :aria-label="t('config.node.warpEnabledLabel')" />
                 </DkSettingRow>
                 <DkSettingRow :title="t('config.node.field.warpConfigFile')" :description="t('config.node.immutableBoundaryDesc')">
-                  <div class="nc-field-ctrl">
-                    <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-                    <DkField :model-value="draft.warp.config_file" readonly disabled />
-                  </div>
+                  <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+                  <DkField :model-value="draft.warp.config_file" readonly />
                 </DkSettingRow>
                 <DkSettingRow :title="t('config.node.field.warpTakeOver')">
                   <DkSwitch v-model="draft.warp.take_over_default_route" :aria-label="t('config.node.field.warpTakeOver')" />
@@ -694,16 +718,14 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
                 <DkSettingRow :title="t('config.node.field.cnWarpEnabled')">
                   <DkSwitch :model-value="Boolean(draft.cn_warp?.enabled)" :aria-label="t('config.node.field.cnWarpEnabled')" @update:model-value="v => toggleOptionalBlock('cn_warp', v)" />
                 </DkSettingRow>
-                <template v-if="draft.cn_warp">
+                <template v-if="draft.cn_warp?.enabled">
                   <DkSettingRow :title="t('config.node.field.cnWarpIface')"><DkField v-model="draft.cn_warp.interface" /></DkSettingRow>
-                  <DkSettingRow :title="t('config.node.field.cnWarpTable')"><DkField :model-value="String(draft.cn_warp.routing_table)" type="number" @update:model-value="v => { if (draft?.cn_warp) draft.cn_warp.routing_table = Number(v) || 5271 }" /></DkSettingRow>
-                  <DkSettingRow :title="t('config.node.field.cnWarpPriority')"><DkField :model-value="String(draft.cn_warp.rule_priority)" type="number" @update:model-value="v => { if (draft?.cn_warp) draft.cn_warp.rule_priority = Number(v) || 15271 }" /></DkSettingRow>
-                  <DkSettingRow :title="t('config.node.field.cnWarpMark')"><DkField :model-value="String(draft.cn_warp.socket_mark)" type="number" @update:model-value="v => { if (draft?.cn_warp) draft.cn_warp.socket_mark = Number(v) || 5271 }" /></DkSettingRow>
+                  <DkSettingRow :title="t('config.node.field.cnWarpTable')"><DkField :model-value="String(draft.cn_warp.routing_table)" type="number" @update:model-value="v => { const n = Number(v); if (draft?.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.routing_table = n }" /></DkSettingRow>
+                  <DkSettingRow :title="t('config.node.field.cnWarpPriority')"><DkField :model-value="String(draft.cn_warp.rule_priority)" type="number" @update:model-value="v => { const n = Number(v); if (draft?.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.rule_priority = n }" /></DkSettingRow>
+                  <DkSettingRow :title="t('config.node.field.cnWarpMark')"><DkField :model-value="String(draft.cn_warp.socket_mark)" type="number" @update:model-value="v => { const n = Number(v); if (draft?.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.socket_mark = n }" /></DkSettingRow>
                   <DkSettingRow :title="t('config.node.field.cnWarpGeodata')" :description="t('config.node.immutableBoundaryDesc')">
-                    <div class="nc-field-ctrl">
-                      <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-                      <DkField :model-value="draft.cn_warp.geodata_dir" readonly disabled />
-                    </div>
+                    <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+                    <DkField :model-value="draft.cn_warp.geodata_dir" readonly />
                   </DkSettingRow>
                 </template>
               </DkSettingGroup>
@@ -711,16 +733,12 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
               <!-- 11. website -->
               <DkSettingGroup v-else-if="activeSection === 'website'" icon="layout-grid" :title="t('config.node.sec.website')">
                 <DkSettingRow :title="t('config.node.websiteRootLabel')" :description="t('config.node.immutableBoundaryDesc')">
-                  <div class="nc-field-ctrl">
-                    <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-                    <DkField :model-value="draft.website.root" readonly disabled />
-                  </div>
+                  <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+                  <DkField :model-value="draft.website.root" readonly />
                 </DkSettingRow>
                 <DkSettingRow :title="t('config.node.field.reservedPaths')" :description="t('config.node.immutableBoundaryDesc')">
-                  <div class="nc-field-ctrl">
-                    <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-                    <DkField :model-value="reservedPathsText" readonly disabled />
-                  </div>
+                  <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+                  <DkField :model-value="reservedPathsText" readonly />
                 </DkSettingRow>
               </DkSettingGroup>
 
@@ -734,27 +752,23 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
                 <DkSettingRow :title="t('config.node.field.webServicesEnabled')" :description="t('config.node.field.webServicesEnabledDesc')">
                   <DkSwitch :model-value="Boolean(draft.web_services?.enabled)" :aria-label="t('config.node.field.webServicesEnabled')" @update:model-value="v => toggleOptionalBlock('web_services', v)" />
                 </DkSettingRow>
-                <template v-if="draft.web_services">
+                <template v-if="draft.web_services?.enabled">
                   <DkSettingRow :title="t('config.node.field.librespeedPort')" :description="t('config.node.field.librespeedPortDesc')">
-                    <DkField :model-value="String(draft.web_services.librespeed_port)" type="number" @update:model-value="v => { if (draft?.web_services) draft.web_services.librespeed_port = Number(v) || 8989 }" />
+                    <DkField :model-value="String(draft.web_services.librespeed_port)" type="number" @update:model-value="v => { const n = Number(v); if (draft?.web_services && v !== '' && Number.isFinite(n)) draft.web_services.librespeed_port = n }" />
                   </DkSettingRow>
                   <DkSettingRow :title="t('config.node.field.openlistPort')" :description="t('config.node.field.openlistPortDesc')">
-                    <DkField :model-value="String(draft.web_services.openlist_port)" type="number" @update:model-value="v => { if (draft?.web_services) draft.web_services.openlist_port = Number(v) || 5244 }" />
+                    <DkField :model-value="String(draft.web_services.openlist_port)" type="number" @update:model-value="v => { const n = Number(v); if (draft?.web_services && v !== '' && Number.isFinite(n)) draft.web_services.openlist_port = n }" />
                   </DkSettingRow>
                   <DkSettingRow :title="t('config.node.field.downloadSize')" :description="t('config.node.field.downloadSizeDesc')">
-                    <DkField :model-value="String(draft.web_services.download_size_mib)" type="number" @update:model-value="v => { if (draft?.web_services) draft.web_services.download_size_mib = Number(v) || 256 }" />
+                    <DkField :model-value="String(draft.web_services.download_size_mib)" type="number" @update:model-value="v => { const n = Number(v); if (draft?.web_services && v !== '' && Number.isFinite(n)) draft.web_services.download_size_mib = n }" />
                   </DkSettingRow>
                   <DkSettingRow :title="t('config.node.field.openlistDataDir')" :description="t('config.node.immutableBoundaryDesc')">
-                    <div class="nc-field-ctrl">
-                      <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-                      <DkField :model-value="draft.web_services.openlist_data_dir" readonly disabled />
-                    </div>
+                    <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+                    <DkField :model-value="draft.web_services.openlist_data_dir" readonly />
                   </DkSettingRow>
                   <DkSettingRow :title="t('config.node.field.openlistFilesDir')" :description="t('config.node.immutableBoundaryDesc')">
-                    <div class="nc-field-ctrl">
-                      <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-                      <DkField :model-value="draft.web_services.openlist_files_dir" readonly disabled />
-                    </div>
+                    <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+                    <DkField :model-value="draft.web_services.openlist_files_dir" readonly />
                   </DkSettingRow>
                 </template>
               </DkSettingGroup>
