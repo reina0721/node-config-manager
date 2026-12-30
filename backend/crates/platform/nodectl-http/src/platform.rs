@@ -131,6 +131,7 @@ impl HttpRuntime {
         let admin_dir = store.state_dir.join("admin");
         let shutdown = ShutdownCoordinator::new();
         let blocking = BlockingPool::new(shutdown.clone());
+        let auth = Mutex::new(AdminAuth::load_from_store(&store));
         Self {
             jobs: Mutex::new(JobRunner::load(admin_dir.clone())),
             audit: AuditLog::new(admin_dir),
@@ -159,7 +160,7 @@ impl HttpRuntime {
             static_csp: None,
             shutdown,
             blocking,
-            auth: Mutex::new(AdminAuth::default()),
+            auth,
             meter: Mutex::new(HostMeter::default()),
             plans: Mutex::new(PlanCache::default()),
         }
@@ -295,8 +296,12 @@ impl OpenApiComposer {
 
 fn is_local_only_path(subpath: &str) -> bool {
     let p = subpath.trim_start_matches('/');
-    matches!(p, "login" | "logout" | "session" | "unlock" | "openapi")
-        || p.starts_with("setup/")
+    matches!(
+        p,
+        "login" | "logout" | "session" | "unlock" | "lock" | "health" | "openapi"
+    ) || p.starts_with("setup/")
+        || p == "sessions"
+        || p.starts_with("sessions/")
         || p == "fleet"
         || p.starts_with("fleet/")
         || p.starts_with("peer/")

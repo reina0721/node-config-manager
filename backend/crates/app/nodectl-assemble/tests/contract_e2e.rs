@@ -1418,3 +1418,269 @@ async fn config_preset_defaults_enforces_step_up_and_preserves_host_identity() {
     assert_eq!(st_unknown, 404);
     assert_eq!(unknown_resp["error"], "not_found");
 }
+
+#[tokio::test]
+async fn wave1_auth_persistence_sliding_sudo_redaction_and_telemetry_e2e() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let state_dir = tmp.path().join("state");
+    let app = Assembly::build(cfg_dir.clone(), state_dir.clone()).unwrap();
+    let seed = PresetSeed {
+        domain: "node.example.com".into(),
+        reality_domain: "files.example.com".into(),
+        ipv4: "203.0.113.42".into(),
+        ipv6: "2001:db8::42".into(),
+        enable_warp: false,
+        enable_cn_warp: false,
+        enable_web_services: false,
+        enable_distribution: false,
+        enable_shared_console: true,
+        enable_vless_encryption: true,
+    };
+    app.deploy
+        .initialize_from_preset(Some("dmit"), &seed, true)
+        .unwrap();
+    app.admin_set_account("operator_one", "StrongPass123!")
+        .unwrap();
+
+    let (router, _shutdown) = app.admin_router("same-host".into(), true, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    async fn http_req(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> (u16, Vec<(String, String)>, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let payload = body.unwrap_or("");
+        let mut req =
+            format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if body.is_some() {
+            req.push_str("Content-Type: application/json\r\n");
+            req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+        }
+        req.push_str("\r\n");
+        req.push_str(payload);
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        let (head, body_str) = text.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.lines();
+        let status: u16 = lines
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let hdrs = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            .collect();
+        let json_val: Value = serde_json::from_str(body_str.trim()).unwrap_or(json!({}));
+        (status, hdrs, json_val)
+    }
+
+    // 1. Public GET /nc/api/health succeeds unauthenticated.
+    let (st_health, _, health) = http_req(addr, "GET", "/nc/api/health", &[], None).await;
+    assert_eq!(st_health, 200);
+    assert_eq!(health["ok"], true);
+    assert_eq!(health["version"], env!("CARGO_PKG_VERSION"));
+
+    // 2. Unauthenticated GET /nc/api/setup/status returns 200 OK without leaking host secrets/domain.
+    let (st_setup, _, setup) = http_req(addr, "GET", "/nc/api/setup/status", &[], None).await;
+    assert_eq!(st_setup, 200);
+    assert_eq!(setup["configured"], true);
+    assert!(setup["current_domain"].is_null());
+
+    // 3. Login with remember_me=true emits Max-Age=2592000 and real username.
+    let (st_login, hdrs_login, login) = http_req(
+        addr,
+        "POST",
+        "/nc/api/login",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("User-Agent", "Wave1TestBrowser/1.0"),
+        ],
+        Some(
+            &serde_json::to_string(&json!({
+                "username": "operator_one",
+                "password": "StrongPass123!",
+                "remember_me": true
+            }))
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(st_login, 200);
+    assert_eq!(login["expires_in"], 2_592_000);
+    let set_cookie = hdrs_login
+        .iter()
+        .find(|(k, _)| k == "set-cookie")
+        .unwrap()
+        .1
+        .clone();
+    assert!(set_cookie.contains("Max-Age=2592000"));
+    let cookie = set_cookie.split(';').next().unwrap().to_owned();
+    let csrf = login["csrf"].as_str().unwrap().to_owned();
+
+    // 4. GET /nc/api/session reports real username, remember_me, sudo_mode, sudo_ttl_secs.
+    let (st_sess, _, sess) =
+        http_req(addr, "GET", "/nc/api/session", &[("Cookie", &cookie)], None).await;
+    assert_eq!(st_sess, 200);
+    assert_eq!(sess["username"], "operator_one");
+    assert_eq!(sess["remember_me"], true);
+    assert_eq!(sess["sudo_mode"], "sensitive");
+    assert_eq!(sess["sudo_ttl_secs"], 1800);
+    assert_eq!(sess["unlocked"], false);
+
+    // 5. GET /nc/api/versions/last-result returns 200 OK with explicit result: null.
+    let (st_lr, _, lr) = http_req(
+        addr,
+        "GET",
+        "/nc/api/versions/last-result",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_lr, 200);
+    assert_eq!(lr["has_result"], false);
+    assert!(lr.as_object().unwrap().contains_key("result"));
+    assert!(lr["result"].is_null());
+
+    // 6. GET /nc/api/xray redacts sensitive fields when locked.
+    let (st_xray_locked, _, xray_locked) =
+        http_req(addr, "GET", "/nc/api/xray", &[("Cookie", &cookie)], None).await;
+    assert_eq!(st_xray_locked, 200);
+    assert_eq!(xray_locked["redacted"], true);
+    let xray_locked_str = serde_json::to_string(&xray_locked["configuration"]).unwrap();
+    assert!(xray_locked_str.contains("***REDACTED***"));
+
+    // 7. POST /nc/api/unlock enables server-bound sudo; GET /nc/api/xray is now unredacted.
+    let (st_unlock, _, unlock) = http_req(
+        addr,
+        "POST",
+        "/nc/api/unlock",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(r#"{"password":"StrongPass123!"}"#),
+    )
+    .await;
+    assert_eq!(st_unlock, 200);
+    assert_eq!(unlock["expires_in"], 1800);
+
+    let (st_xray_open, _, xray_open) =
+        http_req(addr, "GET", "/nc/api/xray", &[("Cookie", &cookie)], None).await;
+    assert_eq!(st_xray_open, 200);
+    assert_eq!(xray_open["redacted"], false);
+
+    // 8. Simulate server restart on the SAME state_dir: session AND sudo MUST survive!
+    let restarted_app = Assembly::build(cfg_dir, state_dir).unwrap();
+    let (restarted_router, _restarted_shutdown) =
+        restarted_app.admin_router("same-host".into(), true, None);
+    let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr2 = listener2.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener2, restarted_router).await.unwrap();
+    });
+
+    let (st_sess2, _, sess2) = http_req(
+        addr2,
+        "GET",
+        "/nc/api/session",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_sess2, 200);
+    assert_eq!(sess2["unlocked"], true);
+    assert_eq!(sess2["username"], "operator_one");
+
+    // Step-Up write works WITHOUT X-Unlock-Ticket after restart via server-bound sudo_until!
+    let (st_pol, _, pol) = http_req(
+        addr2,
+        "POST",
+        "/nc/api/panel/auth-policy",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(r#"{"sudo_mode":"sensitive","sudo_ttl_secs":3600}"#),
+    )
+    .await;
+    assert_eq!(st_pol, 200);
+    assert_eq!(pol["sudo_ttl_secs"], 3600);
+
+    // 9. GET /nc/api/sessions & GET /nc/api/overview/telemetry & GET /nc/api/panel
+    let (st_list, _, list) = http_req(
+        addr2,
+        "GET",
+        "/nc/api/sessions",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_list, 200);
+    assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(list["sessions"][0]["current"], true);
+
+    let (st_tel, _, tel) = http_req(
+        addr2,
+        "GET",
+        "/nc/api/overview/telemetry",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_tel, 200);
+    assert_eq!(tel["interval_secs"], 5);
+    assert!(!tel["samples"].as_array().unwrap().is_empty());
+
+    let (st_panel, _, panel) =
+        http_req(addr2, "GET", "/nc/api/panel", &[("Cookie", &cookie)], None).await;
+    assert_eq!(st_panel, 200);
+    assert_eq!(panel["username"], "operator_one");
+    assert_eq!(panel["active_sessions"], 1);
+    assert_eq!(panel["auth_policy"]["sudo_ttl_secs"], 3600);
+
+    // 10. POST /nc/api/lock immediately clears sudo.
+    let (st_lock, _, _) = http_req(
+        addr2,
+        "POST",
+        "/nc/api/lock",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st_lock, 200);
+    let (st_sess3, _, sess3) = http_req(
+        addr2,
+        "GET",
+        "/nc/api/session",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_sess3, 200);
+    assert_eq!(sess3["unlocked"], false);
+}

@@ -39,6 +39,12 @@ pub struct TaskResponse {
     pub job: String,
 }
 
+pub use crate::auth::{
+    AuthPolicy, DEFAULT_REMEMBER_IDLE_SECS, DEFAULT_REMEMBER_LIFETIME_SECS,
+    DEFAULT_SESSION_IDLE_SECS, DEFAULT_SESSION_LIFETIME_SECS, DEFAULT_SUDO_TTL_SECS,
+    MAX_SUDO_TTL_SECS, MIN_SUDO_TTL_SECS, SessionInfo, SudoMode,
+};
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
 pub struct LoginRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,6 +53,8 @@ pub struct LoginRequest {
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember_me: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -63,6 +71,14 @@ pub struct SessionResponse {
     pub idle_timeout: u64,
     pub unlocked: bool,
     pub unlock_expires_in: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember_me: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sudo_mode: Option<SudoMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sudo_ttl_secs: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
@@ -280,6 +296,12 @@ pub struct PanelStatusResponse {
     pub subscription_access: Value,
     pub browser_access: bool,
     pub browser_ttl: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub auth_policy: AuthPolicy,
+    #[serde(default)]
+    pub active_sessions: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -289,6 +311,8 @@ pub struct XraySnapshotResponse {
     pub encrypted: bool,
     pub browser_access: bool,
     pub managed_routing: bool,
+    #[serde(default)]
+    pub redacted: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]

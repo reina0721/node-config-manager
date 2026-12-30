@@ -1,3 +1,7 @@
+use nodectl_contracts::api_dto::{
+    AuthPolicy, DEFAULT_SESSION_IDLE_SECS, DEFAULT_SESSION_LIFETIME_SECS, DEFAULT_SUDO_TTL_SECS,
+    MAX_SUDO_TTL_SECS, MIN_SUDO_TTL_SECS, SessionInfo, SudoMode,
+};
 use nodectl_kernel::{
     DomainError, ErrorCode, digest_bytes,
     fs_atomic::{atomic_write, check_private, private_dir},
@@ -18,16 +22,19 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
-pub const SESSION_LIFETIME: u64 = 28_800;
-pub const SESSION_IDLE_TIMEOUT: u64 = 900;
-pub const STEP_UP_LIFETIME: u64 = 300;
+pub const SESSION_LIFETIME: u64 = DEFAULT_SESSION_LIFETIME_SECS;
+pub const SESSION_IDLE_TIMEOUT: u64 = DEFAULT_SESSION_IDLE_SECS;
+pub const STEP_UP_LIFETIME: u64 = DEFAULT_SUDO_TTL_SECS;
 pub const SETUP_CLAIM_TTL: u64 = 1800;
 pub const LOGIN_BUCKET_LRU_CAPACITY: usize = 64;
 const PBKDF2_ITERATIONS: u32 = 120_000;
-const MAX_SESSIONS: usize = 5;
+const MAX_SESSIONS: usize = 16;
 const MAX_ATTEMPTS_PER_MINUTE: usize = 10;
 const LOGIN_BUCKET_CAPACITY: f64 = MAX_ATTEMPTS_PER_MINUTE as f64;
 const LOGIN_REFILL_PER_MS: f64 = LOGIN_BUCKET_CAPACITY / 60_000.0;
+const SEEN_FLUSH_DEBOUNCE_SECS: u64 = 60;
+const MAX_POLICY_LIFETIME_SECS: u64 = 31_536_000;
+const MIN_POLICY_IDLE_SECS: u64 = 60;
 
 tokio::task_local! {
     static TASK_CLIENT_IP: Option<IpAddr>;
@@ -225,6 +232,61 @@ fn read_account(store: &ReleaseStore) -> Result<AccountFile, DomainError> {
 
 pub fn has_admin_account(store: &ReleaseStore) -> bool {
     admin_dir(store).join("account.json").is_file()
+}
+
+pub fn account_username(store: &ReleaseStore) -> Option<String> {
+    read_account(store).ok().map(|a| a.username)
+}
+
+pub fn validate_auth_policy(policy: &AuthPolicy) -> Result<(), DomainError> {
+    if !(MIN_SUDO_TTL_SECS..=MAX_SUDO_TTL_SECS).contains(&policy.sudo_ttl_secs) {
+        return Err(DomainError::validation(format!(
+            "sudo_ttl_secs must be between {MIN_SUDO_TTL_SECS} and {MAX_SUDO_TTL_SECS}"
+        )));
+    }
+    if policy.session_idle_secs < MIN_POLICY_IDLE_SECS
+        || policy.session_lifetime_secs < policy.session_idle_secs
+        || policy.session_lifetime_secs > MAX_POLICY_LIFETIME_SECS
+    {
+        return Err(DomainError::validation(
+            "session_idle_secs and session_lifetime_secs must satisfy 60 <= idle <= lifetime <= 31536000",
+        ));
+    }
+    if policy.remember_idle_secs < MIN_POLICY_IDLE_SECS
+        || policy.remember_lifetime_secs < policy.remember_idle_secs
+        || policy.remember_lifetime_secs > MAX_POLICY_LIFETIME_SECS
+    {
+        return Err(DomainError::validation(
+            "remember_idle_secs and remember_lifetime_secs must satisfy 60 <= idle <= lifetime <= 31536000",
+        ));
+    }
+    Ok(())
+}
+
+pub fn load_auth_policy(store: &ReleaseStore) -> AuthPolicy {
+    let path = admin_dir(store).join("auth-policy.json");
+    if !path.is_file() {
+        return AuthPolicy::default();
+    }
+    if check_private(&path, false).is_err() {
+        return AuthPolicy::default();
+    }
+    fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<AuthPolicy>(&bytes).ok())
+        .filter(|p| validate_auth_policy(p).is_ok())
+        .unwrap_or_default()
+}
+
+pub fn save_auth_policy(store: &ReleaseStore, policy: &AuthPolicy) -> Result<(), DomainError> {
+    validate_auth_policy(policy)?;
+    private_dir(&store.state_dir)?;
+    let dir = admin_dir(store);
+    private_dir(&dir)?;
+    let payload = serde_json::to_vec_pretty(policy).map_err(|e| {
+        DomainError::new(ErrorCode::Internal, "encode auth-policy.json").with_source(e)
+    })?;
+    atomic_write(&dir.join("auth-policy.json"), &payload)
 }
 
 pub fn verify_password(store: &ReleaseStore, username: &str, password: &str) -> bool {
@@ -435,8 +497,65 @@ pub struct Session {
     pub generation: String,
     pub born: u64,
     pub seen: u64,
+    pub remember_me: bool,
+    pub sudo_until: Option<u64>,
+    pub id_prefix: String,
+    pub ip_hint: Option<String>,
+    pub ua_hint: Option<String>,
     pub unlock_ticket: Option<(String, u64)>,
     pub step_up_attempts: Vec<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PersistedSession {
+    csrf: String,
+    generation: String,
+    born: u64,
+    seen: u64,
+    #[serde(default)]
+    remember_me: bool,
+    #[serde(default)]
+    sudo_until: Option<u64>,
+    #[serde(default)]
+    id_prefix: String,
+    #[serde(default)]
+    ip_hint: Option<String>,
+    #[serde(default)]
+    ua_hint: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SessionsFile {
+    version: u32,
+    sessions: BTreeMap<String, PersistedSession>,
+}
+
+fn sanitize_hint(raw: Option<String>, max_len: usize) -> Option<String> {
+    raw.map(|s| s.trim().chars().take(max_len).collect::<String>())
+        .filter(|s| !s.is_empty())
+}
+
+fn session_alive(session: &Session, policy: &AuthPolicy, now: u64) -> bool {
+    now.saturating_sub(session.born) < policy.lifetime_for(session.remember_me)
+        && now.saturating_sub(session.seen) < policy.idle_for(session.remember_me)
+}
+
+fn session_sudo_remaining(session: &Session, policy: &AuthPolicy, now: u64) -> Option<u64> {
+    if policy.sudo_mode == SudoMode::Off {
+        return Some(policy.sudo_ttl_secs);
+    }
+    let from_sudo = session.sudo_until.and_then(|exp| exp.checked_sub(now));
+    let from_ticket = session
+        .unlock_ticket
+        .as_ref()
+        .and_then(|(_, exp)| exp.checked_sub(now));
+    match (from_sudo, from_ticket) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+    .filter(|&r| r > 0)
 }
 
 #[derive(Clone, Debug)]
@@ -521,9 +640,122 @@ impl IpLoginRateLimiter {
 pub struct AdminAuth {
     sessions: BTreeMap<String, Session>,
     login_limiter: IpLoginRateLimiter,
+    policy: AuthPolicy,
+    last_flush_secs: u64,
 }
 
 impl AdminAuth {
+    /// Load persisted auth policy and active sessions from `state_dir/admin/{auth-policy,sessions}.json`.
+    pub fn load_from_store(store: &ReleaseStore) -> Self {
+        let policy = load_auth_policy(store);
+        let now = now_secs();
+        let current_gen = generation(store).ok();
+        let mut sessions = BTreeMap::new();
+        let path = admin_dir(store).join("sessions.json");
+        if path.is_file()
+            && check_private(&path, false).is_ok()
+            && let Ok(bytes) = fs::read(&path)
+            && let Ok(file) = serde_json::from_slice::<SessionsFile>(&bytes)
+        {
+            for (sid_sha256, persisted) in file.sessions {
+                let id_prefix = if persisted.id_prefix.is_empty() {
+                    sid_sha256.chars().take(12).collect()
+                } else {
+                    persisted.id_prefix
+                };
+                let session = Session {
+                    csrf: persisted.csrf,
+                    generation: persisted.generation,
+                    born: persisted.born,
+                    seen: persisted.seen,
+                    remember_me: persisted.remember_me,
+                    sudo_until: persisted.sudo_until,
+                    id_prefix,
+                    ip_hint: persisted.ip_hint,
+                    ua_hint: persisted.ua_hint,
+                    unlock_ticket: None,
+                    step_up_attempts: Vec::new(),
+                };
+                let gen_ok = current_gen
+                    .as_deref()
+                    .is_none_or(|g| session.generation == g);
+                if gen_ok && session_alive(&session, &policy, now) {
+                    sessions.insert(sid_sha256, session);
+                }
+            }
+        }
+        Self {
+            sessions,
+            login_limiter: IpLoginRateLimiter::default(),
+            policy,
+            last_flush_secs: now,
+        }
+    }
+
+    pub fn policy(&self) -> &AuthPolicy {
+        &self.policy
+    }
+
+    pub fn set_policy(
+        &mut self,
+        store: &ReleaseStore,
+        policy: AuthPolicy,
+    ) -> Result<AuthPolicy, DomainError> {
+        save_auth_policy(store, &policy)?;
+        self.policy = policy.clone();
+        let now = now_secs();
+        let policy_ref = &self.policy;
+        self.sessions
+            .retain(|_, v| session_alive(v, policy_ref, now));
+        self.flush_sessions(store);
+        Ok(policy)
+    }
+
+    fn flush_sessions(&mut self, store: &ReleaseStore) {
+        if private_dir(&store.state_dir).is_err() {
+            return;
+        }
+        let dir = admin_dir(store);
+        if private_dir(&dir).is_err() {
+            return;
+        }
+        let persisted: BTreeMap<String, PersistedSession> = self
+            .sessions
+            .iter()
+            .map(|(sid_sha256, s)| {
+                (
+                    sid_sha256.clone(),
+                    PersistedSession {
+                        csrf: s.csrf.clone(),
+                        generation: s.generation.clone(),
+                        born: s.born,
+                        seen: s.seen,
+                        remember_me: s.remember_me,
+                        sudo_until: s.sudo_until,
+                        id_prefix: s.id_prefix.clone(),
+                        ip_hint: s.ip_hint.clone(),
+                        ua_hint: s.ua_hint.clone(),
+                    },
+                )
+            })
+            .collect();
+        let file = SessionsFile {
+            version: 1,
+            sessions: persisted,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&file) {
+            // best-effort: sessions.json durability flush; in-memory session remains authoritative if disk is read-only.
+            let _ = atomic_write(&dir.join("sessions.json"), &bytes);
+            self.last_flush_secs = now_secs();
+        }
+    }
+
+    fn maybe_flush_seen(&mut self, store: &ReleaseStore, now: u64) {
+        if now.saturating_sub(self.last_flush_secs) >= SEEN_FLUSH_DEBOUNCE_SECS {
+            self.flush_sessions(store);
+        }
+    }
+
     pub fn record_attempt_for_ip(&mut self, client_ip: IpAddr) -> Result<(), DomainError> {
         self.login_limiter.consume_at(client_ip, now_millis())
     }
@@ -620,11 +852,19 @@ impl AdminAuth {
         &mut self,
         store: &ReleaseStore,
     ) -> Result<(String, String), DomainError> {
+        self.create_session_with_options(store, false, None, None)
+    }
+
+    pub fn create_session_with_options(
+        &mut self,
+        store: &ReleaseStore,
+        remember_me: bool,
+        ip_hint: Option<String>,
+        ua_hint: Option<String>,
+    ) -> Result<(String, String), DomainError> {
         let now = now_secs();
-        self.sessions.retain(|_, v| {
-            now.saturating_sub(v.born) < SESSION_LIFETIME
-                && now.saturating_sub(v.seen) < SESSION_IDLE_TIMEOUT
-        });
+        let policy = &self.policy;
+        self.sessions.retain(|_, v| session_alive(v, policy, now));
         while self.sessions.len() >= MAX_SESSIONS {
             if let Some(oldest) = self
                 .sessions
@@ -639,17 +879,29 @@ impl AdminAuth {
         }
         let session_id = random_hex32();
         let csrf = random_hex32();
+        let sid_sha256 = digest_bytes(session_id.as_bytes());
+        let id_prefix: String = sid_sha256.chars().take(12).collect();
+        let resolved_ip = ip_hint.or_else(|| {
+            let ip = effective_request_ip();
+            (!ip.is_unspecified()).then(|| ip.to_string())
+        });
         self.sessions.insert(
-            digest_bytes(session_id.as_bytes()),
+            sid_sha256,
             Session {
                 csrf: csrf.clone(),
                 generation: generation(store)?,
                 born: now,
                 seen: now,
+                remember_me,
+                sudo_until: None,
+                id_prefix,
+                ip_hint: sanitize_hint(resolved_ip, 64),
+                ua_hint: sanitize_hint(ua_hint, 160),
                 unlock_ticket: None,
                 step_up_attempts: Vec::new(),
             },
         );
+        self.flush_sessions(store);
         Ok((session_id, csrf))
     }
 
@@ -661,25 +913,32 @@ impl AdminAuth {
     ) -> Result<&mut Session, DomainError> {
         let now = now_secs();
         let current_gen = generation(store)?;
-        self.sessions.retain(|_, v| {
-            v.generation == current_gen
-                && now.saturating_sub(v.born) < SESSION_LIFETIME
-                && now.saturating_sub(v.seen) < SESSION_IDLE_TIMEOUT
-        });
+        let policy = &self.policy;
+        self.sessions
+            .retain(|_, v| v.generation == current_gen && session_alive(v, policy, now));
         let key = digest_bytes(session_id.as_bytes());
-        let session = self.sessions.get_mut(&key).ok_or_else(|| {
-            DomainError::new(ErrorCode::Unauthorized, "session expired or missing")
-        })?;
-        if let Some(provided) = csrf
-            && !bool::from(session.csrf.as_bytes().ct_eq(provided.as_bytes()))
-        {
-            return Err(DomainError::new(
-                ErrorCode::CsrfDenied,
-                "CSRF token mismatch",
-            ));
+        let needs_flush = {
+            let session = self.sessions.get_mut(&key).ok_or_else(|| {
+                DomainError::new(ErrorCode::Unauthorized, "session expired or missing")
+            })?;
+            if let Some(provided) = csrf
+                && !bool::from(session.csrf.as_bytes().ct_eq(provided.as_bytes()))
+            {
+                return Err(DomainError::new(
+                    ErrorCode::CsrfDenied,
+                    "CSRF token mismatch",
+                ));
+            }
+            let bumped = session.seen != now;
+            session.seen = now;
+            bumped
+        };
+        if needs_flush {
+            self.maybe_flush_seen(store, now);
         }
-        session.seen = now;
-        Ok(session)
+        self.sessions
+            .get_mut(&key)
+            .ok_or_else(|| DomainError::new(ErrorCode::Unauthorized, "session expired or missing"))
     }
 
     /// Read-only check verifying that `session_id` is still active, unrevoked, and within
@@ -692,10 +951,24 @@ impl AdminAuth {
         let now = now_secs();
         let key = digest_bytes(session_id.as_bytes());
         self.sessions.get(&key).is_some_and(|session| {
-            session.generation == current_gen
-                && now.saturating_sub(session.born) < SESSION_LIFETIME
-                && now.saturating_sub(session.seen) < SESSION_IDLE_TIMEOUT
+            session.generation == current_gen && session_alive(session, &self.policy, now)
         })
+    }
+
+    /// Read-only check returning whether the given session currently has active sudo elevation.
+    pub fn is_session_sudo_active(&self, store: &ReleaseStore, session_id: &str) -> bool {
+        if !self.is_session_valid(store, session_id) {
+            return false;
+        }
+        let now = now_secs();
+        let key = digest_bytes(session_id.as_bytes());
+        self.sessions
+            .get(&key)
+            .is_some_and(|s| session_sudo_remaining(s, &self.policy, now).is_some())
+    }
+
+    pub fn session_sudo_remaining_secs(&self, session: &Session, now: u64) -> Option<u64> {
+        session_sudo_remaining(session, &self.policy, now)
     }
 
     pub fn prepare_step_up_attempt(
@@ -726,10 +999,31 @@ impl AdminAuth {
         csrf: &str,
     ) -> Result<String, DomainError> {
         let now = now_secs();
-        let session = self.validate_session(store, session_id, Some(csrf))?;
+        let ttl = self.policy.sudo_ttl_secs;
         let ticket = random_hex32();
-        session.unlock_ticket = Some((ticket.clone(), now + STEP_UP_LIFETIME));
+        {
+            let session = self.validate_session(store, session_id, Some(csrf))?;
+            let exp = now.saturating_add(ttl);
+            session.sudo_until = Some(exp);
+            session.unlock_ticket = Some((ticket.clone(), exp));
+        }
+        self.flush_sessions(store);
         Ok(ticket)
+    }
+
+    pub fn lock_session(
+        &mut self,
+        store: &ReleaseStore,
+        session_id: &str,
+        csrf: &str,
+    ) -> Result<(), DomainError> {
+        {
+            let session = self.validate_session(store, session_id, Some(csrf))?;
+            session.sudo_until = None;
+            session.unlock_ticket = None;
+        }
+        self.flush_sessions(store);
+        Ok(())
     }
 
     pub fn issue_step_up(
@@ -763,14 +1057,43 @@ impl AdminAuth {
         ticket: Option<&str>,
     ) -> Result<bool, DomainError> {
         let now = now_secs();
-        let session = self.validate_session(store, session_id, Some(csrf))?;
-        let Some(provided) = ticket else {
-            return Ok(false);
+        let sudo_mode = self.policy.sudo_mode;
+        let sudo_ttl = self.policy.sudo_ttl_secs;
+        let slid = {
+            let session = self.validate_session(store, session_id, Some(csrf))?;
+            if sudo_mode == SudoMode::Off {
+                return Ok(true);
+            }
+            let valid = match ticket {
+                Some(provided) => match session.unlock_ticket.as_ref() {
+                    Some((stored, exp)) => {
+                        now < *exp && bool::from(stored.as_bytes().ct_eq(provided.as_bytes()))
+                    }
+                    None => session.sudo_until.is_some_and(|exp| now < exp),
+                },
+                None => {
+                    session.sudo_until.is_some_and(|exp| now < exp)
+                        || session
+                            .unlock_ticket
+                            .as_ref()
+                            .is_some_and(|(_, exp)| now < *exp)
+                }
+            };
+            if valid {
+                let new_exp = now.saturating_add(sudo_ttl);
+                session.sudo_until = Some(new_exp);
+                if let Some((_, exp)) = session.unlock_ticket.as_mut() {
+                    *exp = new_exp;
+                }
+                true
+            } else {
+                false
+            }
         };
-        let valid = session.unlock_ticket.as_ref().is_some_and(|(stored, exp)| {
-            now < *exp && bool::from(stored.as_bytes().ct_eq(provided.as_bytes()))
-        });
-        Ok(valid)
+        if slid {
+            self.maybe_flush_seen(store, now);
+        }
+        Ok(slid)
     }
 
     /// Check whether the authenticated session currently holds an unexpired Step-Up unlock window.
@@ -780,16 +1103,78 @@ impl AdminAuth {
         session_id: &str,
         csrf: &str,
     ) -> Result<bool, DomainError> {
-        let now = now_secs();
-        let session = self.validate_session(store, session_id, Some(csrf))?;
-        Ok(session
-            .unlock_ticket
-            .as_ref()
-            .is_some_and(|(_, exp)| now < *exp))
+        self.verify_step_up(store, session_id, csrf, None)
     }
 
     pub fn logout(&mut self, session_id: &str) {
         self.sessions.remove(&digest_bytes(session_id.as_bytes()));
+    }
+
+    pub fn logout_and_persist(&mut self, store: &ReleaseStore, session_id: &str) {
+        self.logout(session_id);
+        self.flush_sessions(store);
+    }
+
+    pub fn list_sessions(
+        &mut self,
+        store: &ReleaseStore,
+        current_session_id: &str,
+    ) -> Result<Vec<SessionInfo>, DomainError> {
+        let now = now_secs();
+        let current_gen = generation(store)?;
+        let policy = &self.policy;
+        self.sessions
+            .retain(|_, v| v.generation == current_gen && session_alive(v, policy, now));
+        let current_key = digest_bytes(current_session_id.as_bytes());
+        let mut items: Vec<SessionInfo> = self
+            .sessions
+            .iter()
+            .map(|(k, s)| SessionInfo {
+                id_prefix: s.id_prefix.clone(),
+                current: k == &current_key,
+                born: s.born,
+                seen: s.seen,
+                remember_me: s.remember_me,
+                sudo_active: session_sudo_remaining(s, &self.policy, now).is_some(),
+                ip_hint: s.ip_hint.clone(),
+                ua_hint: s.ua_hint.clone(),
+            })
+            .collect();
+        items.sort_by(|a, b| b.current.cmp(&a.current).then_with(|| b.seen.cmp(&a.seen)));
+        Ok(items)
+    }
+
+    pub fn active_session_count(&mut self, store: &ReleaseStore) -> usize {
+        let now = now_secs();
+        if let Ok(current_gen) = generation(store) {
+            let policy = &self.policy;
+            self.sessions
+                .retain(|_, v| v.generation == current_gen && session_alive(v, policy, now));
+        }
+        self.sessions.len()
+    }
+
+    pub fn revoke_sessions(
+        &mut self,
+        store: &ReleaseStore,
+        current_session_id: &str,
+        id_prefix: Option<&str>,
+        all_other: bool,
+    ) -> Result<usize, DomainError> {
+        let current_key = digest_bytes(current_session_id.as_bytes());
+        let before = self.sessions.len();
+        if all_other {
+            self.sessions.retain(|k, _| k == &current_key);
+        } else if let Some(prefix) = id_prefix.map(str::trim).filter(|s| !s.is_empty()) {
+            self.sessions.retain(|_, s| s.id_prefix != prefix);
+        } else {
+            return Err(DomainError::validation(
+                "specify either `id_prefix` or `all_other: true`",
+            ));
+        }
+        let revoked = before.saturating_sub(self.sessions.len());
+        self.flush_sessions(store);
+        Ok(revoked)
     }
 }
 
@@ -963,5 +1348,91 @@ mod tests {
             ErrorCode::RateLimited
         );
         limiter.consume_at(ip65, t0 + 6_050).unwrap();
+    }
+
+    #[test]
+    fn sessions_and_sudo_survive_restart_without_storing_raw_tokens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        set_admin_account(&store, "ops_alice", "StrongPass123!").unwrap();
+        assert_eq!(account_username(&store).as_deref(), Some("ops_alice"));
+
+        let mut auth = AdminAuth::load_from_store(&store);
+        let (sid, csrf) = auth
+            .create_session_with_options(
+                &store,
+                true,
+                Some("203.0.113.5".into()),
+                Some("TestAgent/1.0".into()),
+            )
+            .unwrap();
+        let _ticket = auth.complete_step_up(&store, &sid, &csrf).unwrap();
+
+        // Verify sessions.json exists and NEVER contains the raw session ID.
+        let raw_json = fs::read_to_string(store.state_dir.join("admin/sessions.json")).unwrap();
+        assert!(
+            !raw_json.contains(&sid),
+            "sessions.json must never store raw session token"
+        );
+        assert!(raw_json.contains(&digest_bytes(sid.as_bytes())));
+
+        // Simulate daemon restart via fresh AdminAuth::load_from_store(&store).
+        let mut restarted = AdminAuth::load_from_store(&store);
+        assert!(
+            restarted
+                .validate_session(&store, &sid, Some(&csrf))
+                .is_ok()
+        );
+        assert!(restarted.is_session_sudo_active(&store, &sid));
+        // Server-bound sliding sudo works with ticket=None (F5 reload / restart).
+        assert!(restarted.verify_step_up(&store, &sid, &csrf, None).unwrap());
+
+        // Explicit lock clears sudo immediately and persists across reload.
+        restarted.lock_session(&store, &sid, &csrf).unwrap();
+        assert!(!restarted.is_session_sudo_active(&store, &sid));
+        let reloaded = AdminAuth::load_from_store(&store);
+        assert!(!reloaded.is_session_sudo_active(&store, &sid));
+    }
+
+    #[test]
+    fn auth_policy_persistence_validation_and_session_revocation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        set_admin_account(&store, "ops_bob", "StrongPass123!").unwrap();
+
+        let mut auth = AdminAuth::load_from_store(&store);
+        let invalid = AuthPolicy {
+            sudo_ttl_secs: 60, // below 300s minimum
+            ..AuthPolicy::default()
+        };
+        assert!(auth.set_policy(&store, invalid).is_err());
+
+        let updated = AuthPolicy {
+            sudo_mode: SudoMode::Off,
+            sudo_ttl_secs: 3_600,
+            ..AuthPolicy::default()
+        };
+        auth.set_policy(&store, updated.clone()).unwrap();
+
+        let mut reloaded = AdminAuth::load_from_store(&store);
+        assert_eq!(reloaded.policy(), &updated);
+
+        let (sid1, csrf1) = reloaded.create_session(&store).unwrap();
+        let (sid2, _csrf2) = reloaded.create_session(&store).unwrap();
+        // SudoMode::Off automatically allows step-up without unlock.
+        assert!(
+            reloaded
+                .verify_step_up(&store, &sid1, &csrf1, None)
+                .unwrap()
+        );
+
+        let list = reloaded.list_sessions(&store, &sid1).unwrap();
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().any(|s| s.current));
+
+        let revoked = reloaded.revoke_sessions(&store, &sid1, None, true).unwrap();
+        assert_eq!(revoked, 1);
+        assert!(!reloaded.is_session_valid(&store, &sid2));
+        assert!(reloaded.is_session_valid(&store, &sid1));
     }
 }

@@ -158,8 +158,7 @@ async fn handle_presets(
     get,
     path = "/setup/status",
     tag = "setup",
-    security(("session" = [])),
-    responses((status = 200, body = SetupStatusResponse), (status = 401, body = ApiErrorResponse))
+    responses((status = 200, body = SetupStatusResponse))
 )]
 async fn handle_setup_status(
     State(state): State<DomainState<DeployDomain>>,
@@ -167,40 +166,25 @@ async fn handle_setup_status(
 ) -> Response {
     let http = Arc::clone(&state.http);
     let domain = Arc::clone(&state.domain);
-    let configured = http
-        .blocking
-        .run({
-            let cfg_path = http.store.config_dir.join("node.toml");
-            move || Ok(cfg_path.is_file())
-        })
-        .await
-        .unwrap_or(false);
-
-    if configured {
-        let Some(sid) = extract_session_id(&headers, http.development) else {
-            return error_response(DomainError::new(
-                ErrorCode::Unauthorized,
-                "missing session cookie",
-            ));
-        };
-        let valid = http
-            .auth
+    let authenticated = extract_session_id(&headers, http.development).is_some_and(|sid| {
+        http.auth
             .lock()
             .ok()
-            .is_some_and(|mut a| a.validate_session(&http.store, &sid, None).is_ok());
-        if !valid {
-            return error_response(DomainError::new(
-                ErrorCode::Unauthorized,
-                "session expired or missing",
-            ));
-        }
-    }
+            .is_some_and(|mut a| a.validate_session(&http.store, &sid, None).is_ok())
+    });
 
     let res = http
         .blocking
         .run(move || {
             use nodectl_contracts::ports::SetupPort;
-            domain.setup_status()
+            let mut status = domain.setup_status()?;
+            if status.configured && !authenticated {
+                status.current_domain = None;
+                status.current_release = None;
+                status.detected_ipv4.clear();
+                status.detected_ipv6.clear();
+            }
+            Ok(status)
         })
         .await;
     match res {
@@ -1456,6 +1440,39 @@ async fn handle_credentials_post(
     }
 }
 
+const REDACTED_PLACEHOLDER: &str = "***REDACTED***";
+
+fn redact_xray_value(value: &mut serde_json::Value, in_clients: bool) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if matches!(
+                    k.as_str(),
+                    "decryption"
+                        | "privateKey"
+                        | "shortIds"
+                        | "password"
+                        | "secret"
+                        | "private_key"
+                ) || (in_clients && k == "id")
+                {
+                    *v = serde_json::Value::String(REDACTED_PLACEHOLDER.to_owned());
+                } else if k == "clients" {
+                    redact_xray_value(v, true);
+                } else {
+                    redact_xray_value(v, false);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                redact_xray_value(item, in_clients);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/xray",
@@ -1463,11 +1480,9 @@ async fn handle_credentials_post(
     security(("session" = [])),
     responses((status = 200, body = XraySnapshotResponse), (status = 404, body = ApiErrorResponse))
 )]
-async fn handle_xray(
-    _auth: AuthedRead,
-    State(state): State<DomainState<DeployDomain>>,
-) -> Response {
+async fn handle_xray(auth: AuthedRead, State(state): State<DomainState<DeployDomain>>) -> Response {
     let http = Arc::clone(&state.http);
+    let sid = auth.session_id.clone();
     let res = state
         .http
         .blocking
@@ -1479,11 +1494,20 @@ async fn handle_xray(
                 .ok()
                 .flatten()
                 .unwrap_or_else(|| "staged".into());
-            let configuration = nodectl_render::render_xray(
+            let mut configuration = nodectl_render::render_xray(
                 &validated,
                 &http.render_contributors,
                 nodectl_render::TEMPLATE_VERSION,
             )?;
+            let unlocked = http
+                .auth
+                .lock()
+                .ok()
+                .is_some_and(|a| a.is_session_sudo_active(&http.store, &sid));
+            let redacted = !unlocked;
+            if redacted {
+                redact_xray_value(&mut configuration, false);
+            }
             let browser_access = http
                 .module_snapshots
                 .iter()
@@ -1494,6 +1518,7 @@ async fn handle_xray(
                 encrypted: validated.config().encrypted(),
                 browser_access,
                 managed_routing: validated.config().management.is_some(),
+                redacted,
             })
         })
         .await;
