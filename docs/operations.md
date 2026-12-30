@@ -53,6 +53,30 @@ nodectl renew-hook
 
 私密备份涵盖输入、状态/backups、原工具、双证书、acme.sh、WARP 与摘要。传出主机前加密，隔离环境演练恢复。失败先 recover，再判断 rollback；保留事务和原始证据。完整步骤见 [参考第 11–13 节](deployment.md#11-无人值守续期与监控)。
 
+## 预发布应急恢复平面（Break-Glass）
+
+预发布 `0.x` 演进阶段提供独立于 `nodectl-admin`、常规会话鉴权与共享 `/nc/` 反向代理链路的带外认证应急恢复平面，用于在主控制面服务故障、会话状态异常或代理配置失误锁死常规管理入口时执行受控自救。
+
+```sh
+sudo nodectl rescue-init --ttl-hours 72 --listen 127.0.0.1:9089
+nodectl rescue-serve --config /etc/nodectl/rescue.json
+sudo nodectl rescue-disable
+```
+
+`rescue-init`（`--ttl-hours` 有效范围 `1..=720`）通过系统随机数生成器签发 32 字节一次性明文令牌并在终端仅输出一次，磁盘端向 `0600` 非符号链接私密文件 `/etc/nodectl/rescue.json` 原子写入 `enabled`、`token_sha256`、`expires_at` 与 `listen`，同时安装并启动 `nodectl-rescue.service`（`Type=notify`、`NotifyAccess=main`、`WatchdogSec=30s`、`Restart=always`、`MemoryHigh=192M`、`MemoryMax=320M`）。`rescue-serve` 由该单元托管运行，支持 `sd_notify` 就绪、看门狗心跳及 10 秒有界优雅排空停机。`rescue-disable` 停止并移除 `nodectl-rescue.service`，重载 `systemd` 并删除 `/etc/nodectl/rescue.json`。
+
+所有请求通过 `X-Rescue-Token` 请求头鉴权：先执行单 IP 滑动窗口失败限流（60 秒内连续失败 5 次返回 `429`），再读取 `0600` `/etc/nodectl/rescue.json` 校验 `enabled == true`、当前时间未超过 `expires_at`（停用或过期返回 `403`），并对请求令牌的 SHA-256 摘要执行恒定时间比对（缺失或错误返回 `401`）。服务全局限制请求体上限为 `16 KiB`，写操作共享单飞互斥锁（并发变更或存在在途 `admin/version-switch.json` 时返回 `409`），仅暴露以下 5 个固定恢复端点，不接受任意 Shell 命令或动态脚本输入：
+
+| 端点 | 作用 |
+| --- | --- |
+| `GET /rescue/status` | 返回当前二进制版本、`dirty_journals`（`transaction.json`、`deployment.json`、`uninstall.json`、`admin-input.json`）、`current_release` 指针与核心 `systemd` 单元激活态 |
+| `POST /rescue/recover` | 在互斥保护下执行中断事务与部署账本对账恢复，归位最近一次已知完好状态 |
+| `POST /rescue/upgrade` | 校验目标发行标签签名与归档（请求体 `{"version": "v0.25.0", "clear_dirty_journals": false}`），按需清理脏账本，备份并替换二进制、静态控制台、`nodectl-admin.service` 与共享 `console.conf`，调度带自动回滚保护的服务重启 |
+| `POST /rescue/rollback-binary` | 校验 `/usr/local/lib/nodectl/versions/` 中上一代备份二进制的宿主架构 64 字节 ELF 头，原子恢复二进制、`webui/current`、`nodectl-admin.service`（早于 `0.24.0` 自动降级为 `Type=simple`）与 `console.conf`，重载 `systemd` 并重启 `nodectl-admin` |
+| `GET /rescue/logs` | 读取受管单元与诊断日志（默认 `?source=journal:nodectl-admin&lines=120`，行数收敛于 `1..=500`，包含 `nodectl-rescue`） |
+
+该平面受 `pre-release-rescue` Cargo Feature 门控，`nodectl-sys-host::rescue` 内置 `CARGO_PKG_VERSION_MAJOR == "0"` 编译期硬断言，`xtask arch-check` 同步执行 GA 日落检查；主版本号进入 `1.0.0` 正式版时若未停用或移除该特性，编译与架构门禁将直接报错阻断发布。
+
 
 ## 客户端导出与材料恢复
 
