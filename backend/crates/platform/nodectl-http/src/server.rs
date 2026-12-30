@@ -62,15 +62,29 @@ pub async fn serve(
     shutdown: ShutdownCoordinator,
     config: ServerConfig,
 ) -> Result<(), DomainError> {
+    serve_with_hooks(router, shutdown, config, || {}, || {}).await
+}
+
+/// Same as [`serve`] with explicit lifecycle hooks fired immediately after listener binding
+/// (`on_ready`) and immediately upon receiving a shutdown signal (`on_stopping`).
+pub async fn serve_with_hooks(
+    router: Router,
+    shutdown: ShutdownCoordinator,
+    config: ServerConfig,
+    on_ready: impl FnOnce() + Send + 'static,
+    on_stopping: impl FnOnce() + Send + 'static,
+) -> Result<(), DomainError> {
     let listener = TcpListener::bind(&config.listen)
         .await
         .map_err(|e| DomainError::io(format!("bind {}", config.listen), e))?;
 
     let Some(tls) = config.tls else {
+        on_ready();
         let sd = shutdown.clone();
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
                 shutdown_signal().await;
+                on_stopping();
                 sd.begin_quiesce();
             })
             .await
@@ -106,12 +120,14 @@ pub async fn serve(
         })?;
     tls_cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_cfg));
+    on_ready();
 
     let stop = shutdown_signal();
     tokio::pin!(stop);
     loop {
         tokio::select! {
             _ = &mut stop => {
+                on_stopping();
                 shutdown.begin_quiesce();
                 break;
             }
@@ -151,6 +167,19 @@ pub async fn serve_unix(
     shutdown: ShutdownCoordinator,
     socket_path: &std::path::Path,
 ) -> Result<(), DomainError> {
+    serve_unix_with_hooks(router, shutdown, socket_path, || {}, || {}).await
+}
+
+/// Same as [`serve_unix`] with explicit lifecycle hooks fired after UDS bind (`on_ready`)
+/// and upon shutdown signal (`on_stopping`).
+#[cfg(unix)]
+pub async fn serve_unix_with_hooks(
+    router: Router,
+    shutdown: ShutdownCoordinator,
+    socket_path: &std::path::Path,
+    on_ready: impl FnOnce() + Send + 'static,
+    on_stopping: impl FnOnce() + Send + 'static,
+) -> Result<(), DomainError> {
     use std::os::unix::fs::PermissionsExt;
     use tokio::net::UnixListener;
 
@@ -166,12 +195,14 @@ pub async fn serve_unix(
         .map_err(|e| DomainError::io(format!("bind unix socket {}", socket_path.display()), e))?;
     std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o660))
         .map_err(|e| DomainError::io("chmod unix socket 0660", e))?;
+    on_ready();
 
     let stop = shutdown_signal();
     tokio::pin!(stop);
     loop {
         tokio::select! {
             _ = &mut stop => {
+                on_stopping();
                 shutdown.begin_quiesce();
                 break;
             }

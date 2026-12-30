@@ -10,6 +10,8 @@ pub mod diagnostics;
 pub mod exec;
 pub mod network;
 pub mod provision;
+#[cfg(feature = "pre-release-rescue")]
+pub mod rescue;
 pub mod self_update;
 pub mod static_pub;
 pub mod systemd;

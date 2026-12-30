@@ -582,6 +582,32 @@ impl Assembly {
         tls_cert: Option<PathBuf>,
         tls_key: Option<PathBuf>,
     ) -> Result<(), DomainError> {
+        self.serve_admin_with_hooks(
+            allowed_origin,
+            development,
+            listen,
+            static_dir,
+            tls_cert,
+            tls_key,
+            || {},
+            || {},
+        )
+        .await
+    }
+
+    #[cfg(feature = "http-platform")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn serve_admin_with_hooks(
+        &self,
+        allowed_origin: String,
+        development: bool,
+        listen: String,
+        static_dir: Option<PathBuf>,
+        tls_cert: Option<PathBuf>,
+        tls_key: Option<PathBuf>,
+        on_ready: impl FnOnce() + Send + 'static,
+        on_stopping: impl FnOnce() + Send + 'static,
+    ) -> Result<(), DomainError> {
         let tls = match (tls_cert, tls_key) {
             (Some(cert), Some(key)) => Some(nodectl_http::TlsPaths { cert, key }),
             (None, None) => None,
@@ -592,8 +618,14 @@ impl Assembly {
             }
         };
         let (router, shutdown) = self.admin_router(allowed_origin, development, static_dir);
-        let res =
-            nodectl_http::serve(router, shutdown, nodectl_http::ServerConfig { listen, tls }).await;
+        let res = nodectl_http::serve_with_hooks(
+            router,
+            shutdown,
+            nodectl_http::ServerConfig { listen, tls },
+            on_ready,
+            on_stopping,
+        )
+        .await;
         let stop_res = self.stop_kernel_host(Duration::from_secs(5));
         res.and(stop_res)
     }
@@ -640,8 +672,25 @@ impl Assembly {
 
     #[cfg(all(feature = "dom-share", unix))]
     pub async fn serve_share(&self, socket_path: &std::path::Path) -> Result<(), DomainError> {
+        self.serve_share_with_hooks(socket_path, || {}, || {}).await
+    }
+
+    #[cfg(all(feature = "dom-share", unix))]
+    pub async fn serve_share_with_hooks(
+        &self,
+        socket_path: &std::path::Path,
+        on_ready: impl FnOnce() + Send + 'static,
+        on_stopping: impl FnOnce() + Send + 'static,
+    ) -> Result<(), DomainError> {
         let (router, shutdown) = self.share_router();
-        let res = nodectl_http::serve_unix(router, shutdown, socket_path).await;
+        let res = nodectl_http::serve_unix_with_hooks(
+            router,
+            shutdown,
+            socket_path,
+            on_ready,
+            on_stopping,
+        )
+        .await;
         let stop_res = self.stop_kernel_host(Duration::from_secs(5));
         res.and(stop_res)
     }

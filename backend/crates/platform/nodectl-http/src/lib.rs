@@ -41,6 +41,6 @@ pub use jobs::{JobRecord, JobRunner, PlanCache, StagedPlan};
 pub use platform::{
     DomainHttpContributor, HttpRuntime, OpenApiComposer, StaticManagedUnits, build_platform_router,
 };
+pub use server::{ServerConfig, TlsPaths, serve, serve_with_hooks};
 #[cfg(unix)]
-pub use server::serve_unix;
-pub use server::{ServerConfig, TlsPaths, serve};
+pub use server::{serve_unix, serve_unix_with_hooks};
