@@ -195,36 +195,35 @@ impl SecretRedactor {
             .and_then(|s| toml::from_str::<Config>(&s).ok());
 
         // 1. Primary secrets.json including secrets.upstreams (all string values recursively).
-        if let Ok(raw) = fs::read(config_dir.join("secrets.json"))
-            && let Ok(parsed) = serde_json::from_slice::<Secrets>(&raw)
-        {
-            for val in [
-                parsed.xhttp_uuid,
-                parsed.ws_uuid,
-                parsed.reality_uuid,
-                parsed.reality_private_key,
-                parsed.reality_short_id,
-            ] {
-                push_secret(&mut raw_secrets, &val);
-            }
-            if let Some(vless) = parsed.vless {
-                for pair in [vless.xhttp, vless.ws, vless.reality] {
-                    push_secret(&mut raw_secrets, &pair.decryption);
-                    push_secret(&mut raw_secrets, &pair.encryption);
+        if let Ok(raw) = fs::read(config_dir.join("secrets.json")) {
+            if let Ok(parsed) = serde_json::from_slice::<Secrets>(&raw) {
+                for val in [
+                    parsed.xhttp_uuid,
+                    parsed.ws_uuid,
+                    parsed.reality_uuid,
+                    parsed.reality_private_key,
+                    parsed.reality_short_id,
+                ] {
+                    push_secret(&mut raw_secrets, &val);
+                }
+                if let Some(vless) = parsed.vless {
+                    for pair in [vless.xhttp, vless.ws, vless.reality] {
+                        push_secret(&mut raw_secrets, &pair.decryption);
+                        push_secret(&mut raw_secrets, &pair.encryption);
+                    }
+                }
+                for upstream_val in parsed.upstreams.values() {
+                    if let Ok(json_val) = serde_json::to_value(upstream_val) {
+                        collect_json_secrets(&json_val, None, true, &mut raw_secrets);
+                    }
                 }
             }
-            for upstream_val in parsed.upstreams.values() {
-                if let Ok(json_val) = serde_json::to_value(upstream_val) {
-                    collect_json_secrets(&json_val, None, true, &mut raw_secrets);
-                }
+            // Also scan raw `secrets.json` JSON tree so unknown/extra upstream fields are redacted.
+            if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw)
+                && let Some(upstreams) = val.get("upstreams")
+            {
+                collect_json_secrets(upstreams, None, true, &mut raw_secrets);
             }
-        }
-        // Also scan raw `secrets.json` JSON tree so unknown/extra upstream fields are redacted.
-        if let Ok(raw) = fs::read(config_dir.join("secrets.json"))
-            && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw)
-            && let Some(upstreams) = val.get("upstreams")
-        {
-            collect_json_secrets(upstreams, None, true, &mut raw_secrets);
         }
 
         // 2. Cloudflare DNS API token & distribution token.
@@ -324,16 +323,19 @@ impl SecretRedactor {
     }
 
     pub fn redact_and_cap(&self, input: &str, max_bytes: usize) -> String {
-        let text = self.redact(input);
-        if text.len() <= max_bytes {
-            text
-        } else {
-            let mut end = max_bytes;
-            while end > 0 && !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            format!("{}...\n[truncated]", &text[..end])
+        cap_bytes(&self.redact(input), max_bytes)
+    }
+}
+
+fn cap_bytes(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        text.to_owned()
+    } else {
+        let mut end = max_bytes;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
         }
+        format!("{}...\n[truncated]", &text[..end])
     }
 }
 
@@ -1277,8 +1279,8 @@ impl HostDiagnosticsPort for HostDiagnosticsRunner {
             )));
         };
 
-        // Run redaction across the joined log block so multi-line PEM private keys cannot
-        // escape across line boundaries.
+        // Run redaction once across the joined log block so multi-line PEM private keys cannot
+        // escape across line boundaries, then cap each line without running a second redaction pass.
         let joined = raw_lines.join("\n");
         let scrubbed = redactor.redact(&joined);
         let redacted = if scrubbed.is_empty() {
@@ -1286,7 +1288,7 @@ impl HostDiagnosticsPort for HostDiagnosticsRunner {
         } else {
             scrubbed
                 .lines()
-                .map(|l| Self::redact_and_cap(l, &redactor))
+                .map(|l| cap_bytes(l, MAX_OUTPUT_BYTES))
                 .collect()
         };
 

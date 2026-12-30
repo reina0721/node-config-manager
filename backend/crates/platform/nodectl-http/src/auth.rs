@@ -376,6 +376,59 @@ pub fn verify_token(store: &ReleaseStore, token: &str) -> bool {
         .is_ok_and(|c| bool::from(c.digest.as_bytes().ct_eq(candidate.as_bytes())))
 }
 
+/// Verify administrator login credentials (PBKDF2 password or 256-bit token) without holding
+/// `AdminAuth`'s mutex, preventing expensive PBKDF2 hashing from blocking concurrent requests.
+pub fn verify_login_credentials(
+    store: &ReleaseStore,
+    username: Option<&str>,
+    password: Option<&str>,
+    token: Option<&str>,
+) -> Result<(), DomainError> {
+    if let (Some(u), Some(p)) = (username, password) {
+        if verify_password(store, u, p) {
+            return Ok(());
+        }
+        return Err(DomainError::new(
+            ErrorCode::Unauthorized,
+            "invalid username or password",
+        ));
+    }
+    if let Some(t) = token {
+        if verify_token(store, t) {
+            return Ok(());
+        }
+        return Err(DomainError::new(
+            ErrorCode::Unauthorized,
+            "invalid administrator token",
+        ));
+    }
+    Err(DomainError::new(
+        ErrorCode::Unauthorized,
+        "username and password are required",
+    ))
+}
+
+/// Verify administrator step-up credentials (PBKDF2 password or 256-bit token) without holding
+/// `AdminAuth`'s mutex.
+pub fn verify_step_up_credentials(
+    store: &ReleaseStore,
+    password: Option<&str>,
+    token: Option<&str>,
+) -> Result<(), DomainError> {
+    let ok = match (password, token) {
+        (Some(p), _) => verify_admin_password_only(store, p),
+        (None, Some(t)) => verify_token(store, t),
+        (None, None) => false,
+    };
+    if !ok {
+        return Err(DomainError::new(
+            ErrorCode::Unauthorized,
+            "invalid step-up credentials",
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 pub struct Session {
     pub csrf: String,
@@ -532,28 +585,8 @@ impl AdminAuth {
         token: Option<&str>,
     ) -> Result<(String, String), DomainError> {
         self.record_attempt_for_ip(client_ip)?;
-        if let (Some(u), Some(p)) = (username, password) {
-            if verify_password(store, u, p) {
-                return self.create_session(store);
-            }
-            return Err(DomainError::new(
-                ErrorCode::Unauthorized,
-                "invalid username or password",
-            ));
-        }
-        if let Some(t) = token {
-            if verify_token(store, t) {
-                return self.create_session(store);
-            }
-            return Err(DomainError::new(
-                ErrorCode::Unauthorized,
-                "invalid administrator token",
-            ));
-        }
-        Err(DomainError::new(
-            ErrorCode::Unauthorized,
-            "username and password are required",
-        ))
+        verify_login_credentials(store, username, password, token)?;
+        self.create_session(store)
     }
 
     pub fn create_session_after_setup(
@@ -583,7 +616,10 @@ impl AdminAuth {
         self.create_session(store)
     }
 
-    fn create_session(&mut self, store: &ReleaseStore) -> Result<(String, String), DomainError> {
+    pub fn create_session(
+        &mut self,
+        store: &ReleaseStore,
+    ) -> Result<(String, String), DomainError> {
         let now = now_secs();
         self.sessions.retain(|_, v| {
             now.saturating_sub(v.born) < SESSION_LIFETIME
@@ -646,6 +682,56 @@ impl AdminAuth {
         Ok(session)
     }
 
+    /// Read-only check verifying that `session_id` is still active, unrevoked, and within
+    /// lifetime/idle bounds without extending the session's `seen` timestamp (used by long-lived
+    /// SSE streams so logout or credential rotation terminates them promptly).
+    pub fn is_session_valid(&self, store: &ReleaseStore, session_id: &str) -> bool {
+        let Ok(current_gen) = generation(store) else {
+            return false;
+        };
+        let now = now_secs();
+        let key = digest_bytes(session_id.as_bytes());
+        self.sessions.get(&key).is_some_and(|session| {
+            session.generation == current_gen
+                && now.saturating_sub(session.born) < SESSION_LIFETIME
+                && now.saturating_sub(session.seen) < SESSION_IDLE_TIMEOUT
+        })
+    }
+
+    pub fn prepare_step_up_attempt(
+        &mut self,
+        store: &ReleaseStore,
+        session_id: &str,
+        csrf: &str,
+    ) -> Result<(), DomainError> {
+        let now = now_secs();
+        let session = self.validate_session(store, session_id, Some(csrf))?;
+        session
+            .step_up_attempts
+            .retain(|t| now.saturating_sub(*t) < 60);
+        if session.step_up_attempts.len() >= MAX_ATTEMPTS_PER_MINUTE {
+            return Err(DomainError::new(
+                ErrorCode::RateLimited,
+                "too many step-up attempts",
+            ));
+        }
+        session.step_up_attempts.push(now);
+        Ok(())
+    }
+
+    pub fn complete_step_up(
+        &mut self,
+        store: &ReleaseStore,
+        session_id: &str,
+        csrf: &str,
+    ) -> Result<String, DomainError> {
+        let now = now_secs();
+        let session = self.validate_session(store, session_id, Some(csrf))?;
+        let ticket = random_hex32();
+        session.unlock_ticket = Some((ticket.clone(), now + STEP_UP_LIFETIME));
+        Ok(ticket)
+    }
+
     pub fn issue_step_up(
         &mut self,
         store: &ReleaseStore,
@@ -664,32 +750,9 @@ impl AdminAuth {
         password: Option<&str>,
         token: Option<&str>,
     ) -> Result<String, DomainError> {
-        let now = now_secs();
-        let session = self.validate_session(store, session_id, Some(csrf))?;
-        session
-            .step_up_attempts
-            .retain(|t| now.saturating_sub(*t) < 60);
-        if session.step_up_attempts.len() >= MAX_ATTEMPTS_PER_MINUTE {
-            return Err(DomainError::new(
-                ErrorCode::RateLimited,
-                "too many step-up attempts",
-            ));
-        }
-        session.step_up_attempts.push(now);
-        let ok = match (password, token) {
-            (Some(p), _) => verify_admin_password_only(store, p),
-            (None, Some(t)) => verify_token(store, t),
-            (None, None) => false,
-        };
-        if !ok {
-            return Err(DomainError::new(
-                ErrorCode::Unauthorized,
-                "invalid step-up credentials",
-            ));
-        }
-        let ticket = random_hex32();
-        session.unlock_ticket = Some((ticket.clone(), now + STEP_UP_LIFETIME));
-        Ok(ticket)
+        self.prepare_step_up_attempt(store, session_id, csrf)?;
+        verify_step_up_credentials(store, password, token)?;
+        self.complete_step_up(store, session_id, csrf)
     }
 
     pub fn verify_step_up(

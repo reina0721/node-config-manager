@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{
@@ -38,7 +38,8 @@ use nodectl_http::{
     HttpRuntime, StepUpWrite,
     auth::{
         SESSION_IDLE_TIMEOUT, SESSION_LIFETIME, STEP_UP_LIFETIME, generation, has_admin_account,
-        now_secs, set_admin_account, verify_admin_password_only,
+        now_secs, set_admin_account, verify_admin_password_only, verify_login_credentials,
+        verify_step_up_credentials,
     },
     build_clear_session_cookie, build_session_cookie, error_response,
     extractors::{attach_cookie, extract_session_id, verify_origin},
@@ -57,8 +58,13 @@ use std::{
     task::{Context, Poll},
     time::Duration,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use utoipa::OpenApi;
+
+const MAX_DIAGNOSTIC_LOG_STREAMS: usize = 4;
+
+#[derive(Clone)]
+struct DiagnosticSseLimiter(Arc<Semaphore>);
 
 struct SseReceiverStream {
     rx: mpsc::Receiver<Result<Event, Infallible>>,
@@ -139,16 +145,24 @@ async fn handle_login(
         .http
         .blocking
         .run(move || {
-            let mut auth = http
-                .auth
-                .lock()
-                .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
-            auth.login_with_credentials(
+            {
+                let mut auth = http
+                    .auth
+                    .lock()
+                    .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
+                auth.record_attempt()?;
+            }
+            verify_login_credentials(
                 &http.store,
                 req.username.as_deref(),
                 req.password.as_deref(),
                 req.token.as_deref(),
-            )
+            )?;
+            let mut auth = http
+                .auth
+                .lock()
+                .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
+            auth.create_session(&http.store)
         })
         .await;
     match res {
@@ -261,17 +275,19 @@ async fn handle_unlock(
         .http
         .blocking
         .run(move || {
+            {
+                let mut guard = http
+                    .auth
+                    .lock()
+                    .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
+                guard.prepare_step_up_attempt(&http.store, &sid, &csrf)?;
+            }
+            verify_step_up_credentials(&http.store, req.password.as_deref(), req.token.as_deref())?;
             let mut guard = http
                 .auth
                 .lock()
                 .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
-            guard.issue_step_up_with_credentials(
-                &http.store,
-                &sid,
-                &csrf,
-                req.password.as_deref(),
-                req.token.as_deref(),
-            )
+            guard.complete_step_up(&http.store, &sid, &csrf)
         })
         .await;
     match res {
@@ -688,8 +704,9 @@ async fn handle_diagnostics_logs(
     )
 )]
 async fn handle_diagnostics_logs_stream(
-    _auth: AuthedRead,
+    auth: AuthedRead,
     State(state): State<DomainState<AdminShellDomain>>,
+    Extension(sse_limiter): Extension<DiagnosticSseLimiter>,
     Query(query): Query<DiagnosticLogsStreamQuery>,
 ) -> Response {
     let Some(diag) = state.http.host_diagnostics_port.clone() else {
@@ -698,9 +715,16 @@ async fn handle_diagnostics_logs_stream(
             "host diagnostics port is unavailable",
         ));
     };
+    let Ok(sse_permit) = Arc::clone(&sse_limiter.0).try_acquire_owned() else {
+        return error_response(DomainError::new(
+            ErrorCode::Busy,
+            "maximum concurrent diagnostic log streams reached",
+        ));
+    };
     let source = query.source.trim().to_owned();
     let lines = query.lines.unwrap_or(50).clamp(1, 200);
     let once = query.once.unwrap_or(false);
+    let session_id = auth.session_id.clone();
     let http = Arc::clone(&state.http);
 
     // Validate the allowlisted source and read the initial redacted tail before establishing SSE.
@@ -728,6 +752,9 @@ async fn handle_diagnostics_logs_stream(
 
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(128);
     tokio::spawn(async move {
+        let _sse_permit = sse_permit;
+        let stream_deadline =
+            tokio::time::Instant::now() + Duration::from_secs(SESSION_IDLE_TIMEOUT);
         let mut seq: u64 = 0;
         let mut last_tail = initial_report.lines.clone();
         let ts = now_secs();
@@ -758,16 +785,34 @@ async fn handle_diagnostics_logs_stream(
         // Consume immediate first tick so we wait 1.5s before polling again.
         interval.tick().await;
         loop {
-            interval.tick().await;
-            if tx.is_closed() || http.shutdown.is_quiescing() {
+            tokio::select! {
+                _ = tx.closed() => break,
+                _ = interval.tick() => {}
+            }
+            if tx.is_closed()
+                || http.shutdown.is_quiescing()
+                || tokio::time::Instant::now() >= stream_deadline
+            {
                 break;
             }
             let diag_poll = Arc::clone(&diag);
             let http_poll = Arc::clone(&http);
             let src_poll = source.clone();
+            let sid_poll = session_id.clone();
             let polled = http
                 .blocking
                 .run(move || {
+                    let session_valid = http_poll
+                        .auth
+                        .lock()
+                        .map(|guard| guard.is_session_valid(&http_poll.store, &sid_poll))
+                        .unwrap_or(false);
+                    if !session_valid {
+                        return Err(DomainError::new(
+                            ErrorCode::Unauthorized,
+                            "session expired or revoked",
+                        ));
+                    }
                     let units = http_poll.managed_units.managed_units();
                     diag_poll.read_logs(
                         &src_poll,
@@ -1855,11 +1900,15 @@ pub struct AdminShellApiDoc;
 
 pub struct AdminShellHttpContributor {
     domain: Arc<AdminShellDomain>,
+    sse_limiter: DiagnosticSseLimiter,
 }
 
 impl AdminShellHttpContributor {
     pub fn new(domain: Arc<AdminShellDomain>) -> Self {
-        Self { domain }
+        Self {
+            domain,
+            sse_limiter: DiagnosticSseLimiter(Arc::new(Semaphore::new(MAX_DIAGNOSTIC_LOG_STREAMS))),
+        }
     }
 }
 
@@ -1887,7 +1936,7 @@ impl DomainHttpContributor for AdminShellHttpContributor {
             .route("/diagnostics/logs", get(handle_diagnostics_logs))
             .route(
                 "/diagnostics/logs/stream",
-                get(handle_diagnostics_logs_stream),
+                get(handle_diagnostics_logs_stream).layer(Extension(self.sse_limiter.clone())),
             )
             .route("/diagnostics/run", post(handle_diagnostics_run))
             .route("/diagnostics/probe", post(handle_diagnostics_probe))
