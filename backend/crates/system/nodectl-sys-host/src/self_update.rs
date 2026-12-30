@@ -478,8 +478,12 @@ impl SelfUpdatePort for HostSelfUpdater {
         staged: &StagedReleaseBundle,
         static_root: &Path,
     ) -> Result<BinarySwapReceipt, DomainError> {
-        let dest =
+        let raw_exe =
             std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/local/bin/nodectl"));
+        let dest = match raw_exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")) {
+            Some(stripped) if !stripped.is_empty() => PathBuf::from(stripped),
+            _ => raw_exe,
+        };
         let parent = dest
             .parent()
             .ok_or_else(|| DomainError::validation("missing destination binary parent dir"))?;
