@@ -16,8 +16,59 @@ export type ShareStatusResponse = ApiSchemas['ShareStatusResponse']
 export type ShareRotateResponse = ApiSchemas['ShareRotateResponse']
 export type ShareRevokeResponse = ApiSchemas['ShareRevokeResponse']
 
+export type CatalogueOverviewResponse = ApiSchemas['CatalogueOverviewResponse']
+export type CatalogueCapabilitiesResponse = ApiSchemas['CatalogueCapabilitiesResponse']
+export type BuiltinInboundView = ApiSchemas['BuiltinInboundView']
+export type SwrrSlotShare = ApiSchemas['SwrrSlotShare']
+export type InboundStackCapability = ApiSchemas['InboundStackCapability']
+export type Catalogue = ApiSchemas['Catalogue']
+export type Host = ApiSchemas['Host']
+export type HostSecurity = ApiSchemas['HostSecurity']
+export type Inbound = ApiSchemas['Inbound']
+export type Group = ApiSchemas['Group']
+export type CatalogueEdit = ApiSchemas['CatalogueEdit']
+export type CatalogueAppliedResource = ApiSchemas['CatalogueAppliedResource']
+export type CatalogueCommitRequest = ApiSchemas['CatalogueCommitRequest']
+export type CatalogueCommitResponse = ApiSchemas['CatalogueCommitResponse']
+export type SeedDefaultHostsRequest = ApiSchemas['SeedDefaultHostsRequest']
+export type SeedDefaultHostsResponse = ApiSchemas['SeedDefaultHostsResponse']
+export type ShareLinksRequest = ApiSchemas['ShareLinksRequest']
+export type ShareLinksResponse = ApiSchemas['ShareLinksResponse']
+export type ShareLinkItem = ApiSchemas['ShareLinkItem']
+export type Format = ApiSchemas['Format']
+export type IpVersion = ApiSchemas['IpVersion']
+export type Protocol = ApiSchemas['Protocol']
+export type CatalogueTransport = ApiSchemas['CatalogueTransport']
+export type Security = ApiSchemas['Security']
+export type Listener = ApiSchemas['Listener']
+export type XhttpMode = ApiSchemas['XhttpMode']
+export type VlessFlow = ApiSchemas['VlessFlow']
+export type Tunnel = ApiSchemas['Tunnel']
+export type TunnelNetwork = ApiSchemas['TunnelNetwork']
+export type Tun = ApiSchemas['Tun']
+
 export function fetchAccessConfig(): Promise<ConfigResponse> {
   return useApiClient().get<ConfigResponse>('/config')
+}
+
+export function fetchCatalogueOverview(): Promise<CatalogueOverviewResponse> {
+  return useApiClient().get<CatalogueOverviewResponse>('/catalogue/overview')
+}
+
+export function fetchCatalogueCapabilities(): Promise<CatalogueCapabilitiesResponse> {
+  return useApiClient().get<CatalogueCapabilitiesResponse>('/catalogue/capabilities')
+}
+
+export function seedDefaultHosts(req: SeedDefaultHostsRequest): Promise<SeedDefaultHostsResponse> {
+  return useApiClient().post<SeedDefaultHostsResponse>('/catalogue/hosts/seed-defaults', req, { injectUnlock: true })
+}
+
+export function fetchShareLinks(req: ShareLinksRequest): Promise<ShareLinksResponse> {
+  return useApiClient().post<ShareLinksResponse>('/catalogue/share-links', req)
+}
+
+export function commitCatalogue(req: CatalogueCommitRequest): Promise<CatalogueCommitResponse> {
+  return useApiClient().post<CatalogueCommitResponse>('/catalogue/commit', req, { injectUnlock: true })
 }
 
 export function fetchProxyAccess(): Promise<ProxyAccessResponse> {
