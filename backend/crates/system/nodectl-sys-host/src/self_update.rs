@@ -808,11 +808,23 @@ done
 
 healthy=0
 doctor_ok=0
+has_doctor=0
+if "$DEST" doctor --help >/dev/null 2>&1; then
+  has_doctor=1
+fi
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   if systemctl is-active --quiet nodectl-admin; then
-    if "$DEST" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" doctor --profile post-update --json > "${STAGE_DIR}/doctor.json" 2>&1; then
-      doctor_ok=1
-      sleep 2
+    if [ "$has_doctor" -eq 1 ]; then
+      if "$DEST" --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" doctor --profile post-update --json > "${STAGE_DIR}/doctor.json" 2>&1; then
+        doctor_ok=1
+        sleep 2
+        if systemctl is-active --quiet nodectl-admin; then
+          healthy=1
+          break
+        fi
+      fi
+    else
+      sleep 3
       if systemctl is-active --quiet nodectl-admin; then
         healthy=1
         break
@@ -850,7 +862,11 @@ if [ "$healthy" -ne 1 ]; then
   fi
   write_result "rolled_back" "false" "true" "false" "post-update doctor or service health check failed; restored all 4 artifacts"
 else
-  write_result "succeeded" "true" "false" "true" "post-update doctor checks passed"
+  if [ "$doctor_ok" -eq 1 ]; then
+    write_result "succeeded" "true" "false" "true" "post-update doctor checks passed"
+  else
+    write_result "succeeded" "true" "false" "false" "service health check passed (target binary does not support doctor)"
+  fi
 fi
 
 rm -f "$SWITCH_FILE"
@@ -1057,6 +1073,9 @@ mod tests {
         assert_eq!(companion_loops, 2);
         assert!(script.contains("write_result \"rolled_back\""));
         assert!(script.contains("write_result \"succeeded\""));
+        // Verify downgrade-safe probe before invoking `doctor`, with `sleep 3` crash-loop fallback.
+        assert!(script.contains("\"$DEST\" doctor --help >/dev/null 2>&1"));
+        assert!(script.contains("sleep 3"));
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::{
 use axum::{
     Router,
     body::Body,
-    extract::{DefaultBodyLimit, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -29,6 +29,7 @@ use nodectl_sys_host::HostMeter;
 use nodectl_sys_store::{AuditLog, ReleaseStore};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -412,11 +413,27 @@ async fn peer_forward_middleware(
     }
 }
 
-fn extract_client_ip(headers: &HeaderMap) -> Option<std::net::IpAddr> {
+/// Transport-layer peer identity attached by `server.rs` so proxy headers (`X-Real-IP` /
+/// `X-Forwarded-For`) are trusted ONLY from local loopback or Unix-socket reverse proxies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerTransport {
+    Tcp(SocketAddr),
+    Unix,
+}
+
+fn is_trusted_loopback(ip: IpAddr) -> bool {
+    ip.is_loopback()
+        || matches!(
+            ip,
+            IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        )
+}
+
+fn extract_forwarded_ip(headers: &HeaderMap) -> Option<IpAddr> {
     if let Some(real_ip) = headers
         .get("x-real-ip")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<std::net::IpAddr>().ok())
+        .and_then(|s| s.trim().parse::<IpAddr>().ok())
     {
         return Some(real_ip);
     }
@@ -424,7 +441,18 @@ fn extract_client_ip(headers: &HeaderMap) -> Option<std::net::IpAddr> {
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.split(',').next())
-        .and_then(|s| s.trim().parse::<std::net::IpAddr>().ok())
+        .and_then(|s| s.trim().parse::<IpAddr>().ok())
+}
+
+fn extract_client_ip(headers: &HeaderMap, peer: Option<PeerTransport>) -> Option<IpAddr> {
+    match peer {
+        Some(PeerTransport::Unix) => extract_forwarded_ip(headers),
+        Some(PeerTransport::Tcp(addr)) if is_trusted_loopback(addr.ip()) => {
+            extract_forwarded_ip(headers).or(Some(addr.ip()))
+        }
+        Some(PeerTransport::Tcp(addr)) => Some(addr.ip()),
+        None => None,
+    }
 }
 
 /// Normalize HTTP/2 `:authority` into a `Host` header when `Host` is absent, and scope
@@ -436,7 +464,16 @@ async fn normalize_h2_host(mut req: Request, next: Next) -> Response {
     {
         req.headers_mut().insert(header::HOST, val);
     }
-    let client_ip = extract_client_ip(req.headers());
+    let peer = req
+        .extensions()
+        .get::<PeerTransport>()
+        .copied()
+        .or_else(|| {
+            req.extensions()
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(addr)| PeerTransport::Tcp(*addr))
+        });
+    let client_ip = extract_client_ip(req.headers(), peer);
     with_task_client_ip(client_ip, next.run(req)).await
 }
 
@@ -598,4 +635,48 @@ pub fn build_platform_router(
         .nest("/admin/api", api)
         .merge(static_router)
         .layer(middleware::from_fn(normalize_h2_host))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_client_ip_ignores_spoofed_headers_from_public_tcp_and_trusts_loopback_or_unix() {
+        let mut spoofed = HeaderMap::new();
+        spoofed.insert("x-real-ip", HeaderValue::from_static("198.51.100.77"));
+        spoofed.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("198.51.100.88, 127.0.0.1"),
+        );
+
+        // Public bootstrap HTTPS peer cannot spoof X-Real-IP / X-Forwarded-For.
+        let public_peer: SocketAddr = "203.0.113.5:54321".parse().unwrap();
+        assert_eq!(
+            extract_client_ip(&spoofed, Some(PeerTransport::Tcp(public_peer))),
+            Some("203.0.113.5".parse().unwrap())
+        );
+
+        // Loopback IPv4, IPv6, and IPv4-mapped IPv6 peers trust X-Real-IP from local Nginx.
+        for loopback in ["127.0.0.1:41234", "[::1]:41234", "[::ffff:127.0.0.1]:41234"] {
+            let addr: SocketAddr = loopback.parse().unwrap();
+            assert_eq!(
+                extract_client_ip(&spoofed, Some(PeerTransport::Tcp(addr))),
+                Some("198.51.100.77".parse().unwrap())
+            );
+            assert_eq!(
+                extract_client_ip(&HeaderMap::new(), Some(PeerTransport::Tcp(addr))),
+                Some(addr.ip())
+            );
+        }
+
+        // Unix Domain Socket reverse proxy trusts X-Real-IP / X-Forwarded-For.
+        assert_eq!(
+            extract_client_ip(&spoofed, Some(PeerTransport::Unix)),
+            Some("198.51.100.77".parse().unwrap())
+        );
+
+        // Unknown transport fails closed and ignores forwarded headers.
+        assert_eq!(extract_client_ip(&spoofed, None), None);
+    }
 }

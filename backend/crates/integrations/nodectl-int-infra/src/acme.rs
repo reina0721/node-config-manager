@@ -1061,10 +1061,10 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
             .to_str()
             .ok_or_else(|| DomainError::validation("non-UTF-8 privkey path"))?;
 
-        // Probe DNS-01 public resolver quorum stability across 2 consecutive rounds instead of
-        // waiting a blind 30 seconds (`--dnssleep 30`). Falls back gracefully to a short 5s settle
-        // if outbound UDP port 53 is blocked on the host.
-        let mut acme_dnssleep = "2";
+        // Use a safe DNS-01 propagation floor (`--dnssleep 15`) because `acme.sh` creates
+        // `_acme-challenge` TXT records inside the `--issue` subprocess; extend to `20` seconds
+        // if outbound UDP/53 probes indicate restricted DNS reachability.
+        let mut acme_dnssleep = "15";
         if !self.resolvers.is_empty() {
             for host in &target_hosts {
                 let challenge_qname = format!("_acme-challenge.{host}");
@@ -1073,12 +1073,12 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
                     None,
                     &self.resolvers,
                     Duration::from_millis(800),
-                    Duration::from_secs(12),
+                    Duration::from_secs(3),
                     Duration::from_millis(350),
                     Duration::from_secs(1),
                 );
                 if matches!(outcome, DnsQuorumOutcome::UdpBlockedFallback) {
-                    acme_dnssleep = "5";
+                    acme_dnssleep = "20";
                     break;
                 }
             }

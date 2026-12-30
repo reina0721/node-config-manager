@@ -1,4 +1,5 @@
-use axum::Router;
+use crate::platform::PeerTransport;
+use axum::{Extension, Router};
 use hyper_util::{
     rt::{TokioExecutor, TokioIo},
     server::conn::auto::Builder as ConnBuilder,
@@ -6,7 +7,7 @@ use hyper_util::{
 };
 use nodectl_kernel::{DomainError, ErrorCode, ShutdownCoordinator};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -68,13 +69,16 @@ pub async fn serve(
 
     let Some(tls) = config.tls else {
         let sd = shutdown.clone();
-        axum::serve(listener, router)
-            .with_graceful_shutdown(async move {
-                shutdown_signal().await;
-                sd.begin_quiesce();
-            })
-            .await
-            .map_err(|e| DomainError::io("serve HTTP", e))?;
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            sd.begin_quiesce();
+        })
+        .await
+        .map_err(|e| DomainError::io("serve HTTP", e))?;
         drain_in_flight(&shutdown).await;
         return Ok(());
     };
@@ -116,9 +120,9 @@ pub async fn serve(
                 break;
             }
             accepted = listener.accept() => {
-                let (tcp, _) = accepted.map_err(|e| DomainError::io("accept TCP", e))?;
+                let (tcp, peer_addr) = accepted.map_err(|e| DomainError::io("accept TCP", e))?;
                 let acceptor = acceptor.clone();
-                let router = router.clone();
+                let router = router.clone().layer(Extension(PeerTransport::Tcp(peer_addr)));
                 let sd = shutdown.clone();
                 tokio::spawn(async move {
                     let Some(_guard) = sd.try_admit() else {
@@ -177,7 +181,7 @@ pub async fn serve_unix(
             }
             accepted = listener.accept() => {
                 let (stream, _) = accepted.map_err(|e| DomainError::io("accept UDS", e))?;
-                let router = router.clone();
+                let router = router.clone().layer(Extension(PeerTransport::Unix));
                 let sd = shutdown.clone();
                 tokio::spawn(async move {
                     let Some(_guard) = sd.try_admit() else {

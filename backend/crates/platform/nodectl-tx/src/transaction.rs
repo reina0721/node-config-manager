@@ -220,6 +220,20 @@ pub fn collect_release_artifacts(
     Ok(out)
 }
 
+fn web_artifacts_changed(
+    prev_files: Option<&BTreeMap<String, Vec<u8>>>,
+    next_files: &BTreeMap<String, Vec<u8>>,
+) -> bool {
+    let is_web_path = |k: &str| k.starts_with("website/") || k.starts_with("web/");
+    let Some(prev) = prev_files else {
+        return next_files.keys().any(|k| is_web_path(k));
+    };
+    prev.keys()
+        .chain(next_files.keys())
+        .filter(|k| is_web_path(k))
+        .any(|k| prev.get(k) != next_files.get(k))
+}
+
 /// Compute the exact Artifact-Diff Impact DAG plan between `prev_files` and `next_files`.
 ///
 /// Guarantees:
@@ -903,9 +917,7 @@ impl Transaction<Checked> {
                     || impact.remove_console_conf
                     || !impact.units_to_write.is_empty()
                     || !impact.orphan_units_reverse_topo.is_empty()
-                    || next_files
-                        .keys()
-                        .any(|k| k.starts_with("website/") || k.starts_with("web/"));
+                    || web_artifacts_changed(prev_files_opt.as_ref(), &next_files);
 
                 if needs_host_mut
                     && let Err(err) = prov
@@ -2005,5 +2017,34 @@ mod tests {
         // Topological recovery activation: xray restarted BEFORE nginx reloaded!
         assert_eq!(*sd.restarted.lock().unwrap(), vec!["xray".to_owned()]);
         assert_eq!(*sd.reloaded.lock().unwrap(), vec!["nginx".to_owned()]);
+    }
+
+    #[test]
+    fn web_artifacts_changed_skips_unchanged_web_files_and_triggers_on_initial_or_diff() {
+        let mut prev = BTreeMap::from([
+            ("xray.json".to_owned(), b"{}".to_vec()),
+            ("website/index.html".to_owned(), b"<h1>v1</h1>".to_vec()),
+            ("web/app.js".to_owned(), b"console.log(1)".to_vec()),
+        ]);
+        let next_same = prev.clone();
+
+        // Initial apply (prev = None) with website/* -> true
+        assert!(web_artifacts_changed(None, &next_same));
+        // Pure client-weight / SymlinkFlip / NoOp with identical website/* & web/* -> false
+        assert!(!web_artifacts_changed(Some(&prev), &next_same));
+
+        // Modified website/* file -> true
+        let mut next_mod = next_same.clone();
+        next_mod.insert("website/index.html".to_owned(), b"<h1>v2</h1>".to_vec());
+        assert!(web_artifacts_changed(Some(&prev), &next_mod));
+
+        // Added web/* file -> true
+        let mut next_add = next_same.clone();
+        next_add.insert("web/extra.css".to_owned(), b"body{}".to_vec());
+        assert!(web_artifacts_changed(Some(&prev), &next_add));
+
+        // Removed website/* file -> true
+        prev.insert("website/old.html".to_owned(), b"old".to_vec());
+        assert!(web_artifacts_changed(Some(&prev), &next_same));
     }
 }
