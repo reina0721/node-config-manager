@@ -902,8 +902,9 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.code, ErrorCode::ValidationFailed);
             assert!(
-                err.detail
-                    .contains("device_id share links are only supported for device-scoped VLESS hosts"),
+                err.detail.contains(
+                    "device_id share links are only supported for device-scoped VLESS hosts"
+                ),
                 "unexpected error detail: {}",
                 err.detail
             );

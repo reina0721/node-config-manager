@@ -2285,7 +2285,10 @@ async fn wave2_catalogue_hosts_seed_share_links_and_commit_e2e() {
         Some(&json!({ "include_qr": false }).to_string()),
     )
     .await;
-    assert_eq!(st_unfilt, 200, "unfiltered share-links must skip WireGuard: {unfilt}");
+    assert_eq!(
+        st_unfilt, 200,
+        "unfiltered share-links must skip WireGuard: {unfilt}"
+    );
     let unfilt_links = unfilt["links"].as_array().unwrap();
     assert!(
         unfilt_links.iter().any(|l| l["scheme"] == "trojan"),

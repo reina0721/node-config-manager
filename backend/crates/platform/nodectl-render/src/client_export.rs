@@ -1287,8 +1287,8 @@ mod tests {
         cfg.management = Some(cat);
 
         // P1-5: Direct render_host_outbound on WireGuard must fail instead of emitting broken VLESS
-        let err = render_host_outbound(&cfg, &secrets, &wg_host, "203.0.113.10", "wg-edge")
-            .unwrap_err();
+        let err =
+            render_host_outbound(&cfg, &secrets, &wg_host, "203.0.113.10", "wg-edge").unwrap_err();
         assert_eq!(err.code, ErrorCode::ValidationFailed);
 
         // P1-5: render_profiles & mihomo_proxies_doc skip WireGuard cleanly without aborting valid hosts

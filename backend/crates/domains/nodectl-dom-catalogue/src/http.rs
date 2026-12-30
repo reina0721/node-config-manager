@@ -41,11 +41,7 @@ use nodectl_tx::{
     compute_artifact_impact_plan,
 };
 use serde_json::json;
-use std::{
-    collections::BTreeSet,
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 use utoipa::OpenApi;
 use uuid::Uuid;
 

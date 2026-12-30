@@ -240,7 +240,9 @@ pub fn render_outbound(
 }
 
 /// Whether `protocol` is supported by `render_host_outbound` for Xray client outbound export.
-pub fn protocol_supports_xray_host_export(protocol: nodectl_contracts::catalogue::Protocol) -> bool {
+pub fn protocol_supports_xray_host_export(
+    protocol: nodectl_contracts::catalogue::Protocol,
+) -> bool {
     use nodectl_contracts::catalogue::Protocol;
     matches!(
         protocol,
