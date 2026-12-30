@@ -1,17 +1,18 @@
 #![forbid(unsafe_code)]
 
 //! Quadrant 3 autonomous domain leaf: authoritative node lifecycle phase (`NodePhase`),
-//! preset-driven minimal setup, 5-step provisioning & cutover pipeline, upgrade downgrade-floor
-//! aggregation, and read-only diagnostics.
-//!
-//! Zero direct dependencies on `clap`, TTY syscalls, `openssl`, or concrete presets: consumes
-//! `PromptPort`, `PresetProvider`, `HostNetworkPort`, `HostProvisionerPort`, `SystemdPort`,
-//! `KeyGeneratorPort`, and `DowngradeFloorContributor` via explicit dependency injection.
+//! preset-driven minimal setup, 5-step provisioning & cutover pipeline, transactional
+//! check/apply/rollback/recover orchestration, upgrade downgrade-floor aggregation, and HTTP API.
+
+pub mod dto;
+pub mod http;
+
+pub use http::{DeployApiDoc, DeployHttpContributor};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nodectl_contracts::{
-    Config, DowngradeFloorContributor, JobStepStatus, NodePhase, PresetProvider, PresetSeed,
-    Secrets, TlsBootstrapMode, ValidatedConfig,
+    Config, DomainDescriptor, DomainModule, DowngradeFloorContributor, JobStepStatus, NodePhase,
+    PresetProvider, PresetSeed, RenewHookContributor, Secrets, TlsBootstrapMode, ValidatedConfig,
     api_dto::{SetupInitRequest, SetupInitResponse, SetupStatusResponse},
     config::domain as is_valid_domain,
     ports::{
@@ -25,10 +26,15 @@ use nodectl_kernel::{
     fs_atomic::{atomic_write, private_dir},
 };
 use nodectl_sys_store::ReleaseStore;
+use nodectl_tx::{ApplyHooks, RecoveryReport, ReferenceClient, Transaction, recover_interrupted};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use uuid::Uuid;
 
 pub const SETUP_STEP_IDS: &[&str] = &[
@@ -294,6 +300,109 @@ impl DeployDomain {
         nodectl_render::render_to_store(&self.store, &self.render_contributors)
     }
 
+    /// Run preflight + render + check receipt (`nodectl check`) via `Transaction<Prepared -> Checked>`.
+    pub fn check_current(&self, hooks: &ApplyHooks) -> Result<String, DomainError> {
+        let _lock = self.store.lock()?;
+        let validated = self.store.load_validated_inputs()?;
+        let files = nodectl_render::render_files(
+            &validated,
+            &self.render_contributors,
+            nodectl_render::TEMPLATE_VERSION,
+        )?;
+        let rel_id = self.store.commit_rendered_release(
+            &validated,
+            nodectl_render::TEMPLATE_VERSION,
+            env!("CARGO_PKG_VERSION"),
+            files,
+        )?;
+        let prev = self.store.pointer_raw("current").ok().flatten();
+        let _checked = Transaction::prepare(rel_id.clone(), prev, validated)
+            .preflight_and_check_with_adapters(
+                &self.store,
+                ReferenceClient {
+                    binary: PathBuf::from("nodectl"),
+                    sha256: "0".repeat(64),
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                    probe_url: "local".into(),
+                },
+                &hooks.lifecycle,
+                &hooks.adapters,
+                hooks.provisioner.as_deref(),
+            )?;
+        Ok(rel_id)
+    }
+
+    /// Execute full transactional apply (`nodectl apply`) with automatic backup + LIFO rollback.
+    pub fn apply_current(&self, hooks: &ApplyHooks) -> Result<String, DomainError> {
+        let _lock = self.store.lock()?;
+        let validated = self.store.load_validated_inputs()?;
+        let files = nodectl_render::render_files(
+            &validated,
+            &self.render_contributors,
+            nodectl_render::TEMPLATE_VERSION,
+        )?;
+        let rel_id = self.store.commit_rendered_release(
+            &validated,
+            nodectl_render::TEMPLATE_VERSION,
+            env!("CARGO_PKG_VERSION"),
+            files,
+        )?;
+        let prev = self.store.pointer_raw("current").ok().flatten();
+        let checked = Transaction::prepare(rel_id, prev, validated)
+            .preflight_and_check_with_adapters(
+                &self.store,
+                ReferenceClient {
+                    binary: PathBuf::from("nodectl"),
+                    sha256: "0".repeat(64),
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                    probe_url: "local".into(),
+                },
+                &hooks.lifecycle,
+                &hooks.adapters,
+                hooks.provisioner.as_deref(),
+            )?;
+        let applied = checked.apply_full(&self.store, None, hooks, "cli_apply")?;
+        let committed = applied.commit(&self.store)?;
+        Ok(committed.release_id().to_owned())
+    }
+
+    /// Execute transactional rollback (`nodectl rollback <release>`).
+    pub fn rollback_release(
+        &self,
+        target_release: &str,
+        hooks: &ApplyHooks,
+    ) -> Result<String, DomainError> {
+        let _lock = self.store.lock()?;
+        let prev = self.store.pointer_raw("current").ok().flatten();
+        let (_, cfg, secrets) = self.store.read_manifest(target_release)?;
+        let validated = ValidatedConfig::try_new(cfg, secrets)?;
+        let checked = Transaction::prepare(target_release.to_owned(), prev, validated)
+            .preflight_and_check_with_adapters(
+                &self.store,
+                ReferenceClient {
+                    binary: PathBuf::from("nodectl"),
+                    sha256: "0".repeat(64),
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                    probe_url: "local".into(),
+                },
+                &hooks.lifecycle,
+                &hooks.adapters,
+                hooks.provisioner.as_deref(),
+            )?;
+        let applied = checked.apply_full(&self.store, None, hooks, "cli_rollback")?;
+        let committed = applied.commit(&self.store)?;
+        Ok(committed.release_id().to_owned())
+    }
+
+    /// Recover from interrupted transaction/deployment journals (`nodectl recover`).
+    pub fn recover(&self) -> Result<RecoveryReport, DomainError> {
+        recover_interrupted(
+            &self.store,
+            self.provisioner.as_deref(),
+            self.systemd.as_deref(),
+        )
+    }
+
     fn dirty_journals(&self) -> Vec<&'static str> {
         [
             "transaction.json",
@@ -376,7 +485,9 @@ impl DeployDomain {
     }
 
     fn rollback_fresh_inputs(&self) {
+        // best-effort: removing partially staged fresh inputs before any prior config existed.
         let _ = std::fs::remove_file(self.store.config_dir.join("node.toml"));
+        // best-effort: removing partially staged fresh secrets before any prior config existed.
         let _ = std::fs::remove_file(self.store.config_dir.join("secrets.json"));
     }
 }
@@ -647,28 +758,36 @@ impl SetupPort for DeployDomain {
                 &self.systemd,
                 self.store.release_path(&release_id),
             ) {
-                for (src, unit) in [
-                    ("systemd/xray.service", "xray.service"),
-                    ("systemd/nginx.service", "nginx.service"),
-                ] {
-                    if let Ok(content) = std::fs::read_to_string(rel_dir.join(src)) {
-                        let _ = prov.write_systemd_unit(unit, &content);
+                let units = nodectl_tx::discover_release_units(&rel_dir)?;
+                for (unit_file, content) in &units {
+                    if let Err(err) = prov.write_systemd_unit(unit_file, content) {
+                        self.rollback_fresh_inputs();
+                        on_step("cutover", JobStepStatus::Failed, Some(&err.detail));
+                        return Err(err);
                     }
                 }
-                let _ = systemd.daemon_reload();
-                let _ = systemd.enable("xray");
-                let _ = systemd.restart("xray");
-                let _ = systemd.enable("nginx");
-                let _ = systemd.restart("nginx");
+                if let Err(err) = systemd.daemon_reload() {
+                    self.rollback_fresh_inputs();
+                    on_step("cutover", JobStepStatus::Failed, Some(&err.detail));
+                    return Err(err);
+                }
+                for unit_file in units.keys() {
+                    let svc = unit_file.trim_end_matches(".service");
+                    if let Err(err) = systemd.enable(svc).and_then(|()| systemd.restart(svc)) {
+                        self.rollback_fresh_inputs();
+                        on_step("cutover", JobStepStatus::Failed, Some(&err.detail));
+                        return Err(err);
+                    }
+                }
             }
-            let _ = self.store.set_pointer("current", Some(&release_id));
+            self.store.set_pointer("current", Some(&release_id))?;
             on_step(
                 "cutover",
                 JobStepStatus::Done,
                 Some(&format!("https://{}/nc/", plan.config.node.domain)),
             );
         } else {
-            let _ = self.store.set_pointer("current", Some(&release_id));
+            self.store.set_pointer("current", Some(&release_id))?;
             let reason = if req.tls_mode == TlsBootstrapMode::ConfigOnly {
                 "config_only mode"
             } else {
@@ -699,6 +818,76 @@ impl UpgradeStatusPort for DeployDomain {
             .state_dir
             .join("admin/version-switch.json")
             .exists()
+    }
+}
+
+impl RenewHookContributor for DeployDomain {
+    fn id(&self) -> &'static str {
+        "dom.deploy"
+    }
+
+    fn on_certificate_renewed(&self, _config: &Config) -> Result<(), DomainError> {
+        if cfg!(target_os = "linux")
+            && let Some(systemd) = &self.systemd
+        {
+            systemd
+                .reload("nginx")
+                .or_else(|_| systemd.restart("nginx"))?;
+        }
+        Ok(())
+    }
+}
+
+struct DeployRenewHook {
+    systemd: Option<Arc<dyn SystemdPort>>,
+}
+
+impl RenewHookContributor for DeployRenewHook {
+    fn id(&self) -> &'static str {
+        "dom.deploy"
+    }
+
+    fn on_certificate_renewed(&self, _config: &Config) -> Result<(), DomainError> {
+        if cfg!(target_os = "linux")
+            && let Some(systemd) = &self.systemd
+        {
+            systemd
+                .reload("nginx")
+                .or_else(|_| systemd.restart("nginx"))?;
+        }
+        Ok(())
+    }
+}
+
+impl DomainModule for DeployDomain {
+    fn descriptor(&self) -> DomainDescriptor {
+        DomainDescriptor {
+            id: "dom.deploy",
+            depends_on: &["sys.store"],
+            owned_state_paths: &[
+                "releases",
+                "checks",
+                "success",
+                "transaction.json",
+                "admin/backups",
+            ],
+            managed_systemd_units: &["nginx", "xray"],
+            config_sections: &[
+                "node",
+                "ports",
+                "transport",
+                "tls",
+                "website",
+                "runtime",
+                "clients",
+            ],
+        }
+    }
+
+    fn renew_hook(&self) -> Option<Arc<dyn RenewHookContributor>> {
+        Some(Arc::new(DeployRenewHook {
+            systemd: self.systemd.clone(),
+        }))
     }
 }
 

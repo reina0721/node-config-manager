@@ -157,6 +157,7 @@ pub fn check_workspace_graph(root: &Path, packages: &[PackageNode]) -> Vec<Strin
     let crates_root = root.join("backend").join("crates");
     if crates_root.exists() {
         scan_source_invariants(&crates_root, &crates_root, &mut violations);
+        crate::ast_guards::check_ast_invariants(&crates_root, &mut violations);
     }
 
     violations

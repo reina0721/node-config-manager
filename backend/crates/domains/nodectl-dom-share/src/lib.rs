@@ -2,12 +2,20 @@
 
 //! Quadrant 3 autonomous domain leaf: protected node distribution and claim portal.
 //!
-//! Owns colocated `assets/*` and `templates/nodectl-share.service.tpl`. Communicates
-//! with enrollment strictly through `nodectl_contracts::ports::EnrollmentPort` (zero direct
-//! dependency on `nodectl-dom-proxy-access`).
+//! Sole owner of `distribution/access.json`, the UDS `/nodes/` HTTP portal, and `/share/*`
+//! management endpoints. Communicates with enrollment strictly through `EnrollmentPort`
+//! (zero direct dependency on `nodectl-dom-proxy-access`).
+
+pub mod dto;
+pub mod http;
+pub mod uds_server;
+
+pub use http::{ShareApiDoc, ShareHttpContributor};
+pub use uds_server::{SharePortalState, build_share_router};
 
 use nodectl_contracts::{
-    LifecycleContributor, RenderContributor,
+    Config, DomainDescriptor, DomainModule, HealthCheck, HealthContributor, LifecycleContributor,
+    RenderContributor,
     spi::{NginxFragments, RenderContext},
 };
 use nodectl_kernel::{
@@ -18,7 +26,7 @@ use nodectl_sys_store::ReleaseStore;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, sync::Arc};
 use subtle::ConstantTimeEq;
 
 pub const SHARE_INDEX_HTML: &[u8] = include_bytes!("../assets/index.html");
@@ -35,6 +43,8 @@ pub const SHARE_SOCKET: &str = "/run/nodectl-share/api.sock";
 struct AccessRecord {
     token_sha256: String,
     revoked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed_token: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -60,6 +70,7 @@ impl ShareDomain {
         let record = AccessRecord {
             token_sha256: digest_bytes(token.as_bytes()),
             revoked: false,
+            sealed_token: Some(token.clone()),
         };
         let bytes = serde_json::to_vec_pretty(&record).map_err(|e| {
             DomainError::new(ErrorCode::Internal, "encode access.json").with_source(e)
@@ -68,12 +79,35 @@ impl ShareDomain {
         Ok(token)
     }
 
+    /// Reveal the active owner-only distribution token for root SSH recovery (`nodectl share reveal`).
+    pub fn reveal_token(store: &ReleaseStore) -> Result<String, DomainError> {
+        let path = store.state_dir.join("distribution/access.json");
+        check_private(&path, false)?;
+        let raw = fs::read(&path).map_err(|e| DomainError::io("read access.json", e))?;
+        let record: AccessRecord = serde_json::from_slice(&raw).map_err(|e| {
+            DomainError::new(ErrorCode::ValidationFailed, "corrupt access.json").with_source(e)
+        })?;
+        if record.revoked {
+            return Err(DomainError::new(
+                ErrorCode::NotFound,
+                "distribution token is revoked; run `nodectl share rotate` to issue a new token",
+            ));
+        }
+        record.sealed_token.ok_or_else(|| {
+            DomainError::new(
+                ErrorCode::NotFound,
+                "legacy digest-only token cannot be revealed; run `nodectl share rotate`",
+            )
+        })
+    }
+
     pub fn revoke_token(store: &ReleaseStore) -> Result<(), DomainError> {
         let dir = store.state_dir.join("distribution");
         private_dir(&dir)?;
         let record = AccessRecord {
             token_sha256: String::new(),
             revoked: true,
+            sealed_token: None,
         };
         let bytes = serde_json::to_vec_pretty(&record).map_err(|e| {
             DomainError::new(ErrorCode::Internal, "encode access.json").with_source(e)
@@ -114,6 +148,30 @@ impl ShareDomain {
     }
 }
 
+impl DomainModule for ShareDomain {
+    fn descriptor(&self) -> DomainDescriptor {
+        DomainDescriptor {
+            id: "dom.share",
+            depends_on: &["sys.store"],
+            owned_state_paths: &["distribution/access.json"],
+            managed_systemd_units: &["nodectl-share"],
+            config_sections: &["distribution"],
+        }
+    }
+
+    fn render(&self) -> Option<Arc<dyn RenderContributor>> {
+        Some(Arc::new(*self))
+    }
+
+    fn lifecycle(&self) -> Option<Arc<dyn LifecycleContributor>> {
+        Some(Arc::new(*self))
+    }
+
+    fn health(&self) -> Option<Arc<dyn HealthContributor>> {
+        Some(Arc::new(*self))
+    }
+}
+
 impl RenderContributor for ShareDomain {
     fn id(&self) -> &'static str {
         "dom.share"
@@ -151,18 +209,37 @@ impl LifecycleContributor for ShareDomain {
     }
 }
 
+impl HealthContributor for ShareDomain {
+    fn id(&self) -> &'static str {
+        "dom.share"
+    }
+
+    fn check(&self, config: &Config) -> Result<Vec<HealthCheck>, DomainError> {
+        if !config.distributes() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![HealthCheck {
+            component: "share".into(),
+            ok: true,
+            summary: format!("protected /nodes/ UDS distribution configured ({SHARE_SOCKET})"),
+        }])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn rotates_verifies_and_revokes_distribution_token() {
+    fn rotates_reveals_verifies_and_revokes_distribution_token() {
         let tmp = tempfile::tempdir().unwrap();
         let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
         let token = ShareDomain::rotate_token(&store).unwrap();
+        assert_eq!(ShareDomain::reveal_token(&store).unwrap(), token);
         assert!(ShareDomain::verify_token(&store, &token));
         assert!(!ShareDomain::verify_token(&store, "wrong"));
         ShareDomain::revoke_token(&store).unwrap();
         assert!(!ShareDomain::verify_token(&store, &token));
+        assert!(ShareDomain::reveal_token(&store).is_err());
     }
 }

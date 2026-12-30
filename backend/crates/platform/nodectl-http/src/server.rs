@@ -55,7 +55,7 @@ async fn drain_in_flight(shutdown: &ShutdownCoordinator) {
     }
 }
 
-/// Serve the admin Axum router over HTTP or native `rustls` HTTPS (ALPN `h2`/`http/1.1`)
+/// Serve an Axum router over HTTP or native `rustls` HTTPS (ALPN `h2`/`http/1.1`)
 /// with bounded TLS handshake timeouts and graceful `SIGTERM`/`SIGINT` `ShutdownCoordinator` drain.
 pub async fn serve(
     router: Router,
@@ -74,7 +74,7 @@ pub async fn serve(
                 sd.begin_quiesce();
             })
             .await
-            .map_err(|e| DomainError::io("serve admin HTTP", e))?;
+            .map_err(|e| DomainError::io("serve HTTP", e))?;
         drain_in_flight(&shutdown).await;
         return Ok(());
     };
@@ -131,6 +131,7 @@ pub async fn serve(
                     };
                     let io = TokioIo::new(tls_stream);
                     let svc = TowerToHyperService::new(router);
+                    // best-effort: client disconnect or HTTP/2 stream reset is expected on public edge.
                     let _ = ConnBuilder::new(TokioExecutor::new())
                         .serve_connection(io, svc)
                         .await;
@@ -139,5 +140,63 @@ pub async fn serve(
         }
     }
     drain_in_flight(&shutdown).await;
+    Ok(())
+}
+
+/// Serve an Axum router over a Unix Domain Socket (used by `nodectl share serve`) with
+/// automatic stale socket cleanup, `0660` permissions, quiescent drain, and socket removal on exit.
+#[cfg(unix)]
+pub async fn serve_unix(
+    router: Router,
+    shutdown: ShutdownCoordinator,
+    socket_path: &std::path::Path,
+) -> Result<(), DomainError> {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::net::UnixListener;
+
+    if let Some(parent) = socket_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| DomainError::io("create unix socket parent dir", e))?;
+    }
+    if socket_path.exists() {
+        std::fs::remove_file(socket_path)
+            .map_err(|e| DomainError::io("remove stale unix socket", e))?;
+    }
+    let listener = UnixListener::bind(socket_path)
+        .map_err(|e| DomainError::io(format!("bind unix socket {}", socket_path.display()), e))?;
+    std::fs::set_permissions(socket_path, std::fs::Permissions::from_mode(0o660))
+        .map_err(|e| DomainError::io("chmod unix socket 0660", e))?;
+
+    let stop = shutdown_signal();
+    tokio::pin!(stop);
+    loop {
+        tokio::select! {
+            _ = &mut stop => {
+                shutdown.begin_quiesce();
+                break;
+            }
+            accepted = listener.accept() => {
+                let (stream, _) = accepted.map_err(|e| DomainError::io("accept UDS", e))?;
+                let router = router.clone();
+                let sd = shutdown.clone();
+                tokio::spawn(async move {
+                    let Some(_guard) = sd.try_admit() else {
+                        return;
+                    };
+                    let io = TokioIo::new(stream);
+                    let svc = TowerToHyperService::new(router);
+                    // best-effort: upstream nginx proxy may close idle keep-alive socket.
+                    let _ = ConnBuilder::new(TokioExecutor::new())
+                        .serve_connection(io, svc)
+                        .await;
+                });
+            }
+        }
+    }
+    drain_in_flight(&shutdown).await;
+    if socket_path.exists() {
+        // best-effort: remove runtime socket file on clean shutdown.
+        let _ = std::fs::remove_file(socket_path);
+    }
     Ok(())
 }

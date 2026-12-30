@@ -1,5 +1,8 @@
 mod arch;
+mod ast_guards;
+mod cold;
 mod docs;
+mod gate_auto;
 mod surface;
 mod workflows;
 
@@ -24,6 +27,16 @@ fn run() -> Result<()> {
     match cmd {
         "version" => println!("{}", env!("CARGO_PKG_VERSION")),
         "arch-check" => arch::check(&root)?,
+        "cold-check" => cold::check_cold(&root)?,
+        "gate-auto" => {
+            let plan_only = args.iter().any(|a| a == "--plan-only");
+            let base = args
+                .windows(2)
+                .find(|w| w[0] == "--git-base")
+                .map(|w| w[1].as_str())
+                .unwrap_or("HEAD");
+            gate_auto::run_gate_auto(&root, base, plan_only)?;
+        }
         "doccheck" => docs::check(&root)?,
         "check-workflows" => workflows::check_workflows(&root)?,
         "check-native" => workflows::check_native(&root)?,
@@ -43,13 +56,17 @@ fn run() -> Result<()> {
             println!(
                 "Usage: cargo run -p xtask -- <command>\n\
                  Commands:\n\
-                   arch-check        Verify 4-quadrant Cargo DAG, zero cross-leaf deps, pure kernel/contracts, preset isolation & error hygiene\n\
+                   arch-check        Verify 4-quadrant Cargo DAG + syn-AST governance guards (G1-G7)\n\
+                   cold-check        Verify 4-profile O(1) physical leaf removability & cargo tree closures\n\
+                   gate-auto         Compute Cargo-DAG git impact closure, context ripples, and run targeted gates\n\
                    doccheck          Verify Markdown links, anchors, case sensitivity, private IDs & skill frontmatter\n\
                    check-workflows   Verify immutable 40-hex GitHub Actions pins\n\
                    check-native      Verify zero project-owned non-native scripting dependencies\n\
                    schema-export     Print canonical JSON Schema for node.toml\n\
                    schema-check      Verify backend/schemas/node.schema.json matches Rust model\n\
-                   surface-check     Verify backend/docs/specs/surface-lock.json against live contract surface\n\
+                   openapi-export    Export composed OpenAPI 3.1 contract from nodectl-assemble\n\
+                   openapi-check     Verify composed OpenAPI 3.1 contract and zero empty 200 schemas\n\
+                   surface-check     Verify backend/docs/specs/surface-lock.json (additive vs breaking diff)\n\
                    surface-record    Update surface-lock.json (requires --upgrade-guide on breaking removals)\n\
                    version           Print workspace version"
             );

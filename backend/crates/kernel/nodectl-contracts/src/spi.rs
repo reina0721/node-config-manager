@@ -5,8 +5,91 @@ use crate::{
 use nodectl_kernel::DomainError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use utoipa::ToSchema;
+
+/// Static architectural metadata declared by every autonomous `DomainModule`.
+///
+/// Serves as the single source of truth for topological boot order (`depends_on`),
+/// single-writer state path ownership (`owned_state_paths`), managed systemd service
+/// allowlists (`managed_systemd_units`), and live architecture diagnostics.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DomainDescriptor {
+    pub id: &'static str,
+    pub depends_on: &'static [&'static str],
+    pub owned_state_paths: &'static [&'static str],
+    pub managed_systemd_units: &'static [&'static str],
+    pub config_sections: &'static [&'static str],
+}
+
+/// Owned serializable snapshot of `DomainDescriptor` for live runtime & OpenAPI diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DomainDescriptorSnapshot {
+    pub id: String,
+    pub depends_on: Vec<String>,
+    pub owned_state_paths: Vec<String>,
+    pub managed_systemd_units: Vec<String>,
+    pub config_sections: Vec<String>,
+    pub http_routes: Vec<String>,
+}
+
+impl DomainDescriptor {
+    pub fn snapshot(&self, http_routes: Vec<String>) -> DomainDescriptorSnapshot {
+        DomainDescriptorSnapshot {
+            id: self.id.to_owned(),
+            depends_on: self.depends_on.iter().map(|s| (*s).to_owned()).collect(),
+            owned_state_paths: self
+                .owned_state_paths
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            managed_systemd_units: self
+                .managed_systemd_units
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            config_sections: self
+                .config_sections
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect(),
+            http_routes,
+        }
+    }
+}
+
+/// Unified Rust-native microkernel module SPI implemented by every domain/integration unit.
+///
+/// Registering a `DomainModule` in `nodectl-assemble` automatically collects all of its
+/// render, lifecycle, health, downgrade-floor, renew-hook, and runtime-adapter capabilities
+/// so no hook can ever be forgotten or left unwired.
+pub trait DomainModule: Send + Sync {
+    fn descriptor(&self) -> DomainDescriptor;
+
+    fn render(&self) -> Option<Arc<dyn RenderContributor>> {
+        None
+    }
+
+    fn lifecycle(&self) -> Option<Arc<dyn LifecycleContributor>> {
+        None
+    }
+
+    fn health(&self) -> Option<Arc<dyn HealthContributor>> {
+        None
+    }
+
+    fn downgrade_floor(&self) -> Option<Arc<dyn DowngradeFloorContributor>> {
+        None
+    }
+
+    fn renew_hook(&self) -> Option<Arc<dyn RenewHookContributor>> {
+        None
+    }
+
+    fn runtime_adapters(&self) -> Vec<Arc<dyn RuntimeAdapter>> {
+        Vec::new()
+    }
+}
 
 /// Context passed to every `RenderContributor` during deterministic snapshot synthesis.
 pub struct RenderContext<'a> {

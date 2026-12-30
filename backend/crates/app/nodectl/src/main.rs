@@ -95,7 +95,14 @@ enum AdminAction {
 enum ShareAction {
     Status,
     Rotate,
+    Reveal,
     Revoke,
+    Serve {
+        #[arg(long, default_value = "/run/nodectl-share/api.sock")]
+        socket: PathBuf,
+        #[arg(long)]
+        from_systemd: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -115,7 +122,7 @@ enum Action {
         #[arg(long, default_value = Assembly::default_admin_static_root())]
         static_root: PathBuf,
     },
-    /// Reload Nginx after ACME certificate renewal (invoked by acme.sh --reloadcmd).
+    /// Execute registered certificate renewal hooks (invoked by acme.sh --reloadcmd).
     RenewHook,
     /// Initialize node configuration with minimal inputs (domain required; IPs & preset defaults auto-filled).
     Setup {
@@ -151,6 +158,19 @@ enum Action {
     },
     Validate,
     Render,
+    /// Render and run transactional preflight + adapter/config checks.
+    Check,
+    /// Transactionally apply current configuration with automatic backup and LIFO rollback.
+    Apply {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Transactionally roll back to a previously rendered release snapshot.
+    Rollback {
+        release: String,
+    },
+    /// Recover from interrupted transaction/deployment journals and restore last good state.
+    Recover,
     Diff {
         release: String,
     },
@@ -368,11 +388,7 @@ fn run() -> Result<()> {
             run_bootstrap(&app, &archive, bootstrap_port, domain, &static_root)?;
         }
         Action::RenewHook => {
-            if cfg!(target_os = "linux") {
-                app.systemd
-                    .reload("nginx")
-                    .or_else(|_| app.systemd.restart("nginx"))?;
-            }
+            app.run_renew_hooks()?;
             println!("renew-hook completed");
         }
         Action::Setup {
@@ -432,6 +448,25 @@ fn run() -> Result<()> {
             let _guard = app.store.lock()?;
             let id = app.deploy.render_current()?;
             println!("{id}");
+        }
+        Action::Check => {
+            let hooks = app.apply_hooks(false);
+            let id = app.deploy.check_current(&hooks)?;
+            println!("{id}");
+        }
+        Action::Apply { dry_run } => {
+            let hooks = app.apply_hooks(!dry_run && cfg!(target_os = "linux"));
+            let id = app.deploy.apply_current(&hooks)?;
+            println!("{id}");
+        }
+        Action::Rollback { release } => {
+            let hooks = app.apply_hooks(cfg!(target_os = "linux"));
+            let id = app.deploy.rollback_release(&release, &hooks)?;
+            println!("{id}");
+        }
+        Action::Recover => {
+            let report = app.deploy.recover()?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Action::Diff { release } => {
             print!(
@@ -530,9 +565,29 @@ fn run() -> Result<()> {
             ShareAction::Rotate => {
                 println!("{}", app.share_rotate_token()?);
             }
+            ShareAction::Reveal => {
+                println!("{}", app.share_reveal_token()?);
+            }
             ShareAction::Revoke => {
                 app.share_revoke_token()?;
                 println!("Distribution token revoked.");
+            }
+            ShareAction::Serve {
+                socket,
+                from_systemd: _,
+            } => {
+                #[cfg(unix)]
+                {
+                    let rt = tokio::runtime::Builder::new_multi_thread()
+                        .enable_all()
+                        .build()?;
+                    rt.block_on(app.serve_share(&socket))?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = socket;
+                    anyhow::bail!("Unix domain socket share server requires Linux/Unix");
+                }
             }
         },
     }

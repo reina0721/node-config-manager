@@ -12,12 +12,19 @@ import {
   DkKeyValue,
   DkSettingGroup,
   DkSettingRow,
+  DkTonalRow,
   DkWorkPage,
   useToast,
   type DkTableColumn,
 } from '~/ui'
 import { computed, ref } from 'vue'
-import { changeAdminPassword, fetchAuditLogs, fetchPanelStatus, type AuditLogEntry } from '../../api/systemApi.ts'
+import {
+  changeAdminPassword,
+  fetchArchitectureDiagnostics,
+  fetchAuditLogs,
+  fetchPanelStatus,
+  type AuditLogEntry,
+} from '../../api/systemApi.ts'
 
 const { t, formatDateTime } = useConsoleI18n()
 const toast = useToast()
@@ -31,6 +38,11 @@ const query = useQuery({
 const auditQuery = useQuery({
   queryKey: ['nodectl', 'audit'],
   queryFn: () => fetchAuditLogs(100),
+})
+
+const archQuery = useQuery({
+  queryKey: ['nodectl', 'architecture'],
+  queryFn: fetchArchitectureDiagnostics,
 })
 
 const username = ref('admin')
@@ -90,7 +102,12 @@ const auditRows = computed<Array<AuditLogEntry & { id: string }>>(() =>
 <template>
   <DkWorkPage :title="t('system.panel.title')" :description="t('system.panel.description')">
     <template #actions>
-      <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value || auditQuery.isFetching.value" @click="query.refetch(); auditQuery.refetch()">
+      <DkButton
+        variant="tonal"
+        icon="refresh-cw"
+        :loading="query.isFetching.value || auditQuery.isFetching.value || archQuery.isFetching.value"
+        @click="query.refetch(); auditQuery.refetch(); archQuery.refetch()"
+      >
         {{ t('system.common.refresh') }}
       </DkButton>
     </template>
@@ -190,6 +207,41 @@ const auditRows = computed<Array<AuditLogEntry & { id: string }>>(() =>
           </template>
         </DkDataTable>
       </DkSettingGroup>
+
+      <DkSettingGroup
+        v-if="archQuery.data.value"
+        icon="cpu"
+        :title="t('system.panel.archTitle')"
+        :description="t('system.panel.archDesc')"
+      >
+        <template #badge>
+          <DkBadge tone="success" size="sm">{{ archQuery.data.value.host_state }}</DkBadge>
+        </template>
+        <DkKeyValue
+          :items="[
+            { key: 'state', label: t('system.panel.archHostState'), value: `${archQuery.data.value.host_state} (v${archQuery.data.value.version})` },
+            { key: 'topo', label: t('system.panel.archTopoOrder'), value: archQuery.data.value.topo_order.join(' -> ') || t('system.panel.archNone') },
+            { key: 'units', label: t('system.panel.archManagedUnits'), value: archQuery.data.value.managed_systemd_units.join(', ') || t('system.panel.archNone') },
+          ]"
+        />
+        <div class="nc-arch-modules">
+          <DkTonalRow
+            v-for="mod in archQuery.data.value.modules"
+            :key="mod.id"
+            :label="mod.id"
+            :description="`${t('system.panel.archStatePaths')}: ${mod.owned_state_paths.join(', ') || t('system.panel.archNone')} · ${t('system.panel.archDependsOn')}: ${mod.depends_on.join(', ') || t('system.panel.archNone')}`"
+          >
+            <div class="nc-arch-badges">
+              <DkBadge tone="info" size="sm">
+                {{ t('system.panel.archRoutes', { count: String(mod.http_routes.length) }) }}
+              </DkBadge>
+              <DkBadge v-if="mod.managed_systemd_units.length" tone="neutral" size="sm">
+                {{ mod.managed_systemd_units.join(', ') }}
+              </DkBadge>
+            </div>
+          </DkTonalRow>
+        </div>
+      </DkSettingGroup>
     </DkAsyncBoundary>
   </DkWorkPage>
 </template>
@@ -213,5 +265,17 @@ const auditRows = computed<Array<AuditLogEntry & { id: string }>>(() =>
 .nc-audit-detail {
   font-size: var(--dk-text-xs);
   color: var(--md-sys-color-on-surface-variant);
+}
+.nc-arch-modules {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+.nc-arch-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 </style>

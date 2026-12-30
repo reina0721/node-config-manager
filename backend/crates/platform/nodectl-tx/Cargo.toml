@@ -5,17 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Quadrant 2 typestate transaction lifecycle engine, Plan/Job staging queue, and Axum HTTP security policy middleware"
+description = "Quadrant 2 pure typestate transaction lifecycle engine, RAII LIFO rollback, and interrupted-journal recovery (zero HTTP/Axum dependencies)"
 
 [dependencies]
-axum.workspace = true
 nodectl-contracts.workspace = true
 nodectl-kernel.workspace = true
-nodectl-sys-host.workspace = true
 nodectl-sys-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 uuid.workspace = true
 
 [lints]

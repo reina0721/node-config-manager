@@ -149,6 +149,7 @@ impl JobRunner {
             jobs,
         };
         if recovered {
+            // best-effort: startup crash recovery persists terminal states if storage is writable.
             let _ = runner.persist();
         }
         runner

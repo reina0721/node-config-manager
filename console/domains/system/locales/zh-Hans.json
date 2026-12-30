@@ -43,7 +43,16 @@
       "auditOutcome": "结果",
       "auditOk": "成功",
       "auditFailed": "失败",
-      "auditEmpty": "暂无审计日志记录"
+      "auditEmpty": "暂无审计日志记录",
+      "archTitle": "微内核架构拓扑诊断",
+      "archDesc": "实时查看 KernelHost 启动拓扑顺序、各自治域模块声明的状态归属路径与受管 systemd 单元",
+      "archHostState": "KernelHost 状态",
+      "archTopoOrder": "模块拓扑启动顺序",
+      "archManagedUnits": "受管 Systemd 单元",
+      "archStatePaths": "状态归属",
+      "archRoutes": "{count} 条路由",
+      "archDependsOn": "依赖",
+      "archNone": "无"
     },
     "secrets": {
       "title": "密钥与凭据轮换",

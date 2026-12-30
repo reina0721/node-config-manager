@@ -1,21 +1,43 @@
 #![forbid(unsafe_code)]
 
-//! Quadrant 3 autonomous domain leaf: Web Administration API & static console installation.
+//! Quadrant 3 autonomous system-shell & operations domain.
 //!
-//! Zero direct imports from sibling domain crates; all cross-domain reads/actions flow
-//! through injected narrow ports and contributors, and OpenAPI 3.1 derives directly from Rust types.
+//! Owns session lifecycle, overview health aggregation, service/job/audit/version views,
+//! and live microkernel architecture diagnostics. All other business domains (`deploy`,
+//! `fleet`, `proxy-access`, `share`, `catalogue`, `egress`) own and mount their own routes
+//! independently via `nodectl_http::DomainHttpContributor`.
 
-pub mod auth;
-pub mod install;
-pub mod openapi;
-pub mod router;
-pub mod server;
+pub mod dto;
+pub mod http;
 
-pub use auth::{AdminAuth, SESSION_IDLE_TIMEOUT, SESSION_LIFETIME, STEP_UP_LIFETIME};
-pub use install::{
-    ConsoleInstallPlan, compute_html_script_csp_hashes, render_admin_service_unit,
-    render_shared_nginx_conf,
-};
-pub use openapi::AdminApiDoc;
-pub use router::{AdminAppState, build_router};
-pub use server::{ServerConfig, TlsPaths};
+pub use dto::ArchitectureDiagnosticsResponse;
+pub use http::{AdminShellApiDoc, AdminShellHttpContributor};
+
+use nodectl_contracts::{DomainDescriptor, DomainModule};
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AdminShellDomain;
+
+impl AdminShellDomain {
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+impl DomainModule for AdminShellDomain {
+    fn descriptor(&self) -> DomainDescriptor {
+        DomainDescriptor {
+            id: "dom.admin",
+            depends_on: &["sys.store"],
+            owned_state_paths: &[
+                "admin/account.json",
+                "admin/credential.json",
+                "admin/setup-claim.json",
+                "admin/jobs.json",
+                "admin/audit.log",
+            ],
+            managed_systemd_units: &["nodectl-admin"],
+            config_sections: &[],
+        }
+    }
+}

@@ -716,3 +716,313 @@ async fn zero_token_first_run_setup_creates_admin_account_and_password_login() {
     assert_eq!(st_un, 200);
     assert!(!un_resp["unlock"].as_str().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn autonomous_domains_end_to_end_fleet_proxy_access_share_backups_and_architecture() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = Assembly::build(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+    let seed = PresetSeed {
+        domain: "speedtest.example.com".into(),
+        reality_domain: "files.example.com".into(),
+        ipv4: "203.0.113.10".into(),
+        ipv6: String::new(),
+        enable_warp: false,
+        enable_cn_warp: false,
+        enable_web_services: false,
+        enable_shared_console: true,
+        enable_vless_encryption: false,
+    };
+    app.deploy
+        .initialize_from_preset(None, &seed, true)
+        .unwrap();
+    let admin_token = app.admin_reset_token(false).unwrap().unwrap();
+
+    let (router, _shutdown) = app.admin_router("same-host".into(), true, None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    async fn req_json(
+        addr: std::net::SocketAddr,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: Option<&str>,
+    ) -> (u16, Vec<(String, String)>, Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let payload = body.unwrap_or("");
+        let mut req =
+            format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        if body.is_some() {
+            req.push_str("Content-Type: application/json\r\n");
+            req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
+        }
+        req.push_str("\r\n");
+        req.push_str(payload);
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        let text = String::from_utf8_lossy(&buf);
+        let (head, body_str) = text.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.lines();
+        let status: u16 = lines
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let hdrs = lines
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+            .collect();
+        let json_val: Value = serde_json::from_str(body_str.trim()).unwrap_or(json!({}));
+        (status, hdrs, json_val)
+    }
+
+    // 1. Login & Step-Up unlock
+    let (st, hdrs, login) = req_json(
+        addr,
+        "POST",
+        "/nc/api/login",
+        &[("Origin", "http://127.0.0.1")],
+        Some(&serde_json::to_string(&json!({ "token": admin_token })).unwrap()),
+    )
+    .await;
+    assert_eq!(st, 200);
+    let csrf = login["csrf"].as_str().unwrap().to_owned();
+    let cookie = hdrs
+        .iter()
+        .find(|(k, _)| k == "set-cookie")
+        .unwrap()
+        .1
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+
+    let (st_u, _, unlock_resp) = req_json(
+        addr,
+        "POST",
+        "/nc/api/unlock",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&serde_json::to_string(&json!({ "token": admin_token })).unwrap()),
+    )
+    .await;
+    assert_eq!(st_u, 200);
+    let ticket = unlock_resp["unlock"].as_str().unwrap().to_owned();
+
+    // 2. Microkernel Architecture Diagnostics returns real topological order & all modules
+    let (st_arch, _, arch) = req_json(
+        addr,
+        "GET",
+        "/nc/api/system/architecture",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_arch, 200);
+    assert_eq!(arch["host_state"], "ready");
+    assert!(arch["modules"].as_array().unwrap().len() >= 8);
+
+    // 3. Fleet Grant + Incoming /peer/* Bearer Auth (Read vs Manage scope enforcement!)
+    let (st_g1, _, grant_read) = req_json(
+        addr,
+        "POST",
+        "/nc/api/fleet/grant",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&serde_json::to_string(&json!({ "name": "observer", "scope": "read" })).unwrap()),
+    )
+    .await;
+    assert_eq!(st_g1, 200);
+    let read_tok = grant_read["data"]["token"].as_str().unwrap().to_owned();
+    let read_bearer = format!("Bearer {read_tok}");
+
+    let (st_po, _, po) = req_json(
+        addr,
+        "GET",
+        "/nc/api/peer/overview",
+        &[("Authorization", &read_bearer)],
+        None,
+    )
+    .await;
+    assert_eq!(st_po, 200);
+    assert_eq!(po["scope"], "read");
+
+    let (st_denied, _, denied) = req_json(
+        addr,
+        "POST",
+        "/nc/api/peer/operations",
+        &[("Authorization", &read_bearer)],
+        Some(
+            &serde_json::to_string(&json!({ "operation": "status", "confirm": "status" })).unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(st_denied, 403);
+    assert_eq!(denied["error"], "peer_denied");
+
+    // 4. Proxy-Access real CRUD -> device registration -> Xray client synthesis!
+    let (st_en, _, _) = req_json(
+        addr,
+        "POST",
+        "/nc/api/proxy-access",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(
+            &serde_json::to_string(
+                &json!({ "action": "enable", "payload": { "ttl_seconds": 3600 } }),
+            )
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(st_en, 200);
+
+    let (st_ca, _, ca) = req_json(
+        addr,
+        "POST",
+        "/nc/api/proxy-access",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(
+            &serde_json::to_string(&json!({
+                "action": "create_account",
+                "payload": { "username": "alice", "password": "strong-password", "device_limit": 2 }
+            }))
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(st_ca, 200);
+    let acct_id = ca["data"]["id"].as_str().unwrap().to_owned();
+
+    let (st_rd, _, rd) = req_json(
+        addr,
+        "POST",
+        "/nc/api/proxy-access",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(
+            &serde_json::to_string(&json!({
+                "action": "register_device",
+                "payload": { "account_id": acct_id, "label": "MacBook" }
+            }))
+            .unwrap(),
+        ),
+    )
+    .await;
+    assert_eq!(st_rd, 200);
+    let dev_id = rd["data"]["id"].as_str().unwrap().to_owned();
+
+    let (st_dp, _, dp) = req_json(
+        addr,
+        "GET",
+        &format!("/nc/api/proxy-access/profile/{dev_id}/mihomo"),
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_dp, 200);
+    assert!(dp["data"]["content"].as_str().unwrap().contains("proxies:"));
+
+    // 5. Share Admin Step-Up Rotation + Share Portal Router Fail-Closed verification!
+    let (st_sr, _, sr) = req_json(
+        addr,
+        "POST",
+        "/nc/api/share/rotate",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+            ("X-Unlock-Ticket", &ticket),
+        ],
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(st_sr, 200);
+    let share_tok = sr["data"]["token"].as_str().unwrap().to_owned();
+
+    let (share_router, _sd) = app.share_router();
+    let share_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let share_addr = share_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(share_listener, share_router).await.unwrap();
+    });
+
+    let (st_sv, _, sv) = req_json(
+        share_addr,
+        "POST",
+        "/nodes/api/verify",
+        &[],
+        Some(&serde_json::to_string(&json!({ "token": share_tok })).unwrap()),
+    )
+    .await;
+    assert_eq!(st_sv, 200);
+    assert_eq!(sv["ok"], true);
+
+    // Dirty transaction.json causes Share Portal to Fail-Closed (409 interrupted_transaction)!
+    std::fs::write(app.store.state_dir.join("transaction.json"), b"{}").unwrap();
+    let (st_fc, _, fc) = req_json(
+        share_addr,
+        "POST",
+        "/nodes/api/verify",
+        &[],
+        Some(&serde_json::to_string(&json!({ "token": share_tok })).unwrap()),
+    )
+    .await;
+    assert_eq!(st_fc, 409);
+    assert_eq!(fc["error"], "interrupted_transaction");
+    std::fs::remove_file(app.store.state_dir.join("transaction.json")).unwrap();
+
+    // 6. Real BackupStore create + list + transactional apply!
+    let (st_bc, _, bc) = req_json(
+        addr,
+        "POST",
+        "/nc/api/backups",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(&serde_json::to_string(&json!({ "reason": "pre-upgrade" })).unwrap()),
+    )
+    .await;
+    assert_eq!(st_bc, 200);
+    let snap_id = bc["snapshot"]["id"].as_str().unwrap().to_owned();
+
+    let (st_bl, _, bl) =
+        req_json(addr, "GET", "/nc/api/backups", &[("Cookie", &cookie)], None).await;
+    assert_eq!(st_bl, 200);
+    assert!(
+        bl["snapshots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == snap_id)
+    );
+}

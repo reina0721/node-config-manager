@@ -268,21 +268,36 @@ impl ReleaseStore {
             return Err(DomainError::new(ErrorCode::InvalidInput, "invalid pointer"));
         }
         let link = self.state_dir.join(name);
-        match fs::read_link(&link) {
-            Ok(target) => {
-                let id = target.file_name().and_then(|s| s.to_str()).ok_or_else(|| {
-                    DomainError::new(ErrorCode::PolicyViolation, "invalid release link")
-                })?;
-                if target != PathBuf::from("releases").join(id) {
-                    return Err(DomainError::new(
-                        ErrorCode::PolicyViolation,
-                        "release pointer escapes store",
-                    ));
+        #[cfg(unix)]
+        {
+            match fs::read_link(&link) {
+                Ok(target) => {
+                    let id = target.file_name().and_then(|s| s.to_str()).ok_or_else(|| {
+                        DomainError::new(ErrorCode::PolicyViolation, "invalid release link")
+                    })?;
+                    if target != PathBuf::from("releases").join(id) {
+                        return Err(DomainError::new(
+                            ErrorCode::PolicyViolation,
+                            "release pointer escapes store",
+                        ));
+                    }
+                    Ok(Some(id.to_owned()))
                 }
-                Ok(Some(id.to_owned()))
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(DomainError::io("read release pointer", e)),
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(DomainError::io("read release pointer", e)),
+        }
+        #[cfg(not(unix))]
+        {
+            match fs::read_to_string(&link) {
+                Ok(raw) => {
+                    let id = raw.trim().trim_start_matches("releases/").to_owned();
+                    let _ = self.release_path(&id)?;
+                    Ok(Some(id))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(DomainError::io("read release pointer", e)),
+            }
         }
     }
 
@@ -293,7 +308,16 @@ impl ReleaseStore {
         let dest = self.state_dir.join(name);
         if let Some(id) = id {
             let _ = self.release_path(id)?;
-            replace_link(&PathBuf::from("releases").join(id), &dest)
+            #[cfg(unix)]
+            {
+                replace_link(&PathBuf::from("releases").join(id), &dest)
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = replace_link;
+                private_dir(&self.state_dir)?;
+                atomic_write(&dest, format!("releases/{id}\n").as_bytes())
+            }
         } else {
             if fs::symlink_metadata(&dest).is_ok() {
                 fs::remove_file(&dest).map_err(|e| DomainError::io("remove release pointer", e))?;

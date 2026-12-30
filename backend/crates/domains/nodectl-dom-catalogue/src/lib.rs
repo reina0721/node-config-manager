@@ -3,18 +3,23 @@
 //! Quadrant 3 autonomous domain leaf: multi-protocol inbound/host/group catalogue.
 //!
 //! Zero direct dependencies on sibling domain crates; plugs into `nodectl-render`
-//! via `RenderContributor`.
+//! via `RenderContributor` and `nodectl-http` via `CatalogueHttpContributor`.
+
+pub mod dto;
+pub mod http;
+
+pub use http::{CatalogueApiDoc, CatalogueHttpContributor};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nodectl_contracts::{
-    Config, LifecycleContributor, RenderContributor, Secrets,
+    Config, DomainDescriptor, DomainModule, LifecycleContributor, RenderContributor, Secrets,
     catalogue::{Listener, Protocol, Transport},
     spi::{NginxFragments, RenderContext},
 };
 use nodectl_kernel::DomainError;
 use ring::hmac;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -156,5 +161,25 @@ impl RenderContributor for CatalogueDomain {
 impl LifecycleContributor for CatalogueDomain {
     fn id(&self) -> &'static str {
         "dom.catalogue"
+    }
+}
+
+impl DomainModule for CatalogueDomain {
+    fn descriptor(&self) -> DomainDescriptor {
+        DomainDescriptor {
+            id: "dom.catalogue",
+            depends_on: &["sys.store"],
+            owned_state_paths: &[],
+            managed_systemd_units: &[],
+            config_sections: &["management"],
+        }
+    }
+
+    fn render(&self) -> Option<Arc<dyn RenderContributor>> {
+        Some(Arc::new(*self))
+    }
+
+    fn lifecycle(&self) -> Option<Arc<dyn LifecycleContributor>> {
+        Some(Arc::new(*self))
     }
 }

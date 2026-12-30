@@ -5,35 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Quadrant 3 autonomous domain: admin token auth, step-up unlock, configurable mutation safety policy, static console installer with CSP hashing, Axum router, and utoipa OpenAPI 3.1 contract"
+description = "Quadrant 3 autonomous system-shell domain: session lifecycle, overview health aggregation, service/job/audit operations, versions, OpenAPI endpoint, and live microkernel diagnostics"
 
 [dependencies]
 axum.workspace = true
-base64.workspace = true
-hex.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
 nodectl-contracts.workspace = true
+nodectl-http.workspace = true
 nodectl-kernel.workspace = true
 nodectl-render.workspace = true
-nodectl-sys-host.workspace = true
-nodectl-sys-store.workspace = true
-nodectl-tx.workspace = true
-rand.workspace = true
-regex.workspace = true
-rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
-subtle.workspace = true
-tokio.workspace = true
-tokio-rustls.workspace = true
-toml.workspace = true
 utoipa.workspace = true
-uuid.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

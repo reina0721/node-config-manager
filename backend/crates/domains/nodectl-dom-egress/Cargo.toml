@@ -5,13 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Quadrant 3 autonomous domain: typed outbound upstreams, round-robin pools, post-auth routing rules, and deterministic route-match preview"
+description = "Quadrant 3 autonomous domain: typed outbound upstreams, post-auth routing rules, deterministic route-match simulator, and async outbound diagnostics"
 
 [dependencies]
+axum.workspace = true
 nodectl-contracts.workspace = true
+nodectl-http.workspace = true
 nodectl-kernel.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
+utoipa.workspace = true
 uuid.workspace = true
 
 [lints]

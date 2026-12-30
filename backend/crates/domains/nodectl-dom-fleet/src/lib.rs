@@ -1,8 +1,20 @@
 #![forbid(unsafe_code)]
 
 //! Quadrant 3 autonomous domain leaf: multi-node fleet federation and pinned HTTPS peer forwarding.
+//!
+//! Sole owner of `admin/fleet.json`, `/fleet/*` management routes, and `/peer/*` incoming
+//! Bearer-authenticated federation routes.
 
-use nodectl_contracts::ports::{CommandSpec, FleetForwardPort, ProcessRunner};
+pub mod dto;
+pub mod http;
+
+pub use http::{FleetApiDoc, FleetHttpContributor};
+pub use nodectl_contracts::ports::PeerScope;
+
+use nodectl_contracts::{
+    DomainDescriptor, DomainModule,
+    ports::{CommandSpec, FleetAuthPort, FleetForwardPort, ProcessRunner},
+};
 use nodectl_kernel::{
     DomainError, ErrorCode, digest_bytes,
     fs_atomic::{atomic_write, check_private, private_dir},
@@ -17,13 +29,6 @@ use uuid::Uuid;
 
 const MAX_GRANTS: usize = 32;
 const MAX_PEERS: usize = 16;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PeerScope {
-    Read,
-    Manage,
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -132,12 +137,18 @@ impl FleetDomain {
         token: &str,
     ) -> Result<Uuid, DomainError> {
         let mut state = self.load()?;
+        let trimmed_addr = address.trim();
+        let trimmed_host = hostname.trim().to_ascii_lowercase();
+        let valid_host = nodectl_contracts::config::domain(&trimmed_host)
+            || trimmed_host == "localhost"
+            || trimmed_host.parse::<IpAddr>().is_ok();
         if state.peers.len() >= MAX_PEERS
             || name.trim().is_empty()
-            || !nodectl_contracts::config::domain(hostname)
-            || address.parse::<IpAddr>().is_err()
+            || !valid_host
+            || trimmed_addr.parse::<IpAddr>().is_err()
             || port == 0
             || token.len() != 64
+            || !token.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err(DomainError::validation("invalid peer registration fields"));
         }
@@ -145,8 +156,8 @@ impl FleetDomain {
         state.peers.push(FleetPeer {
             id,
             name: name.trim().to_owned(),
-            hostname: hostname.to_owned(),
-            address: address.to_owned(),
+            hostname: trimmed_host,
+            address: trimmed_addr.to_owned(),
             port,
             token: token.to_owned(),
         });
@@ -173,8 +184,22 @@ impl FleetDomain {
         }
         self.save(&state)
     }
+}
 
-    pub fn authenticate_bearer(&self, token: &str) -> Result<PeerScope, DomainError> {
+impl DomainModule for FleetDomain {
+    fn descriptor(&self) -> DomainDescriptor {
+        DomainDescriptor {
+            id: "dom.fleet",
+            depends_on: &["sys.store"],
+            owned_state_paths: &["admin/fleet.json"],
+            managed_systemd_units: &[],
+            config_sections: &[],
+        }
+    }
+}
+
+impl FleetAuthPort for FleetDomain {
+    fn authenticate_bearer(&self, token: &str) -> Result<PeerScope, DomainError> {
         if token.len() != 64 {
             return Err(DomainError::new(
                 ErrorCode::PeerDenied,
@@ -238,6 +263,8 @@ impl FleetForwardPort for FleetDomain {
                 "10",
                 "--max-time",
                 "25",
+                "--write-out",
+                "\n%{http_code}",
                 "--resolve",
                 &resolve,
                 "-X",
@@ -253,6 +280,57 @@ impl FleetForwardPort for FleetDomain {
             .runner
             .run(&spec)
             .map_err(|_| DomainError::new(ErrorCode::PeerUnreachable, "fleet peer unreachable"))?;
-        Ok((200, out.stdout))
+
+        let raw = out.stdout;
+        if let Some(pos) = raw.iter().rposition(|&b| b == b'\n')
+            && let Ok(code_str) = std::str::from_utf8(&raw[pos + 1..])
+            && let Ok(status) = code_str.trim().parse::<u16>()
+        {
+            return Ok((status, raw[..pos].to_vec()));
+        }
+        Ok((200, raw))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodectl_contracts::ports::CommandOutput;
+
+    struct DummyRunner;
+    impl ProcessRunner for DummyRunner {
+        fn run(&self, _spec: &CommandSpec) -> Result<CommandOutput, DomainError> {
+            Ok(CommandOutput {
+                exit_code: 0,
+                stdout: b"{\"version\":\"0.19.0\"}\n200".to_vec(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn grant_digest_auth_and_peer_registration_work_and_never_store_plaintext_grant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let dom = FleetDomain::new(store.clone(), Arc::new(DummyRunner));
+
+        let (gid, token) = dom.create_grant("controller", PeerScope::Manage).unwrap();
+        let raw_disk = fs::read_to_string(store.state_dir.join("admin/fleet.json")).unwrap();
+        assert!(
+            !raw_disk.contains(&token),
+            "grant token must never be stored in plaintext"
+        );
+        assert_eq!(dom.authenticate_bearer(&token).unwrap(), PeerScope::Manage);
+        assert!(dom.authenticate_bearer("bad").is_err());
+
+        let pid = dom
+            .register_peer("sg-1", "sg.example.com", "203.0.113.10", 443, &token)
+            .unwrap();
+        let (code, body) = dom.forward(pid, "GET", "/overview", None).unwrap();
+        assert_eq!(code, 200);
+        assert!(String::from_utf8_lossy(&body).contains("0.19.0"));
+
+        dom.remove(gid, true).unwrap();
+        assert!(dom.authenticate_bearer(&token).is_err());
     }
 }

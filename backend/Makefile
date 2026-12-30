@@ -1,10 +1,10 @@
 SHELL := /bin/sh
 CARGO ?= cargo
 
-.PHONY: help fmt clippy deny arch-check schema-check openapi-export openapi-check surface-check surface-record doccheck test test-integration-feat cold-check verify
+.PHONY: help fmt clippy deny arch-check schema-check openapi-export openapi-check surface-check surface-record doccheck test test-integration-feat cold-check gate-auto verify
 
 help:
-	@echo "Targets: fmt, clippy, deny, arch-check, schema-check, openapi-export, openapi-check, surface-check, surface-record, doccheck, test, cold-check, verify"
+	@echo "Targets: fmt, clippy, deny, arch-check, schema-check, openapi-export, openapi-check, surface-check, surface-record, doccheck, test, cold-check, gate-auto, verify"
 
 fmt:
 	$(CARGO) fmt --all -- --check
@@ -44,6 +44,9 @@ test-integration-feat:
 	$(CARGO) test --workspace --locked --features integration-test
 
 cold-check:
-	$(CARGO) check --locked -p nodectl-assemble --no-default-features
+	$(CARGO) run --locked -p xtask -- cold-check
+
+gate-auto:
+	$(CARGO) run --locked -p xtask -- gate-auto
 
 verify: fmt clippy arch-check schema-check openapi-check surface-check doccheck test cold-check

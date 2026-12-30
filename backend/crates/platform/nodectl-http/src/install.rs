@@ -185,7 +185,7 @@ pub fn render_shared_nginx_conf(
         "default-src 'none'; script-src {script_src}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
     );
     format!(
-        r#"# Managed by nodectl-dom-admin (shared HTTPS /nc/ static SPA console)
+        r#"# Managed by nodectl-http (shared HTTPS /nc/ static SPA console)
 location ^~ /nc/api/ {{
     if ($ssl_server_name != "{expected_host}") {{ return 421; }}
     if ($host != "{expected_host}") {{ return 421; }}

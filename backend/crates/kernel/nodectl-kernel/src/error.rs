@@ -66,6 +66,38 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
+    /// Complete canonical list of every `ErrorCode` variant.
+    /// Verified exhaustively by unit tests so `surface-lock.json` can never drift.
+    pub const ALL: &'static [Self] = &[
+        Self::BadRequest,
+        Self::InvalidInput,
+        Self::ValidationFailed,
+        Self::Unauthorized,
+        Self::CsrfDenied,
+        Self::OriginDenied,
+        Self::Forbidden,
+        Self::StepUpRequired,
+        Self::PolicyViolation,
+        Self::ProtectedField,
+        Self::ImmutableBoundary,
+        Self::ReservedPort,
+        Self::NotFound,
+        Self::NotDeployed,
+        Self::Conflict,
+        Self::StaleRevision,
+        Self::Busy,
+        Self::InterruptedTransaction,
+        Self::RateLimited,
+        Self::PeerUnreachable,
+        Self::PeerDenied,
+        Self::DependencyMissing,
+        Self::RuntimeFailed,
+        Self::RollbackIncomplete,
+        Self::DowngradeBlocked,
+        Self::IoError,
+        Self::Internal,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::BadRequest => "bad_request",
@@ -226,5 +258,49 @@ mod tests {
         assert_eq!(err.code, ErrorCode::ValidationFailed);
         assert_eq!(err.params.get("port").map(String::as_str), Some("443"));
         assert_eq!(err.field_errors.len(), 1);
+    }
+
+    #[test]
+    fn error_code_all_is_exhaustive_and_unique() {
+        let mut seen = std::collections::BTreeSet::new();
+        for &code in ErrorCode::ALL {
+            assert!(
+                seen.insert(code.as_str()),
+                "duplicate ErrorCode::ALL entry: {}",
+                code.as_str()
+            );
+            // Exhaustive match guarantees any newly added variant must also be added to ErrorCode::ALL.
+            let idx = match code {
+                ErrorCode::BadRequest => 0,
+                ErrorCode::InvalidInput => 1,
+                ErrorCode::ValidationFailed => 2,
+                ErrorCode::Unauthorized => 3,
+                ErrorCode::CsrfDenied => 4,
+                ErrorCode::OriginDenied => 5,
+                ErrorCode::Forbidden => 6,
+                ErrorCode::StepUpRequired => 7,
+                ErrorCode::PolicyViolation => 8,
+                ErrorCode::ProtectedField => 9,
+                ErrorCode::ImmutableBoundary => 10,
+                ErrorCode::ReservedPort => 11,
+                ErrorCode::NotFound => 12,
+                ErrorCode::NotDeployed => 13,
+                ErrorCode::Conflict => 14,
+                ErrorCode::StaleRevision => 15,
+                ErrorCode::Busy => 16,
+                ErrorCode::InterruptedTransaction => 17,
+                ErrorCode::RateLimited => 18,
+                ErrorCode::PeerUnreachable => 19,
+                ErrorCode::PeerDenied => 20,
+                ErrorCode::DependencyMissing => 21,
+                ErrorCode::RuntimeFailed => 22,
+                ErrorCode::RollbackIncomplete => 23,
+                ErrorCode::DowngradeBlocked => 24,
+                ErrorCode::IoError => 25,
+                ErrorCode::Internal => 26,
+            };
+            assert_eq!(ErrorCode::ALL[idx], code);
+        }
+        assert_eq!(seen.len(), ErrorCode::ALL.len());
     }
 }

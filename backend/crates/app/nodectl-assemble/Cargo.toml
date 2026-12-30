@@ -5,10 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Composition root: explicit static four-quadrant dependency wiring with Cargo feature flags proving physical leaf removability"
+description = "Composition root: explicit static four-quadrant dependency wiring via KernelHost, DomainModule, and Cargo feature flags proving true O(1) physical leaf removability"
 
 [features]
 default = [
+    "http-platform",
     "preset-dmit",
     "dom-catalogue",
     "dom-egress",
@@ -22,22 +23,24 @@ default = [
     "int-infra",
     "int-proxy-adapters",
 ]
+http-platform = ["dep:nodectl-http", "dep:axum"]
 preset-dmit = ["dep:nodectl-preset-dmit"]
-dom-catalogue = ["dep:nodectl-dom-catalogue"]
-dom-egress = ["dep:nodectl-dom-egress"]
-dom-proxy-access = ["dep:nodectl-dom-proxy-access"]
-dom-share = ["dep:nodectl-dom-share"]
+dom-catalogue = ["dep:nodectl-dom-catalogue", "http-platform"]
+dom-egress = ["dep:nodectl-dom-egress", "http-platform"]
+dom-proxy-access = ["dep:nodectl-dom-proxy-access", "http-platform"]
+dom-share = ["dep:nodectl-dom-share", "http-platform"]
 dom-cn-warp = ["dep:nodectl-dom-cn-warp"]
 dom-web-services = ["dep:nodectl-dom-web-services"]
-dom-fleet = ["dep:nodectl-dom-fleet"]
-dom-deploy = ["dep:nodectl-dom-deploy"]
-dom-admin = ["dep:nodectl-dom-admin", "dep:axum"]
+dom-fleet = ["dep:nodectl-dom-fleet", "http-platform"]
+dom-deploy = ["dep:nodectl-dom-deploy", "http-platform"]
+dom-admin = ["dep:nodectl-dom-admin", "http-platform"]
 int-infra = ["dep:nodectl-int-infra"]
 int-proxy-adapters = ["dep:nodectl-int-proxy-adapters"]
 
 [dependencies]
 axum = { workspace = true, optional = true }
 nodectl-contracts.workspace = true
+nodectl-http = { workspace = true, optional = true }
 nodectl-kernel.workspace = true
 nodectl-render.workspace = true
 nodectl-sys-host.workspace = true

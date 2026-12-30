@@ -6,41 +6,115 @@ import {
   DkAsyncBoundary,
   DkBadge,
   DkButton,
+  DkCodeBlock,
   DkConfirmDangerDialog,
+  DkDialog,
+  DkEmptyState,
+  DkField,
   DkKeyValue,
   DkSettingGroup,
+  DkSettingRow,
+  DkTonalRow,
   DkWorkPage,
   useToast,
 } from '~/ui'
 import { computed, ref } from 'vue'
-import { fetchOperations, rollbackRelease, runOperation } from '../../api/operationsApi.ts'
+import {
+  createBackupSnapshot,
+  fetchBackups,
+  previewBackupSnapshot,
+  restoreBackupSnapshot,
+  rollbackRelease,
+  runOperation,
+  type BackupSnapshotItem,
+  type ConfigPreviewResponse,
+} from '../../api/operationsApi.ts'
 
-const { t } = useConsoleI18n()
+const { t, formatDateTime } = useConsoleI18n()
 const toast = useToast()
 const queryClient = useQueryClient()
 const jobTracker = useJobTracker()
-const busy = ref(false)
+
+const renderBusy = ref(false)
 const rollbackOpen = ref(false)
 const rollbackBusy = ref(false)
 
-const query = useQuery({
-  queryKey: ['nodectl', 'operations'],
-  queryFn: fetchOperations,
+const createOpen = ref(false)
+const createReason = ref('manual-backup')
+const createBusy = ref(false)
+
+const previewTarget = ref<BackupSnapshotItem | null>(null)
+const previewData = ref<ConfigPreviewResponse | null>(null)
+const previewBusy = ref(false)
+
+const restoreTarget = ref<BackupSnapshotItem | null>(null)
+const restoreBusy = ref(false)
+
+const backupsQuery = useQuery({
+  queryKey: ['nodectl', 'backups'],
+  queryFn: fetchBackups,
 })
 
-const payload = computed(() => query.data.value?.data)
+const payload = computed(() => backupsQuery.data.value)
+const snapshots = computed<BackupSnapshotItem[]>(() => payload.value?.snapshots ?? [])
 
 async function onRenderSnapshot() {
-  busy.value = true
+  renderBusy.value = true
   try {
     const task = await runOperation({ operation: 'render', confirm: 'render' })
     void jobTracker.pollJob(task.job)
     toast.success(t('operations.backups.renderSubmitted'))
-    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'operations'] })
+    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'backups'] })
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
-    busy.value = false
+    renderBusy.value = false
+  }
+}
+
+async function onCreateSnapshot() {
+  createBusy.value = true
+  try {
+    const res = await createBackupSnapshot(createReason.value.trim() || 'manual-backup')
+    createOpen.value = false
+    createReason.value = 'manual-backup'
+    toast.success(t('operations.backups.createSnapshotToast', { id: res.snapshot.id }))
+    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'backups'] })
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    createBusy.value = false
+  }
+}
+
+async function onPreviewSnapshot(item: BackupSnapshotItem) {
+  previewTarget.value = item
+  previewData.value = null
+  previewBusy.value = true
+  try {
+    previewData.value = await previewBackupSnapshot(item.id)
+  } catch (err) {
+    reportApiErrorToast(err)
+    previewTarget.value = null
+  } finally {
+    previewBusy.value = false
+  }
+}
+
+async function onConfirmRestore() {
+  if (!restoreTarget.value) return
+  restoreBusy.value = true
+  try {
+    const id = restoreTarget.value.id
+    const task = await restoreBackupSnapshot(id, id)
+    restoreTarget.value = null
+    void jobTracker.pollJob(task.job)
+    toast.success(t('operations.backups.restoreSubmitted', { id }))
+    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'backups'] })
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    restoreBusy.value = false
   }
 }
 
@@ -53,7 +127,7 @@ async function onConfirmRollback() {
     rollbackOpen.value = false
     void jobTracker.pollJob(task.job)
     toast.success(t('operations.backups.rollbackSubmitted', { release: prev }))
-    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'operations'] })
+    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'backups'] })
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
@@ -73,18 +147,24 @@ async function onConfirmRollback() {
       >
         {{ t('operations.backups.rollbackAction') }}
       </DkButton>
-      <DkButton variant="filled" icon="archive" :loading="busy" @click="onRenderSnapshot">
+      <DkButton variant="tonal" icon="plus" @click="createOpen = true">
+        {{ t('operations.backups.createSnapshotAction') }}
+      </DkButton>
+      <DkButton variant="filled" icon="archive" :loading="renderBusy" @click="onRenderSnapshot">
         {{ t('operations.backups.renderAction') }}
+      </DkButton>
+      <DkButton variant="tonal" icon="refresh-cw" :loading="backupsQuery.isFetching.value" @click="backupsQuery.refetch()">
+        {{ t('operations.common.refresh') }}
       </DkButton>
     </template>
 
     <DkAsyncBoundary
-      :loading="query.isFetching.value"
-      :has-data="Boolean(query.data.value)"
-      :resolved="query.isSuccess.value"
-      :error="query.error.value"
+      :loading="backupsQuery.isFetching.value"
+      :has-data="Boolean(backupsQuery.data.value)"
+      :resolved="backupsQuery.isSuccess.value"
+      :error="backupsQuery.error.value"
       show-progress
-      @retry="query.refetch()"
+      @retry="backupsQuery.refetch()"
     >
       <DkSettingGroup
         icon="archive"
@@ -103,7 +183,96 @@ async function onConfirmRollback() {
           ]"
         />
       </DkSettingGroup>
+
+      <DkSettingGroup
+        icon="history"
+        :title="t('operations.backups.snapshotsTitle')"
+        :description="t('operations.backups.snapshotsDesc')"
+      >
+        <div v-if="snapshots.length" class="nc-list">
+          <DkTonalRow
+            v-for="item in snapshots"
+            :key="item.id"
+            :label="item.id"
+            :description="`${item.reason} · ${formatDateTime(item.created * 1000)}`"
+          >
+            <div class="nc-row-actions">
+              <DkButton variant="tonal" size="sm" icon="file-diff" @click="onPreviewSnapshot(item)">
+                {{ t('operations.backups.previewDiffAction') }}
+              </DkButton>
+              <DkButton variant="text" size="sm" icon="rotate-ccw" @click="restoreTarget = item">
+                {{ t('operations.backups.restoreAction') }}
+              </DkButton>
+            </div>
+          </DkTonalRow>
+        </div>
+        <DkEmptyState
+          v-else
+          icon="history"
+          :title="t('operations.backups.snapshotsEmptyTitle')"
+          :description="t('operations.backups.snapshotsEmptyDesc')"
+        />
+      </DkSettingGroup>
     </DkAsyncBoundary>
+
+    <DkDialog
+      :open="createOpen"
+      :title="t('operations.backups.createSnapshotDialogTitle')"
+      @update:open="v => { createOpen = v }"
+    >
+      <div class="nc-dialog-form">
+        <DkSettingRow :title="t('operations.backups.createSnapshotReasonLabel')">
+          <DkField
+            v-model="createReason"
+            :placeholder="t('operations.backups.createSnapshotReasonPlaceholder')"
+          />
+        </DkSettingRow>
+        <div class="nc-dialog-actions">
+          <DkButton variant="text" @click="createOpen = false">{{ t('operations.common.cancel') }}</DkButton>
+          <DkButton variant="filled" :loading="createBusy" @click="onCreateSnapshot">
+            {{ t('operations.backups.createSnapshotAction') }}
+          </DkButton>
+        </div>
+      </div>
+    </DkDialog>
+
+    <DkDialog
+      :open="Boolean(previewTarget)"
+      :title="t('operations.backups.previewDialogTitle', { id: previewTarget?.id || '' })"
+      @update:open="v => { if (!v) { previewTarget = null; previewData = null } }"
+    >
+      <div class="nc-dialog-form">
+        <DkBadge v-if="previewData" :tone="previewData.changes.length ? 'warning' : 'success'" size="sm">
+          {{
+            previewData.changes.length
+              ? t('operations.backups.previewChangeCount', { count: String(previewData.changes.length) })
+              : t('operations.backups.previewNoChanges')
+          }}
+        </DkBadge>
+        <DkCodeBlock
+          v-if="previewData?.diff"
+          :code="previewData.diff"
+          language="diff"
+          max-height="360px"
+        />
+        <DkEmptyState
+          v-else-if="!previewBusy"
+          icon="check-circle-2"
+          :title="t('operations.backups.previewNoChanges')"
+          :description="previewTarget?.id || ''"
+        />
+      </div>
+    </DkDialog>
+
+    <DkConfirmDangerDialog
+      :open="Boolean(restoreTarget)"
+      :title="t('operations.backups.restoreDialogTitle')"
+      :description="t('operations.backups.restoreDialogDesc', { id: restoreTarget?.id || '' })"
+      :confirm-text="restoreTarget?.id || 'restore'"
+      :loading="restoreBusy"
+      @update:open="v => { if (!v) restoreTarget = null }"
+      @confirm="onConfirmRestore"
+    />
 
     <DkConfirmDangerDialog
       :open="rollbackOpen"
@@ -116,3 +285,28 @@ async function onConfirmRollback() {
     />
   </DkWorkPage>
 </template>
+
+<style scoped>
+.nc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nc-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.nc-dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.nc-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+</style>

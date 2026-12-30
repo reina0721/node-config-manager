@@ -36,6 +36,7 @@
       "simulate": "运行路由模拟",
       "outbound": "命中出站",
       "rule": "命中规则",
+      "ruleId": "命中规则 ID",
       "defaultRule": "默认兜底"
     },
     "egress": {

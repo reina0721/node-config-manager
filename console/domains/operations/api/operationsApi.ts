@@ -6,10 +6,19 @@ export type ServiceInfo = ApiSchemas['ServiceInfo']
 export type ServiceLogsResponse = ApiSchemas['ServiceLogsResponse']
 export type OperationsListResponse = ApiSchemas['OperationsListResponse']
 export type FleetResponse = ApiSchemas['FleetResponse']
+export type FleetGrantSummary = ApiSchemas['FleetGrantSummary']
+export type FleetPeerSummary = ApiSchemas['FleetPeerSummary']
 export type FleetGrantRequest = ApiSchemas['FleetGrantRequest']
+export type FleetGrantCreatedResponse = ApiSchemas['FleetGrantCreatedResponse']
 export type FleetRegisterRequest = ApiSchemas['FleetRegisterRequest']
+export type FleetRegisterResponse = ApiSchemas['FleetRegisterResponse']
 export type FleetRemoveRequest = ApiSchemas['FleetRemoveRequest']
-export type GenericPayloadResponse = ApiSchemas['GenericPayloadResponse']
+export type FleetRemoveResponse = ApiSchemas['FleetRemoveResponse']
+export type FleetProbeResponse = ApiSchemas['FleetProbeResponse']
+export type BackupsListResponse = ApiSchemas['BackupsListResponse']
+export type BackupSnapshotItem = ApiSchemas['BackupSnapshotItem']
+export type BackupCreateResponse = ApiSchemas['BackupCreateResponse']
+export type ConfigPreviewResponse = ApiSchemas['ConfigPreviewResponse']
 export type VersionsResponse = ApiSchemas['VersionsResponse']
 export type OperationsRequest = ApiSchemas['OperationsRequest']
 export type ConfigRollbackRequest = ApiSchemas['ConfigRollbackRequest']
@@ -36,20 +45,44 @@ export function rollbackRelease(req: ConfigRollbackRequest): Promise<TaskRespons
   return useApiClient().post<TaskResponse>('/config/rollback', req)
 }
 
+export function fetchBackups(): Promise<BackupsListResponse> {
+  return useApiClient().get<BackupsListResponse>('/backups')
+}
+
+export function createBackupSnapshot(reason?: string): Promise<BackupCreateResponse> {
+  return useApiClient().post<BackupCreateResponse>('/backups', { reason })
+}
+
+export function previewBackupSnapshot(snapshot: string): Promise<ConfigPreviewResponse> {
+  return useApiClient().post<ConfigPreviewResponse>('/backups/preview', { snapshot })
+}
+
+export function restoreBackupSnapshot(snapshot: string, confirm: string): Promise<TaskResponse> {
+  return useApiClient().post<TaskResponse>('/backups/restore', { snapshot, confirm }, { injectUnlock: true })
+}
+
 export function fetchFleet(): Promise<FleetResponse> {
   return useApiClient().get<FleetResponse>('/fleet', { localOnly: true })
 }
 
-export function createFleetGrant(req: FleetGrantRequest): Promise<GenericPayloadResponse> {
-  return useApiClient().post<GenericPayloadResponse>('/fleet/grants', req, { localOnly: true })
+export function createFleetGrant(req: FleetGrantRequest): Promise<FleetGrantCreatedResponse> {
+  return useApiClient().post<FleetGrantCreatedResponse>('/fleet/grant', req, { localOnly: true })
 }
 
-export function registerFleetPeer(req: FleetRegisterRequest): Promise<GenericPayloadResponse> {
-  return useApiClient().post<GenericPayloadResponse>('/fleet/peers', req, { localOnly: true })
+export function registerFleetPeer(req: FleetRegisterRequest): Promise<FleetRegisterResponse> {
+  return useApiClient().post<FleetRegisterResponse>('/fleet/register', req, { localOnly: true })
 }
 
-export function removeFleetItem(req: FleetRemoveRequest): Promise<GenericPayloadResponse> {
-  return useApiClient().post<GenericPayloadResponse>('/fleet/remove', req, { localOnly: true })
+export function removeFleetItem(req: FleetRemoveRequest): Promise<FleetRemoveResponse> {
+  return useApiClient().post<FleetRemoveResponse>('/fleet/remove', req, { localOnly: true })
+}
+
+export function probeFleetPeer(peerId: string): Promise<FleetProbeResponse> {
+  return useApiClient().post<FleetProbeResponse>(
+    `/fleet/peers/${encodeURIComponent(peerId)}/probe`,
+    {},
+    { localOnly: true },
+  )
 }
 
 export function fetchVersions(): Promise<VersionsResponse> {

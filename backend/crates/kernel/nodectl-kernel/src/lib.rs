@@ -8,6 +8,8 @@
 pub mod digest;
 pub mod error;
 pub mod fs_atomic;
+pub mod graph;
+pub mod host;
 pub mod lifecycle;
 pub mod lock;
 pub mod redact;
@@ -16,6 +18,7 @@ pub mod versions_lock;
 
 pub use digest::{digest_bytes, digest_file};
 pub use error::{DomainError, ErrorCode, FieldError, StatusHint};
+pub use host::{HostDiagnostics, HostMode, HostUnit, KernelHost, ResourceLedger};
 pub use lifecycle::ShutdownCoordinator;
 pub use redact::redact_text;
 pub use rollback::RollbackLedger;

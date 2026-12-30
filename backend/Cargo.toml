@@ -7,6 +7,7 @@ members = [
     "crates/system/nodectl-sys-store",
     "crates/platform/nodectl-render",
     "crates/platform/nodectl-tx",
+    "crates/platform/nodectl-http",
     "crates/domains/nodectl-dom-catalogue",
     "crates/domains/nodectl-dom-egress",
     "crates/domains/nodectl-dom-proxy-access",
@@ -25,7 +26,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.19.0"
+version = "0.20.0"
 edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
@@ -58,6 +59,7 @@ serde_urlencoded = "0.7"
 sha2 = "0.10"
 similar = "2"
 subtle = "2.6.1"
+syn = { version = "2", features = ["full", "visit"] }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "signal", "sync", "macros", "time", "io-util"] }
@@ -74,9 +76,9 @@ nodectl-sys-host = { path = "crates/system/nodectl-sys-host" }
 nodectl-sys-store = { path = "crates/system/nodectl-sys-store" }
 nodectl-render = { path = "crates/platform/nodectl-render" }
 nodectl-tx = { path = "crates/platform/nodectl-tx" }
+nodectl-http = { path = "crates/platform/nodectl-http" }
 nodectl-preset-dmit = { path = "crates/presets/nodectl-preset-dmit" }
 nodectl-assemble = { path = "crates/app/nodectl-assemble" }
-nodectl-dom-admin = { path = "crates/domains/nodectl-dom-admin" }
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 
-//! Quadrant 2 transactional lifecycle engine, Plan/Job staging runner, and HTTP security policy.
+//! Quadrant 2 pure typestate transaction lifecycle engine.
+//!
+//! Zero HTTP/Axum dependencies: drives `Transaction<Prepared -> Checked -> Applied -> Committed>`,
+//! automatic pre-apply `BackupStore` snapshots, all-unit systemd activation/rollback,
+//! `recover_interrupted`, and `run_renew_hooks`.
 
-pub mod http_policy;
-pub mod jobs;
 pub mod transaction;
 
-pub use http_policy::{error_response, security_headers};
-pub use jobs::{JobRecord, JobRunner, PlanCache, StagedPlan};
-pub use transaction::{Applied, Checked, Committed, Prepared, ReferenceClient, Transaction};
+pub use transaction::{
+    Applied, ApplyHooks, Checked, Committed, Prepared, RecoveryReport, ReferenceClient,
+    Transaction, discover_release_units, recover_interrupted, run_renew_hooks,
+};

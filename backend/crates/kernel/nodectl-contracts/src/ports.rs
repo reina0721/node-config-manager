@@ -124,6 +124,18 @@ pub trait EnrollmentPort: Send + Sync {
     ) -> Result<serde_json::Value, DomainError>;
 
     fn claim_status(&self, bearer_token: &str) -> Result<serde_json::Value, DomainError>;
+
+    fn claim_authenticate(
+        &self,
+        _request_id: uuid::Uuid,
+        _username: &str,
+        _password: &str,
+    ) -> Result<serde_json::Value, DomainError> {
+        Err(DomainError::new(
+            nodectl_kernel::ErrorCode::DependencyMissing,
+            "proxy-access enrollment authentication is unavailable",
+        ))
+    }
 }
 
 /// Narrow cross-leaf port decoupling `dom-proxy-access` from `dom-deploy` upgrade internals.
@@ -131,7 +143,20 @@ pub trait UpgradeStatusPort: Send + Sync {
     fn upgrade_pending(&self) -> bool;
 }
 
-/// Narrow cross-leaf port for multi-node peer forwarding (`dom-admin` -> `dom-fleet`).
+/// Authorization scope granted to a paired fleet peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PeerScope {
+    Read,
+    Manage,
+}
+
+/// Narrow cross-leaf port for verifying incoming peer Bearer tokens (`nodectl-http` -> `dom-fleet`).
+pub trait FleetAuthPort: Send + Sync {
+    fn authenticate_bearer(&self, token: &str) -> Result<PeerScope, DomainError>;
+}
+
+/// Narrow cross-leaf port for multi-node peer forwarding (`nodectl-http` / `dom-admin` -> `dom-fleet`).
 pub trait FleetForwardPort: Send + Sync {
     fn forward(
         &self,
@@ -140,6 +165,30 @@ pub trait FleetForwardPort: Send + Sync {
         path: &str,
         body: Option<&[u8]>,
     ) -> Result<(u16, Vec<u8>), DomainError>;
+
+    fn forward_with_query(
+        &self,
+        peer_id: uuid::Uuid,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
+        body: Option<&[u8]>,
+    ) -> Result<(u16, Vec<u8>), DomainError> {
+        let full_path = match query.filter(|q| !q.is_empty()) {
+            Some(q) => format!("{path}?{q}"),
+            None => path.to_owned(),
+        };
+        self.forward(peer_id, method, &full_path, body)
+    }
+}
+
+/// Narrow port exposing the dynamic allowlist of managed systemd units aggregated
+/// exclusively from enabled `DomainModule` descriptors.
+pub trait ManagedUnitsPort: Send + Sync {
+    fn managed_units(&self) -> Vec<String>;
+    fn is_managed(&self, unit: &str) -> bool {
+        self.managed_units().iter().any(|u| u == unit)
+    }
 }
 
 /// Global unicast IP addresses discovered on non-virtual host interfaces.

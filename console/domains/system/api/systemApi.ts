@@ -13,9 +13,14 @@ export type CredentialsInventoryItem = ApiSchemas['CredentialsInventoryItem']
 export type CredentialsInventoryResponse = ApiSchemas['CredentialsInventoryResponse']
 export type CredentialsRequest = ApiSchemas['CredentialsRequest']
 export type TaskResponse = ApiSchemas['TaskResponse']
+export type ArchitectureDiagnosticsResponse = ApiSchemas['ArchitectureDiagnosticsResponse']
 
 export function fetchPanelStatus(): Promise<PanelStatusResponse> {
   return useApiClient().get<PanelStatusResponse>('/panel')
+}
+
+export function fetchArchitectureDiagnostics(): Promise<ArchitectureDiagnosticsResponse> {
+  return useApiClient().get<ArchitectureDiagnosticsResponse>('/system/architecture')
 }
 
 export function changeAdminPassword(req: ChangePasswordRequest): Promise<LoginResponse> {

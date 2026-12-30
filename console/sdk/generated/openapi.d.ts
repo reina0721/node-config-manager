@@ -13,9 +13,25 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_audit"];
+        get: operations["handle_audit_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_backups_list"];
+        put?: never;
+        post: operations["handle_backups_create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -31,7 +47,23 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_backups_preview"];
+        post: operations["handle_backups_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backups/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_backups_restore"];
         delete?: never;
         options?: never;
         head?: never;
@@ -47,7 +79,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_catalogue_copy_preview"];
+        post: operations["handle_catalogue_copy_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -61,7 +93,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_catalogue_copy_source"];
+        get: operations["handle_catalogue_copy_source"];
         put?: never;
         post?: never;
         delete?: never;
@@ -79,7 +111,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_catalogue_preview"];
+        post: operations["handle_catalogue_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -93,7 +125,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_clients_export"];
+        get: operations["handle_clients_export"];
         put?: never;
         post?: never;
         delete?: never;
@@ -109,7 +141,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_config"];
+        get: operations["handle_config_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -127,7 +159,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_config_apply"];
+        post: operations["handle_config_apply"];
         delete?: never;
         options?: never;
         head?: never;
@@ -143,7 +175,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_config_check"];
+        post: operations["handle_config_check"];
         delete?: never;
         options?: never;
         head?: never;
@@ -159,7 +191,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_config_deploy_preview"];
+        post: operations["handle_config_deploy_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -175,7 +207,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_config_preview"];
+        post: operations["handle_config_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -189,7 +221,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_config_revisions"];
+        get: operations["handle_config_revisions"];
         put?: never;
         post?: never;
         delete?: never;
@@ -207,7 +239,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_config_rollback"];
+        post: operations["handle_config_rollback"];
         delete?: never;
         options?: never;
         head?: never;
@@ -221,9 +253,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_credentials_get"];
+        get: operations["handle_credentials_get"];
         put?: never;
-        post: operations["doc_credentials"];
+        post: operations["handle_credentials_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -237,9 +269,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_dns"];
+        get: operations["handle_dns_get"];
         put?: never;
-        post: operations["doc_dns_post"];
+        post: operations["handle_dns_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -255,7 +287,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_dns_provision"];
+        post: operations["handle_dns_provision"];
         delete?: never;
         options?: never;
         head?: never;
@@ -271,7 +303,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_dns_verify"];
+        post: operations["handle_dns_verify"];
         delete?: never;
         options?: never;
         head?: never;
@@ -285,7 +317,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_fleet_get"];
+        get: operations["handle_fleet_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -303,7 +335,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_fleet_copy_preview"];
+        post: operations["handle_fleet_copy_preview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -319,7 +351,23 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_fleet_grant"];
+        post: operations["handle_fleet_grant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/fleet/peers/{id}/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_fleet_probe"];
         delete?: never;
         options?: never;
         head?: never;
@@ -335,7 +383,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_fleet_register"];
+        post: operations["handle_fleet_register"];
         delete?: never;
         options?: never;
         head?: never;
@@ -351,7 +399,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_fleet_remove"];
+        post: operations["handle_fleet_remove"];
         delete?: never;
         options?: never;
         head?: never;
@@ -365,7 +413,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_job_status"];
+        get: operations["handle_job_status"];
         put?: never;
         post?: never;
         delete?: never;
@@ -383,7 +431,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_login"];
+        post: operations["handle_login"];
         delete?: never;
         options?: never;
         head?: never;
@@ -399,7 +447,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_logout"];
+        post: operations["handle_logout"];
         delete?: never;
         options?: never;
         head?: never;
@@ -413,7 +461,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_network"];
+        get: operations["handle_network_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -429,7 +477,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_nodes"];
+        get: operations["handle_nodes_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -445,7 +493,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_openapi"];
+        get: operations["handle_openapi"];
         put?: never;
         post?: never;
         delete?: never;
@@ -461,9 +509,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_operations_list"];
+        get: operations["handle_operations_get"];
         put?: never;
-        post: operations["doc_operations_run"];
+        post: operations["handle_operations_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -479,7 +527,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_outbounds_test"];
+        post: operations["handle_outbounds_test"];
         delete?: never;
         options?: never;
         head?: never;
@@ -493,7 +541,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_overview"];
+        get: operations["handle_overview"];
         put?: never;
         post?: never;
         delete?: never;
@@ -509,7 +557,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_panel"];
+        get: operations["handle_panel"];
         put?: never;
         post?: never;
         delete?: never;
@@ -527,7 +575,55 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_panel_password"];
+        post: operations["handle_panel_password"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/peer/catalogue/copy-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_peer_copy_source"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/peer/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_peer_operations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/peer/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_peer_overview"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -541,7 +637,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_presets"];
+        get: operations["handle_presets"];
         put?: never;
         post?: never;
         delete?: never;
@@ -557,9 +653,9 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_proxy_access_get"];
+        get: operations["handle_proxy_access_get"];
         put?: never;
-        post: operations["doc_proxy_access_post"];
+        post: operations["handle_proxy_access_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -573,7 +669,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_proxy_access_client_links"];
+        get: operations["handle_proxy_access_client_links"];
         put?: never;
         post?: never;
         delete?: never;
@@ -589,7 +685,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_proxy_access_export"];
+        get: operations["handle_proxy_access_export"];
         put?: never;
         post?: never;
         delete?: never;
@@ -605,7 +701,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_proxy_access_profile"];
+        get: operations["handle_proxy_access_profile"];
         put?: never;
         post?: never;
         delete?: never;
@@ -623,7 +719,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_routing_match"];
+        post: operations["handle_routing_match"];
         delete?: never;
         options?: never;
         head?: never;
@@ -637,7 +733,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_services"];
+        get: operations["handle_services"];
         put?: never;
         post?: never;
         delete?: never;
@@ -653,7 +749,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_service_logs"];
+        get: operations["handle_service_logs"];
         put?: never;
         post?: never;
         delete?: never;
@@ -669,7 +765,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_session"];
+        get: operations["handle_session"];
         put?: never;
         post?: never;
         delete?: never;
@@ -687,7 +783,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_setup_claim"];
+        post: operations["handle_setup_claim"];
         delete?: never;
         options?: never;
         head?: never;
@@ -703,7 +799,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_setup_initialize"];
+        post: operations["handle_setup_initialize"];
         delete?: never;
         options?: never;
         head?: never;
@@ -717,7 +813,71 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_setup_status"];
+        get: operations["handle_setup_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_share_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/share/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_share_revoke"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/share/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_share_rotate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/system/architecture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_architecture"];
         put?: never;
         post?: never;
         delete?: never;
@@ -735,7 +895,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["doc_unlock"];
+        post: operations["handle_unlock"];
         delete?: never;
         options?: never;
         head?: never;
@@ -749,7 +909,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_versions"];
+        get: operations["handle_versions_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -765,7 +925,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get: operations["doc_xray"];
+        get: operations["handle_xray"];
         put?: never;
         post?: never;
         delete?: never;
@@ -798,6 +958,13 @@ export interface components {
             field: string;
             message: string;
         };
+        ArchitectureDiagnosticsResponse: {
+            host_state: string;
+            managed_systemd_units: string[];
+            modules: components["schemas"]["DomainDescriptorSnapshot"][];
+            topo_order: string[];
+            version: string;
+        };
         AuditLogEntry: {
             action: string;
             actor: string;
@@ -813,8 +980,35 @@ export interface components {
             prefix: string;
             root_domain: string;
         };
+        BackupCreateRequest: {
+            reason?: string | null;
+        };
+        BackupCreateResponse: {
+            snapshot: components["schemas"]["BackupSnapshotItem"];
+        };
         BackupPreviewRequest: {
             snapshot: string;
+        };
+        BackupRestoreRequest: {
+            confirm: string;
+            snapshot: string;
+        };
+        BackupSnapshotItem: {
+            /** Format: int64 */
+            created: number;
+            id: string;
+            reason: string;
+        };
+        BackupsListResponse: {
+            current_release?: string | null;
+            previous_release?: string | null;
+            snapshots: components["schemas"]["BackupSnapshotItem"][];
+        };
+        BatchAccountInput: {
+            /** Format: int32 */
+            device_limit?: number;
+            password?: string | null;
+            username: string;
         };
         Catalogue: {
             /** @default {} */
@@ -880,6 +1074,16 @@ export interface components {
             current_password?: string | null;
             new_password: string;
             username?: string | null;
+        };
+        ClientExportData: {
+            content: string;
+            content_type: string;
+            filename: string;
+            format: string;
+            qr_svg?: string | null;
+        };
+        ClientExportResponse: {
+            data: components["schemas"]["ClientExportData"];
         };
         Clients: {
             fingerprint_weights: {
@@ -994,6 +1198,32 @@ export interface components {
             action: string;
             fields?: string[];
         };
+        DeviceLinksData: {
+            /** Format: uuid */
+            account_id: string;
+            /** Format: uuid */
+            id: string;
+            label: string;
+            mihomo_url: string;
+            mihomo_weighted_url: string;
+            qr_svg?: string | null;
+            url: string;
+            xray_url: string;
+        };
+        DeviceLinksResponse: {
+            data: components["schemas"]["DeviceLinksData"];
+        };
+        DeviceProfileData: {
+            content: string;
+            content_type: string;
+            /** Format: uuid */
+            device_id: string;
+            filename: string;
+            format: string;
+        };
+        DeviceProfileResponse: {
+            data: components["schemas"]["DeviceProfileData"];
+        };
         Distribution: {
             enabled: boolean;
         };
@@ -1051,6 +1281,15 @@ export interface components {
             token_status: string;
             valid: boolean;
         };
+        /** @description Owned serializable snapshot of `DomainDescriptor` for live runtime & OpenAPI diagnostics. */
+        DomainDescriptorSnapshot: {
+            config_sections: string[];
+            depends_on: string[];
+            http_routes: string[];
+            id: string;
+            managed_systemd_units: string[];
+            owned_state_paths: string[];
+        };
         /** @enum {string} */
         EgressProtocol: "socks5" | "socks5-tls" | "https-connect" | "vless" | "vmess" | "trojan" | "shadowsocks" | "shadowsocks-2022" | "hysteria2" | "round-robin";
         FieldDiff: {
@@ -1074,17 +1313,62 @@ export interface components {
             kind: string;
         };
         FleetData: {
+            grants?: components["schemas"]["FleetGrantSummary"][];
             local: components["schemas"]["FleetLocalNode"];
-            peers: unknown;
+            peers: components["schemas"]["FleetPeerSummary"][];
+        };
+        FleetGrantCreatedData: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            scope: components["schemas"]["PeerScope"];
+            token: string;
+        };
+        FleetGrantCreatedResponse: {
+            data: components["schemas"]["FleetGrantCreatedData"];
         };
         FleetGrantRequest: {
             name: string;
-            scope: string;
+            scope?: components["schemas"]["PeerScope"];
+        };
+        FleetGrantSummary: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            scope: components["schemas"]["PeerScope"];
         };
         FleetLocalNode: {
             domain?: string | null;
             id: string;
             version: string;
+        };
+        FleetPeerSummary: {
+            address: string;
+            hostname: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: int32 */
+            port: number;
+        };
+        FleetProbeData: {
+            error_code?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            latency_ms: number;
+            reachable: boolean;
+            remote_version?: string | null;
+            /** Format: int32 */
+            status: number;
+        };
+        FleetProbeResponse: {
+            data: components["schemas"]["FleetProbeData"];
+        };
+        FleetRegisterData: {
+            /** Format: uuid */
+            id: string;
+            registered: boolean;
         };
         FleetRegisterRequest: {
             address: string;
@@ -1094,10 +1378,21 @@ export interface components {
             port: number;
             token: string;
         };
-        FleetRemoveRequest: {
-            grant: boolean;
+        FleetRegisterResponse: {
+            data: components["schemas"]["FleetRegisterData"];
+        };
+        FleetRemoveData: {
             /** Format: uuid */
             id: string;
+            removed: boolean;
+        };
+        FleetRemoveRequest: {
+            grant?: boolean;
+            /** Format: uuid */
+            id: string;
+        };
+        FleetRemoveResponse: {
+            data: components["schemas"]["FleetRemoveData"];
         };
         FleetResponse: {
             data: components["schemas"]["FleetData"];
@@ -1267,6 +1562,18 @@ export interface components {
             snapshot?: string | null;
             version?: string | null;
         };
+        OutboundProbeResult: {
+            address: string;
+            error_code?: string | null;
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            latency_ms?: number | null;
+            /** Format: int32 */
+            port: number;
+            reachable: boolean;
+            resolved_ip?: string | null;
+        };
         OutboundTestRequest: {
             /** Format: uuid */
             id: string;
@@ -1292,6 +1599,17 @@ export interface components {
             subscription_access: unknown;
             subscription_enabled: boolean;
         };
+        PeerOverviewResponse: {
+            current_release?: string | null;
+            domain?: string | null;
+            scope: components["schemas"]["PeerScope"];
+            version: string;
+        };
+        /**
+         * @description Authorization scope granted to a paired fleet peer.
+         * @enum {string}
+         */
+        PeerScope: "read" | "manage";
         Ports: {
             /** Format: int32 */
             http: number;
@@ -1314,22 +1632,66 @@ export interface components {
         };
         /** @enum {string} */
         Protocol: "xhttp" | "ws" | "reality" | "vless" | "vmess" | "trojan" | "shadowsocks" | "shadowsocks-2022" | "http" | "mixed" | "hysteria2" | "wireguard" | "tuic" | "masque" | "tunnel" | "amneziawg" | "mtproto" | "tun";
+        /**
+         * @description Strongly-typed action request for `POST /proxy-access`.
+         *     Backward-compatible with flat `{ action, payload }` callers as well as typed fields.
+         */
         ProxyAccessActionRequest: {
             action: string;
+            payload?: unknown;
+        };
+        ProxyAccessActionResponse: {
+            data: components["schemas"]["ProxyAccessActionResult"];
+        };
+        ProxyAccessActionResult: {
+            action: string;
+            created_count?: number | null;
             /** Format: uuid */
             id?: string | null;
-            payload?: unknown;
-            /** Format: uuid */
-            request?: string | null;
+            ok: boolean;
+            state: components["schemas"]["ProxyAccessData"];
         };
         ProxyAccessData: {
+            accounts: components["schemas"]["ProxyAccountSummary"][];
+            active_session_count: number;
+            devices: components["schemas"]["ProxyDeviceSummary"][];
             enabled: boolean;
-            state: unknown;
             /** Format: int64 */
             ttl_seconds: number;
         };
+        ProxyAccessExportData: {
+            accounts: components["schemas"]["BatchAccountInput"][];
+            qr_svg?: string | null;
+            subscription_url: string;
+        };
+        ProxyAccessExportResponse: {
+            data: components["schemas"]["ProxyAccessExportData"];
+        };
         ProxyAccessResponse: {
             data: components["schemas"]["ProxyAccessData"];
+        };
+        ProxyAccountSummary: {
+            active_sessions: number;
+            device_count: number;
+            /** Format: int32 */
+            device_limit: number;
+            disabled: boolean;
+            groups?: string[];
+            /** Format: uuid */
+            id: string;
+            /** Format: int64 */
+            quota_bytes?: number | null;
+            username: string;
+        };
+        ProxyDeviceSummary: {
+            /** Format: uuid */
+            account_id: string;
+            active: boolean;
+            /** Format: uuid */
+            id: string;
+            label: string;
+            /** Format: int64 */
+            session_expires_at?: number | null;
         };
         Reality: {
             mode: string;
@@ -1446,6 +1808,30 @@ export interface components {
             detected_ipv6: string[];
             phase: components["schemas"]["NodePhase"];
             presets: components["schemas"]["PresetDescriptor"][];
+        };
+        ShareRevokeData: {
+            revoked: boolean;
+        };
+        ShareRevokeResponse: {
+            data: components["schemas"]["ShareRevokeData"];
+        };
+        ShareRotateData: {
+            endpoint_url: string;
+            qr_svg?: string | null;
+            token: string;
+        };
+        ShareRotateResponse: {
+            data: components["schemas"]["ShareRotateData"];
+        };
+        ShareStatusData: {
+            configured: boolean;
+            enabled_in_config: boolean;
+            endpoint_url: string;
+            revoked: boolean;
+            socket_path: string;
+        };
+        ShareStatusResponse: {
+            data: components["schemas"]["ShareStatusData"];
         };
         TaskResponse: {
             job: string;
@@ -1613,7 +1999,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    doc_audit: {
+    handle_audit_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -1640,7 +2026,65 @@ export interface operations {
             };
         };
     };
-    doc_backups_preview: {
+    handle_backups_list: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupsListResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_backups_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupCreateRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupCreateResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_backups_preview: {
         parameters: {
             query?: never;
             header?: never;
@@ -1661,9 +2105,56 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigPreviewResponse"];
                 };
             };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_catalogue_copy_preview: {
+    handle_backups_restore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupRestoreRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_catalogue_copy_preview: {
         parameters: {
             query?: never;
             header?: never;
@@ -1684,9 +2175,17 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigPreviewResponse"];
                 };
             };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_catalogue_copy_source: {
+    handle_catalogue_copy_source: {
         parameters: {
             query?: never;
             header?: never;
@@ -1703,9 +2202,17 @@ export interface operations {
                     "application/json": components["schemas"]["GenericPayloadResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_catalogue_preview: {
+    handle_catalogue_preview: {
         parameters: {
             query?: never;
             header?: never;
@@ -1736,7 +2243,7 @@ export interface operations {
             };
         };
     };
-    doc_clients_export: {
+    handle_clients_export: {
         parameters: {
             query?: never;
             header?: never;
@@ -1756,9 +2263,17 @@ export interface operations {
                     "application/json": components["schemas"]["GenericPayloadResponse"];
                 };
             };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_config: {
+    handle_config_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -1785,7 +2300,7 @@ export interface operations {
             };
         };
     };
-    doc_config_apply: {
+    handle_config_apply: {
         parameters: {
             query?: never;
             header?: never;
@@ -1816,7 +2331,7 @@ export interface operations {
             };
         };
     };
-    doc_config_check: {
+    handle_config_check: {
         parameters: {
             query?: never;
             header?: never;
@@ -1847,7 +2362,7 @@ export interface operations {
             };
         };
     };
-    doc_config_deploy_preview: {
+    handle_config_deploy_preview: {
         parameters: {
             query?: never;
             header?: never;
@@ -1878,7 +2393,7 @@ export interface operations {
             };
         };
     };
-    doc_config_preview: {
+    handle_config_preview: {
         parameters: {
             query?: never;
             header?: never;
@@ -1917,7 +2432,7 @@ export interface operations {
             };
         };
     };
-    doc_config_revisions: {
+    handle_config_revisions: {
         parameters: {
             query?: never;
             header?: never;
@@ -1944,7 +2459,7 @@ export interface operations {
             };
         };
     };
-    doc_config_rollback: {
+    handle_config_rollback: {
         parameters: {
             query?: never;
             header?: never;
@@ -1983,7 +2498,7 @@ export interface operations {
             };
         };
     };
-    doc_credentials_get: {
+    handle_credentials_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2000,9 +2515,17 @@ export interface operations {
                     "application/json": components["schemas"]["CredentialsInventoryResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_credentials: {
+    handle_credentials_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -2023,9 +2546,17 @@ export interface operations {
                     "application/json": components["schemas"]["GenericPayloadResponse"];
                 };
             };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_dns: {
+    handle_dns_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2042,9 +2573,17 @@ export interface operations {
                     "application/json": components["schemas"]["DnsStatusResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_dns_post: {
+    handle_dns_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -2075,7 +2614,7 @@ export interface operations {
             };
         };
     };
-    doc_dns_provision: {
+    handle_dns_provision: {
         parameters: {
             query?: never;
             header?: never;
@@ -2114,7 +2653,7 @@ export interface operations {
             };
         };
     };
-    doc_dns_verify: {
+    handle_dns_verify: {
         parameters: {
             query?: never;
             header?: never;
@@ -2145,7 +2684,7 @@ export interface operations {
             };
         };
     };
-    doc_fleet_get: {
+    handle_fleet_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2162,9 +2701,17 @@ export interface operations {
                     "application/json": components["schemas"]["FleetResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_fleet_copy_preview: {
+    handle_fleet_copy_preview: {
         parameters: {
             query?: never;
             header?: never;
@@ -2185,9 +2732,17 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigPreviewResponse"];
                 };
             };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_fleet_grant: {
+    handle_fleet_grant: {
         parameters: {
             query?: never;
             header?: never;
@@ -2205,12 +2760,50 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["FleetGrantCreatedResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };
     };
-    doc_fleet_register: {
+    handle_fleet_probe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Registered fleet peer UUID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetProbeResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_fleet_register: {
         parameters: {
             query?: never;
             header?: never;
@@ -2228,12 +2821,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["FleetRegisterResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };
     };
-    doc_fleet_remove: {
+    handle_fleet_remove: {
         parameters: {
             query?: never;
             header?: never;
@@ -2251,12 +2852,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["FleetRemoveResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };
     };
-    doc_job_status: {
+    handle_job_status: {
         parameters: {
             query?: never;
             header?: never;
@@ -2286,7 +2895,7 @@ export interface operations {
             };
         };
     };
-    doc_login: {
+    handle_login: {
         parameters: {
             query?: never;
             header?: never;
@@ -2325,7 +2934,7 @@ export interface operations {
             };
         };
     };
-    doc_logout: {
+    handle_logout: {
         parameters: {
             query?: never;
             header?: never;
@@ -2352,7 +2961,7 @@ export interface operations {
             };
         };
     };
-    doc_network: {
+    handle_network_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2369,9 +2978,17 @@ export interface operations {
                     "application/json": components["schemas"]["NetworkResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_nodes: {
+    handle_nodes_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2388,9 +3005,17 @@ export interface operations {
                     "application/json": components["schemas"]["NodesResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_openapi: {
+    handle_openapi: {
         parameters: {
             query?: never;
             header?: never;
@@ -2407,9 +3032,17 @@ export interface operations {
                     "application/json": components["schemas"]["GenericPayloadResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_operations_list: {
+    handle_operations_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2426,9 +3059,17 @@ export interface operations {
                     "application/json": components["schemas"]["OperationsListResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_operations_run: {
+    handle_operations_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -2449,9 +3090,17 @@ export interface operations {
                     "application/json": components["schemas"]["TaskResponse"];
                 };
             };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_outbounds_test: {
+    handle_outbounds_test: {
         parameters: {
             query?: never;
             header?: never;
@@ -2472,9 +3121,17 @@ export interface operations {
                     "application/json": components["schemas"]["TaskResponse"];
                 };
             };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_overview: {
+    handle_overview: {
         parameters: {
             query?: never;
             header?: never;
@@ -2501,7 +3158,7 @@ export interface operations {
             };
         };
     };
-    doc_panel: {
+    handle_panel: {
         parameters: {
             query?: never;
             header?: never;
@@ -2518,9 +3175,17 @@ export interface operations {
                     "application/json": components["schemas"]["PanelStatusResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_panel_password: {
+    handle_panel_password: {
         parameters: {
             query?: never;
             header?: never;
@@ -2551,7 +3216,92 @@ export interface operations {
             };
         };
     };
-    doc_presets: {
+    handle_peer_copy_source: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_peer_operations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OperationsRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_peer_overview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PeerOverviewResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_presets: {
         parameters: {
             query?: never;
             header?: never;
@@ -2578,7 +3328,7 @@ export interface operations {
             };
         };
     };
-    doc_proxy_access_get: {
+    handle_proxy_access_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2595,9 +3345,17 @@ export interface operations {
                     "application/json": components["schemas"]["ProxyAccessResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_proxy_access_post: {
+    handle_proxy_access_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -2615,17 +3373,25 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["ProxyAccessActionResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };
     };
-    doc_proxy_access_client_links: {
+    handle_proxy_access_client_links: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Client UUID */
+                /** @description Registered device UUID */
                 id: string;
             };
             cookie?: never;
@@ -2637,12 +3403,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["DeviceLinksResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };
     };
-    doc_proxy_access_export: {
+    handle_proxy_access_export: {
         parameters: {
             query?: never;
             header?: never;
@@ -2656,17 +3430,27 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["ProxyAccessExportResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };
     };
-    doc_proxy_access_profile: {
+    handle_proxy_access_profile: {
         parameters: {
             query?: never;
             header?: never;
             path: {
+                /** @description Registered device UUID */
                 id: string;
+                /** @description xray | mihomo | mihomo-weighted */
                 format: string;
             };
             cookie?: never;
@@ -2678,12 +3462,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["DeviceProfileResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };
     };
-    doc_routing_match: {
+    handle_routing_match: {
         parameters: {
             query?: never;
             header?: never;
@@ -2704,9 +3496,17 @@ export interface operations {
                     "application/json": components["schemas"]["RoutingMatchResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_services: {
+    handle_services: {
         parameters: {
             query?: never;
             header?: never;
@@ -2723,9 +3523,17 @@ export interface operations {
                     "application/json": components["schemas"]["ServiceInfo"][];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_service_logs: {
+    handle_service_logs: {
         parameters: {
             query?: never;
             header?: never;
@@ -2755,7 +3563,7 @@ export interface operations {
             };
         };
     };
-    doc_session: {
+    handle_session: {
         parameters: {
             query?: never;
             header?: never;
@@ -2782,7 +3590,7 @@ export interface operations {
             };
         };
     };
-    doc_setup_claim: {
+    handle_setup_claim: {
         parameters: {
             query?: never;
             header?: never;
@@ -2821,7 +3629,7 @@ export interface operations {
             };
         };
     };
-    doc_setup_initialize: {
+    handle_setup_initialize: {
         parameters: {
             query?: never;
             header?: never;
@@ -2860,7 +3668,7 @@ export interface operations {
             };
         };
     };
-    doc_setup_status: {
+    handle_setup_status: {
         parameters: {
             query?: never;
             header?: never;
@@ -2887,7 +3695,115 @@ export interface operations {
             };
         };
     };
-    doc_unlock: {
+    handle_share_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareStatusResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_share_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareRevokeResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_share_rotate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShareRotateResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_architecture: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchitectureDiagnosticsResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_unlock: {
         parameters: {
             query?: never;
             header?: never;
@@ -2926,7 +3842,7 @@ export interface operations {
             };
         };
     };
-    doc_versions: {
+    handle_versions_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -2943,9 +3859,17 @@ export interface operations {
                     "application/json": components["schemas"]["VersionsResponse"];
                 };
             };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
         };
     };
-    doc_xray: {
+    handle_xray: {
         parameters: {
             query?: never;
             header?: never;

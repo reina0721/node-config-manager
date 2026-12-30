@@ -6,12 +6,13 @@
 //! this domain leaves zero orphaned files in the repository or rendered releases.
 
 use nodectl_contracts::{
-    Config, HealthCheck, LifecycleContributor, RenderContributor,
+    Config, DomainDescriptor, DomainModule, HealthCheck, HealthContributor, LifecycleContributor,
+    RenderContributor,
     spi::{NginxFragments, RenderContext},
 };
 use nodectl_kernel::DomainError;
 use nodectl_render::render_template;
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 pub const ASSET_INDEX_HTML: &str = include_str!("../assets/index.html");
 pub const ASSET_SITE_CSS: &[u8] = include_bytes!("../assets/site.css");
@@ -145,5 +146,39 @@ impl LifecycleContributor for WebServicesDomain {
             ok: true,
             summary: "LibreSpeed and OpenList loopback units configured".into(),
         }])
+    }
+}
+
+impl HealthContributor for WebServicesDomain {
+    fn id(&self) -> &'static str {
+        "dom.web_services"
+    }
+
+    fn check(&self, config: &Config) -> Result<Vec<HealthCheck>, DomainError> {
+        self.post_apply_health(config)
+    }
+}
+
+impl DomainModule for WebServicesDomain {
+    fn descriptor(&self) -> DomainDescriptor {
+        DomainDescriptor {
+            id: "dom.web_services",
+            depends_on: &["sys.store"],
+            owned_state_paths: &[],
+            managed_systemd_units: &["librespeed", "openlist"],
+            config_sections: &["web_services"],
+        }
+    }
+
+    fn render(&self) -> Option<Arc<dyn RenderContributor>> {
+        Some(Arc::new(*self))
+    }
+
+    fn lifecycle(&self) -> Option<Arc<dyn LifecycleContributor>> {
+        Some(Arc::new(*self))
+    }
+
+    fn health(&self) -> Option<Arc<dyn HealthContributor>> {
+        Some(Arc::new(*self))
     }
 }

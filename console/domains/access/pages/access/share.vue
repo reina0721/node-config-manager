@@ -1,20 +1,87 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
+import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { HighSecSessionBanner } from '~/platform/auth'
+import { reportApiErrorToast } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
-import { DkAsyncBoundary, DkBadge, DkCopyable, DkElevatedCard, DkKeyValue, DkWorkPage } from '~/ui'
-import { computed } from 'vue'
-import { fetchAccessConfig } from '../../api/accessApi.ts'
+import {
+  DkAsyncBoundary,
+  DkBadge,
+  DkButton,
+  DkConfirmDangerDialog,
+  DkCopyable,
+  DkKeyValue,
+  DkSettingGroup,
+  DkWorkPage,
+  useToast,
+} from '~/ui'
+import { computed, ref } from 'vue'
+import { fetchShareStatus, revokeShareToken, rotateShareToken } from '../../api/accessApi.ts'
 
 const { t } = useConsoleI18n()
-const query = useQuery({ queryKey: ['nodectl', 'access', 'share-config'], queryFn: fetchAccessConfig })
+const toast = useToast()
+const queryClient = useQueryClient()
 
-const shareEndpoint = computed(() =>
-  query.data.value ? `https://${query.data.value.config.node.domain}/nodes/` : '',
-)
+const query = useQuery({
+  queryKey: ['nodectl', 'share-status'],
+  queryFn: fetchShareStatus,
+})
+
+const payload = computed(() => query.data.value?.data)
+const busy = ref(false)
+const rotatedToken = ref('')
+const revokeOpen = ref(false)
+
+async function onRotateToken() {
+  busy.value = true
+  try {
+    const res = await rotateShareToken()
+    rotatedToken.value = res.data.token
+    toast.success(t('access.share.rotatedToast'))
+    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'share-status'] })
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onConfirmRevoke() {
+  busy.value = true
+  try {
+    await revokeShareToken()
+    rotatedToken.value = ''
+    revokeOpen.value = false
+    toast.success(t('access.share.revokedToast'))
+    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'share-status'] })
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    busy.value = false
+  }
+}
 </script>
 
 <template>
   <DkWorkPage :title="t('access.share.title')" :description="t('access.share.description')">
+    <template #actions>
+      <DkButton variant="filled" icon="key" :loading="busy" @click="onRotateToken">
+        {{ t('access.share.rotateAction') }}
+      </DkButton>
+      <DkButton
+        v-if="payload?.configured"
+        variant="tonal"
+        icon="ban"
+        @click="revokeOpen = true"
+      >
+        {{ t('access.share.revokeAction') }}
+      </DkButton>
+      <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
+        {{ t('access.common.refresh') }}
+      </DkButton>
+    </template>
+
+    <HighSecSessionBanner />
+
     <DkAsyncBoundary
       :loading="query.isFetching.value"
       :has-data="Boolean(query.data.value)"
@@ -23,23 +90,39 @@ const shareEndpoint = computed(() =>
       show-progress
       @retry="query.refetch()"
     >
-      <DkElevatedCard v-if="query.data.value">
+      <DkSettingGroup v-if="payload" icon="share-2" :title="t('access.share.statusTitle')">
+        <template #badge>
+          <DkBadge :tone="payload.configured ? 'success' : payload.revoked ? 'danger' : 'neutral'" size="sm">
+            {{ payload.configured ? t('access.share.active') : payload.revoked ? t('access.share.revokedBadge') : t('access.share.inactive') }}
+          </DkBadge>
+        </template>
         <DkKeyValue
           :items="[
-            { key: 'enabled', label: t('access.share.enabled'), value: String(Boolean(query.data.value.config.distribution?.enabled)) },
+            { key: 'enabled', label: t('access.share.enabled'), value: payload.enabled_in_config ? t('access.common.enabled') : t('access.common.disabled') },
+            { key: 'token', label: t('access.share.tokenState'), value: payload.configured ? t('access.share.active') : t('access.share.inactive') },
+            { key: 'socket', label: t('access.share.socketLabel'), value: payload.socket_path },
           ]"
         />
         <div class="nc-share-copy">
           <span class="nc-share-label">{{ t('access.share.endpoint') }}</span>
-          <DkCopyable :value="shareEndpoint" mono />
+          <DkCopyable :value="payload.endpoint_url" mono />
         </div>
-        <div class="nc-share-badge">
-          <DkBadge :tone="query.data.value.config.distribution?.enabled ? 'success' : 'neutral'">
-            {{ query.data.value.config.distribution?.enabled ? t('access.share.active') : t('access.share.inactive') }}
-          </DkBadge>
+        <div v-if="rotatedToken" class="nc-share-copy">
+          <span class="nc-share-label">{{ t('access.share.newTokenLabel') }}</span>
+          <DkCopyable :value="rotatedToken" mono />
         </div>
-      </DkElevatedCard>
+      </DkSettingGroup>
     </DkAsyncBoundary>
+
+    <DkConfirmDangerDialog
+      :open="revokeOpen"
+      :title="t('access.share.revokeDialogTitle')"
+      :description="t('access.share.revokeDialogDesc')"
+      confirm-text="revoke"
+      :loading="busy"
+      @update:open="v => { revokeOpen = v }"
+      @confirm="onConfirmRevoke"
+    />
   </DkWorkPage>
 </template>
 
@@ -53,8 +136,5 @@ const shareEndpoint = computed(() =>
 .nc-share-label {
   font-size: var(--dk-text-xs);
   color: var(--md-sys-color-on-surface-variant);
-}
-.nc-share-badge {
-  margin-top: 12px;
 }
 </style>

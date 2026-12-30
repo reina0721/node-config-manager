@@ -5,13 +5,14 @@
 //! Uses `nodectl-sys-host::static_pub` for asset publishing instead of importing `dom-web-services`.
 
 use nodectl_contracts::{
-    Config, DowngradeFloorContributor, HealthCheck, LifecycleContributor, RenderContributor,
+    Config, DomainDescriptor, DomainModule, DowngradeFloorContributor, HealthCheck,
+    HealthContributor, LifecycleContributor, RenderContributor,
     spi::{NginxFragments, RenderContext},
 };
 use nodectl_kernel::DomainError;
 use nodectl_render::render_template;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 const USQUE_CN_SERVICE_TPL: &str = include_str!("../templates/usque-cn.service.tpl");
 pub const RUNTIME_ASSETS_DIR: &str = "/var/lib/nodectl-cn-assets";
@@ -140,5 +141,50 @@ impl DowngradeFloorContributor for CnWarpDomain {
 
     fn minimum_version(&self, _state_dir: &Path) -> Result<Option<(u32, u32, u32)>, DomainError> {
         Ok(Some((0, 5, 0)))
+    }
+}
+
+impl HealthContributor for CnWarpDomain {
+    fn id(&self) -> &'static str {
+        "dom.cn_warp"
+    }
+
+    fn check(&self, config: &Config) -> Result<Vec<HealthCheck>, DomainError> {
+        if !config.routes_cn() {
+            return Ok(Vec::new());
+        }
+        Ok(vec![HealthCheck {
+            component: "cn-warp".into(),
+            ok: true,
+            summary: "isolated CN WARP egress policy configured".into(),
+        }])
+    }
+}
+
+impl DomainModule for CnWarpDomain {
+    fn descriptor(&self) -> DomainDescriptor {
+        DomainDescriptor {
+            id: "dom.cn_warp",
+            depends_on: &["sys.store"],
+            owned_state_paths: &[],
+            managed_systemd_units: &["usque-cn", "usque-warp"],
+            config_sections: &["warp", "cn_warp"],
+        }
+    }
+
+    fn render(&self) -> Option<Arc<dyn RenderContributor>> {
+        Some(Arc::new(*self))
+    }
+
+    fn lifecycle(&self) -> Option<Arc<dyn LifecycleContributor>> {
+        Some(Arc::new(*self))
+    }
+
+    fn health(&self) -> Option<Arc<dyn HealthContributor>> {
+        Some(Arc::new(*self))
+    }
+
+    fn downgrade_floor(&self) -> Option<Arc<dyn DowngradeFloorContributor>> {
+        Some(Arc::new(*self))
     }
 }

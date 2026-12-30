@@ -63,6 +63,7 @@ async function simulate() {
         :items="[
           { key: 'outbound', label: t('traffic.routing.outbound'), value: result.outbound },
           { key: 'rule', label: t('traffic.routing.rule'), value: result.rule_name || t('traffic.routing.defaultRule') },
+          ...(result.matched_rule ? [{ key: 'rule_id', label: t('traffic.routing.ruleId'), value: result.matched_rule }] : []),
         ]"
       />
     </DkElevatedCard>

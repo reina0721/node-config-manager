@@ -12,21 +12,24 @@ import {
   DkEmptyState,
   DkField,
   DkKeyValue,
+  DkSegmentedControl,
   DkSettingGroup,
   DkSettingRow,
   DkTonalRow,
   DkWorkPage,
   useToast,
 } from '~/ui'
-import { computed, ref, watch } from 'vue'
-import { createFleetGrant, fetchFleet, registerFleetPeer, removeFleetItem } from '../../api/operationsApi.ts'
-
-interface FleetPeerEntry {
-  id?: string
-  name?: string
-  hostname?: string
-  address?: string
-}
+import { computed, reactive, ref, watch } from 'vue'
+import {
+  createFleetGrant,
+  fetchFleet,
+  probeFleetPeer,
+  registerFleetPeer,
+  removeFleetItem,
+  type FleetGrantSummary,
+  type FleetPeerSummary,
+  type FleetProbeResponse,
+} from '../../api/operationsApi.ts'
 
 const { t } = useConsoleI18n()
 const toast = useToast()
@@ -39,21 +42,18 @@ const query = useQuery({
 })
 
 const payload = computed(() => query.data.value?.data)
-const peers = computed<FleetPeerEntry[]>(() =>
-  Array.isArray(payload.value?.peers) ? (payload.value.peers as FleetPeerEntry[]) : [],
-)
+const peers = computed<FleetPeerSummary[]>(() => payload.value?.peers ?? [])
+const grants = computed<FleetGrantSummary[]>(() => payload.value?.grants ?? [])
 
 watch(
   peers,
   (list) => {
     fleetCtx.registerPeers(
-      list
-        .filter((p): p is FleetPeerEntry & { id: string } => Boolean(p.id))
-        .map(p => ({
-          id: p.id,
-          label: p.name || p.hostname || p.id,
-          hostname: p.hostname,
-        })),
+      list.map(p => ({
+        id: p.id,
+        label: p.name || p.hostname || p.id,
+        hostname: p.hostname,
+      })),
     )
   },
   { immediate: true },
@@ -61,9 +61,14 @@ watch(
 
 const grantDialogOpen = ref(false)
 const grantName = ref('')
-const grantScope = ref('read')
+const grantScope = ref<'read' | 'manage'>('read')
 const grantBusy = ref(false)
 const createdGrantToken = ref('')
+
+const scopeOptions = computed(() => [
+  { value: 'read', label: t('operations.fleet.scopeRead') },
+  { value: 'manage', label: t('operations.fleet.scopeManage') },
+])
 
 const pairDialogOpen = ref(false)
 const pairName = ref('')
@@ -73,16 +78,18 @@ const pairPort = ref('443')
 const pairToken = ref('')
 const pairBusy = ref(false)
 
-const removeTarget = ref<FleetPeerEntry | null>(null)
+const removeTarget = ref<{ id: string; label: string; isGrant: boolean } | null>(null)
 const removeBusy = ref(false)
+
+const probeBusy = reactive<Record<string, boolean>>({})
+const probeResults = reactive<Record<string, FleetProbeResponse['data']>>({})
 
 async function onCreateGrant() {
   if (!grantName.value.trim()) return
   grantBusy.value = true
   try {
-    const res = await createFleetGrant({ name: grantName.value.trim(), scope: grantScope.value.trim() || 'read' })
-    const data = res.data as Record<string, unknown> | undefined
-    createdGrantToken.value = typeof data?.token === 'string' ? data.token : JSON.stringify(res.data)
+    const res = await createFleetGrant({ name: grantName.value.trim(), scope: grantScope.value })
+    createdGrantToken.value = res.data.token
     toast.success(t('operations.fleet.grantCreatedToast'))
     await queryClient.invalidateQueries({ queryKey: ['nodectl', 'fleet'] })
   } catch (err) {
@@ -117,13 +124,44 @@ async function onPairPeer() {
   }
 }
 
+async function onProbePeer(peer: FleetPeerSummary) {
+  probeBusy[peer.id] = true
+  try {
+    const res = await probeFleetPeer(peer.id)
+    probeResults[peer.id] = res.data
+    if (res.data.reachable) {
+      toast.success(
+        t('operations.fleet.probeOk', {
+          version: res.data.remote_version || '—',
+          latency: String(res.data.latency_ms),
+        }),
+      )
+    } else {
+      toast.warning(
+        t('operations.fleet.probeFail', {
+          status: String(res.data.status || 0),
+          code: res.data.error_code || 'unreachable',
+        }),
+      )
+    }
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    probeBusy[peer.id] = false
+  }
+}
+
 async function onConfirmRemove() {
-  if (!removeTarget.value?.id) return
+  if (!removeTarget.value) return
   removeBusy.value = true
   try {
-    await removeFleetItem({ id: removeTarget.value.id, grant: false })
+    await removeFleetItem({ id: removeTarget.value.id, grant: removeTarget.value.isGrant })
+    const wasGrant = removeTarget.value.isGrant
+    if (!wasGrant && fleetCtx.currentPeer.value === removeTarget.value.id) {
+      fleetCtx.setActivePeer('local')
+    }
     removeTarget.value = null
-    toast.success(t('operations.fleet.peerRemovedToast'))
+    toast.success(wasGrant ? t('operations.fleet.grantRevokedToast') : t('operations.fleet.peerRemovedToast'))
     await queryClient.invalidateQueries({ queryKey: ['nodectl', 'fleet'] })
   } catch (err) {
     reportApiErrorToast(err)
@@ -171,19 +209,52 @@ async function onConfirmRemove() {
       <DkSettingGroup icon="network" :title="t('operations.fleet.peersTitle')">
         <div v-if="peers.length" class="nc-list">
           <DkTonalRow
-            v-for="(peer, idx) in peers"
-            :key="peer.id || idx"
-            :label="peer.name || peer.hostname || `peer-${idx + 1}`"
-            :description="peer.address || peer.hostname || '—'"
+            v-for="peer in peers"
+            :key="peer.id"
+            :label="peer.name || peer.hostname"
+            :description="`${peer.hostname} · ${peer.address}:${peer.port}`"
           >
             <div class="nc-row-actions">
-              <DkBadge tone="info" size="sm">Paired</DkBadge>
+              <DkBadge
+                v-if="probeResults[peer.id]"
+                :tone="probeResults[peer.id]?.reachable ? 'success' : 'danger'"
+                size="sm"
+              >
+                {{
+                  probeResults[peer.id]?.reachable
+                    ? `${probeResults[peer.id]?.remote_version || 'OK'} · ${probeResults[peer.id]?.latency_ms}ms`
+                    : `${probeResults[peer.id]?.error_code || 'ERR'} (${probeResults[peer.id]?.status})`
+                }}
+              </DkBadge>
+              <DkBadge
+                :tone="fleetCtx.currentPeer.value === peer.id ? 'success' : 'info'"
+                size="sm"
+              >
+                {{ fleetCtx.currentPeer.value === peer.id ? t('operations.fleet.activeNodeBadge') : t('operations.fleet.pairedBadge') }}
+              </DkBadge>
               <DkButton
-                v-if="peer.id"
+                variant="tonal"
+                size="sm"
+                icon="activity"
+                :loading="Boolean(probeBusy[peer.id])"
+                @click="onProbePeer(peer)"
+              >
+                {{ t('operations.fleet.probeAction') }}
+              </DkButton>
+              <DkButton
+                v-if="fleetCtx.currentPeer.value !== peer.id"
+                variant="tonal"
+                size="sm"
+                icon="arrow-right-left"
+                @click="fleetCtx.setActivePeer(peer.id)"
+              >
+                {{ t('operations.fleet.switchNodeAction') }}
+              </DkButton>
+              <DkButton
                 variant="text"
                 size="sm"
                 icon="trash-2"
-                @click="removeTarget = peer"
+                @click="removeTarget = { id: peer.id, label: peer.name || peer.hostname, isGrant: false }"
               >
                 {{ t('operations.fleet.removeAction') }}
               </DkButton>
@@ -195,6 +266,41 @@ async function onConfirmRemove() {
           icon="network"
           :title="t('operations.fleet.emptyTitle')"
           :description="t('operations.fleet.emptyDesc')"
+        />
+      </DkSettingGroup>
+
+      <DkSettingGroup
+        icon="key"
+        :title="t('operations.fleet.grantsTitle')"
+        :description="t('operations.fleet.grantsDesc')"
+      >
+        <div v-if="grants.length" class="nc-list">
+          <DkTonalRow
+            v-for="grant in grants"
+            :key="grant.id"
+            :label="grant.name"
+            :description="grant.id"
+          >
+            <div class="nc-row-actions">
+              <DkBadge :tone="grant.scope === 'manage' ? 'warning' : 'info'" size="sm">
+                {{ grant.scope === 'manage' ? t('operations.fleet.scopeManage') : t('operations.fleet.scopeRead') }}
+              </DkBadge>
+              <DkButton
+                variant="text"
+                size="sm"
+                icon="trash-2"
+                @click="removeTarget = { id: grant.id, label: grant.name, isGrant: true }"
+              >
+                {{ t('operations.fleet.revokeGrantAction') }}
+              </DkButton>
+            </div>
+          </DkTonalRow>
+        </div>
+        <DkEmptyState
+          v-else
+          icon="key"
+          :title="t('operations.fleet.grantsEmptyTitle')"
+          :description="t('operations.fleet.grantsEmptyDesc')"
         />
       </DkSettingGroup>
     </DkAsyncBoundary>
@@ -209,7 +315,11 @@ async function onConfirmRemove() {
           <DkField v-model="grantName" placeholder="controller-peer" />
         </DkSettingRow>
         <DkSettingRow :title="t('operations.fleet.grantScopeLabel')">
-          <DkField v-model="grantScope" placeholder="read / write" />
+          <DkSegmentedControl
+            :model-value="grantScope"
+            :options="scopeOptions"
+            @update:model-value="v => { grantScope = v as 'read' | 'manage' }"
+          />
         </DkSettingRow>
         <div v-if="createdGrantToken" class="nc-token-box">
           <span class="nc-token-label">{{ t('operations.fleet.grantTokenLabel') }}</span>
@@ -256,9 +366,13 @@ async function onConfirmRemove() {
 
     <DkConfirmDangerDialog
       :open="Boolean(removeTarget)"
-      :title="t('operations.fleet.removeDialogTitle')"
-      :description="t('operations.fleet.removeDialogDesc', { name: removeTarget?.name || removeTarget?.hostname || '' })"
-      :confirm-text="removeTarget?.name || 'remove'"
+      :title="removeTarget?.isGrant ? t('operations.fleet.revokeGrantDialogTitle') : t('operations.fleet.removeDialogTitle')"
+      :description="
+        removeTarget?.isGrant
+          ? t('operations.fleet.revokeGrantDialogDesc', { name: removeTarget?.label || '' })
+          : t('operations.fleet.removeDialogDesc', { name: removeTarget?.label || '' })
+      "
+      :confirm-text="removeTarget?.label || 'remove'"
       :loading="removeBusy"
       @update:open="v => { if (!v) removeTarget = null }"
       @confirm="onConfirmRemove"
@@ -274,6 +388,7 @@ async function onConfirmRemove() {
 }
 .nc-row-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }

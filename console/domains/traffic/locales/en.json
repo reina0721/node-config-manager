@@ -36,6 +36,7 @@
       "simulate": "Simulate Match",
       "outbound": "Selected Outbound",
       "rule": "Matched Rule",
+      "ruleId": "Matched Rule ID",
       "defaultRule": "Default Fallback"
     },
     "egress": {

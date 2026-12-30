@@ -23,6 +23,7 @@ pub struct AuditEntry {
     pub detail: Option<Value>,
 }
 
+#[derive(Clone, Debug)]
 pub struct AuditLog {
     dir: PathBuf,
 }

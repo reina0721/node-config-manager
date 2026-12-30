@@ -2,21 +2,30 @@
 
 //! Explicit static composition root for `nodectl`.
 //!
-//! Zero global singletons, zero `ctor`/`inventory` link-time magic.
-//! All four quadrants and built-in presets wire deterministically here; compiling with
-//! `--no-default-features` proves physical removability of every optional domain leaf.
+//! Zero global singletons, zero `ctor`/`inventory` link-time magic, zero reflection.
+//! Every enabled `DomainModule` registers through one unified path that builds a deterministic
+//! `KernelHost` topology, collects all SPI hooks (render, lifecycle, health, downgrade floor,
+//! renew hook, runtime adapters, managed systemd units), and composes the live HTTP router
+//! and OpenAPI 3.1 contract strictly from enabled domain leaves.
 
-#[cfg(feature = "dom-admin")]
+#[cfg(feature = "http-platform")]
 use nodectl_contracts::{AdminUnitSpec, OriginPolicy};
 use nodectl_contracts::{
-    DowngradeFloorContributor, LifecycleContributor, PresetProvider, RenderContributor,
-    RuntimeAdapter,
+    DomainDescriptorSnapshot, DomainModule, DowngradeFloorContributor, HealthContributor,
+    LifecycleContributor, PresetProvider, RenderContributor, RenewHookContributor, RuntimeAdapter,
     ports::{HostProvisionerPort, KeyGeneratorPort, ProcessRunner, SystemdPort},
 };
-use nodectl_kernel::{DomainError, ShutdownCoordinator};
+#[cfg(feature = "http-platform")]
+use nodectl_http::{
+    DomainHttpContributor, HttpRuntime, OpenApiComposer, StaticManagedUnits, build_platform_router,
+};
+use nodectl_kernel::{
+    DomainError, HostDiagnostics, HostMode, HostUnit, KernelHost, ShutdownCoordinator,
+};
 use nodectl_sys_host::{HostProcessRunner, HostProvisioner, HostSystemd};
 use nodectl_sys_store::ReleaseStore;
-use std::{path::PathBuf, sync::Arc};
+use nodectl_tx::ApplyHooks;
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 
 /// Explicitly assembled immutable application graph.
 pub struct Assembly {
@@ -28,16 +37,80 @@ pub struct Assembly {
     pub presets: Vec<Arc<dyn PresetProvider>>,
     pub render_contributors: Vec<Arc<dyn RenderContributor>>,
     pub lifecycle_contributors: Vec<Arc<dyn LifecycleContributor>>,
+    pub health_contributors: Vec<Arc<dyn HealthContributor>>,
     pub downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>>,
+    pub renew_hooks: Vec<Arc<dyn RenewHookContributor>>,
     pub runtime_adapters: Vec<Arc<dyn RuntimeAdapter>>,
+    pub managed_systemd_units: Vec<String>,
+    pub module_snapshots: Vec<DomainDescriptorSnapshot>,
+    pub host_diagnostics: HostDiagnostics,
     pub key_generator: Option<Arc<dyn KeyGeneratorPort>>,
     pub dns_tls: Option<Arc<dyn nodectl_contracts::ports::DnsTlsProvisionPort>>,
+    #[cfg(feature = "http-platform")]
+    pub http_contributors: Vec<Arc<dyn DomainHttpContributor>>,
     #[cfg(feature = "dom-deploy")]
     pub deploy: Arc<nodectl_dom_deploy::DeployDomain>,
     #[cfg(feature = "dom-fleet")]
     pub fleet: Arc<nodectl_dom_fleet::FleetDomain>,
     #[cfg(feature = "dom-proxy-access")]
     pub proxy_access: Arc<nodectl_dom_proxy_access::ProxyAccessDomain>,
+    #[cfg(feature = "dom-share")]
+    pub share: Arc<nodectl_dom_share::ShareDomain>,
+}
+
+struct ModuleCollector {
+    units: Vec<HostUnit>,
+    render: Vec<Arc<dyn RenderContributor>>,
+    lifecycle: Vec<Arc<dyn LifecycleContributor>>,
+    health: Vec<Arc<dyn HealthContributor>>,
+    downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>>,
+    renew_hooks: Vec<Arc<dyn RenewHookContributor>>,
+    runtime_adapters: Vec<Arc<dyn RuntimeAdapter>>,
+    managed_units: BTreeSet<String>,
+    descriptors: Vec<nodectl_contracts::DomainDescriptor>,
+}
+
+impl ModuleCollector {
+    fn new() -> Self {
+        Self {
+            units: vec![HostUnit::new("sys.store")],
+            render: Vec::new(),
+            lifecycle: Vec::new(),
+            health: Vec::new(),
+            downgrade_floors: Vec::new(),
+            renew_hooks: Vec::new(),
+            runtime_adapters: Vec::new(),
+            managed_units: BTreeSet::new(),
+            descriptors: Vec::new(),
+        }
+    }
+
+    #[allow(dead_code)]
+    fn register(&mut self, module: &dyn DomainModule) {
+        let desc = module.descriptor();
+        self.units
+            .push(HostUnit::new(desc.id).depends_on(desc.depends_on.iter().copied()));
+        for unit in desc.managed_systemd_units {
+            self.managed_units.insert((*unit).to_owned());
+        }
+        if let Some(r) = module.render() {
+            self.render.push(r);
+        }
+        if let Some(l) = module.lifecycle() {
+            self.lifecycle.push(l);
+        }
+        if let Some(h) = module.health() {
+            self.health.push(h);
+        }
+        if let Some(d) = module.downgrade_floor() {
+            self.downgrade_floors.push(d);
+        }
+        if let Some(rh) = module.renew_hook() {
+            self.renew_hooks.push(rh);
+        }
+        self.runtime_adapters.extend(module.runtime_adapters());
+        self.descriptors.push(desc);
+    }
 }
 
 impl Assembly {
@@ -59,48 +132,64 @@ impl Assembly {
             presets.push(Arc::new(nodectl_preset_dmit::GenericPreset));
         }
 
-        let mut render_contributors: Vec<Arc<dyn RenderContributor>> = Vec::new();
-        let mut lifecycle_contributors: Vec<Arc<dyn LifecycleContributor>> = Vec::new();
-        let mut downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>> = Vec::new();
+        let mut collector = ModuleCollector::new();
+        #[cfg(feature = "http-platform")]
+        let mut http_contributors: Vec<Arc<dyn DomainHttpContributor>> = Vec::new();
 
         #[cfg(feature = "dom-catalogue")]
         {
             let dom = Arc::new(nodectl_dom_catalogue::CatalogueDomain::new());
-            render_contributors.push(Arc::clone(&dom) as Arc<dyn RenderContributor>);
-            lifecycle_contributors.push(dom as Arc<dyn LifecycleContributor>);
+            collector.register(dom.as_ref());
+            http_contributors.push(Arc::new(
+                nodectl_dom_catalogue::CatalogueHttpContributor::new(dom),
+            ));
         }
+
         #[cfg(feature = "dom-egress")]
         {
             let dom = Arc::new(nodectl_dom_egress::EgressDomain::new());
-            render_contributors.push(dom as Arc<dyn RenderContributor>);
-        }
-        #[cfg(feature = "dom-cn-warp")]
-        {
-            let dom = Arc::new(nodectl_dom_cn_warp::CnWarpDomain::new());
-            render_contributors.push(Arc::clone(&dom) as Arc<dyn RenderContributor>);
-            lifecycle_contributors.push(Arc::clone(&dom) as Arc<dyn LifecycleContributor>);
-            downgrade_floors.push(dom as Arc<dyn DowngradeFloorContributor>);
-        }
-        #[cfg(feature = "dom-web-services")]
-        {
-            let dom = Arc::new(nodectl_dom_web_services::WebServicesDomain::new());
-            render_contributors.push(Arc::clone(&dom) as Arc<dyn RenderContributor>);
-            lifecycle_contributors.push(dom as Arc<dyn LifecycleContributor>);
-        }
-        #[cfg(feature = "dom-share")]
-        {
-            let dom = Arc::new(nodectl_dom_share::ShareDomain::new());
-            render_contributors.push(Arc::clone(&dom) as Arc<dyn RenderContributor>);
-            lifecycle_contributors.push(dom as Arc<dyn LifecycleContributor>);
+            collector.register(dom.as_ref());
+            http_contributors.push(Arc::new(nodectl_dom_egress::EgressHttpContributor::new(
+                dom,
+            )));
         }
 
-        let mut runtime_adapters: Vec<Arc<dyn RuntimeAdapter>> = Vec::new();
+        #[cfg(feature = "dom-cn-warp")]
+        {
+            let dom = nodectl_dom_cn_warp::CnWarpDomain::new();
+            collector.register(&dom);
+        }
+
+        #[cfg(feature = "dom-web-services")]
+        {
+            let dom = nodectl_dom_web_services::WebServicesDomain::new();
+            collector.register(&dom);
+        }
+
+        #[cfg(feature = "dom-share")]
+        let share = {
+            let dom = Arc::new(nodectl_dom_share::ShareDomain::new());
+            collector.register(dom.as_ref());
+            http_contributors.push(Arc::new(nodectl_dom_share::ShareHttpContributor::new(
+                Arc::clone(&dom),
+            )));
+            dom
+        };
+
         #[cfg(feature = "int-proxy-adapters")]
         {
-            runtime_adapters.push(Arc::new(nodectl_int_proxy_adapters::TuicAdapter));
-            runtime_adapters.push(Arc::new(nodectl_int_proxy_adapters::MtprotoAdapter));
-            runtime_adapters.push(Arc::new(nodectl_int_proxy_adapters::AmneziawgAdapter));
-            runtime_adapters.push(Arc::new(nodectl_int_proxy_adapters::MasqueAdapter));
+            collector
+                .runtime_adapters
+                .push(Arc::new(nodectl_int_proxy_adapters::TuicAdapter));
+            collector
+                .runtime_adapters
+                .push(Arc::new(nodectl_int_proxy_adapters::MtprotoAdapter));
+            collector
+                .runtime_adapters
+                .push(Arc::new(nodectl_int_proxy_adapters::AmneziawgAdapter));
+            collector
+                .runtime_adapters
+                .push(Arc::new(nodectl_int_proxy_adapters::MasqueAdapter));
         }
 
         let key_generator: Option<Arc<dyn KeyGeneratorPort>> = {
@@ -130,24 +219,28 @@ impl Assembly {
             }
         };
 
-        #[cfg(feature = "dom-proxy-access")]
-        let proxy_access = {
-            let dom = Arc::new(nodectl_dom_proxy_access::ProxyAccessDomain::new(
+        #[cfg(feature = "dom-fleet")]
+        let fleet = {
+            let dom = Arc::new(nodectl_dom_fleet::FleetDomain::new(
                 store.clone(),
-                None,
+                Arc::clone(&runner),
             ));
-            lifecycle_contributors.push(Arc::clone(&dom) as Arc<dyn LifecycleContributor>);
-            downgrade_floors.push(Arc::clone(&dom) as Arc<dyn DowngradeFloorContributor>);
+            collector.register(dom.as_ref());
+            http_contributors.push(Arc::new(nodectl_dom_fleet::FleetHttpContributor::new(
+                Arc::clone(&dom),
+            )));
             dom
         };
 
+        // Pre-construct deploy so `UpgradeStatusPort` can be injected into `dom-proxy-access`
+        // without creating any cross-leaf dependency.
         #[cfg(feature = "dom-deploy")]
         let deploy = Arc::new(
             nodectl_dom_deploy::DeployDomain::new(
                 store.clone(),
                 presets.clone(),
-                downgrade_floors.clone(),
-                render_contributors.clone(),
+                collector.downgrade_floors.clone(),
+                collector.render.clone(),
                 key_generator.clone(),
                 Some(Arc::clone(&network)),
                 Some(Arc::clone(&provisioner)),
@@ -156,11 +249,88 @@ impl Assembly {
             .with_dns_tls(dns_tls.clone()),
         );
 
-        #[cfg(feature = "dom-fleet")]
-        let fleet = Arc::new(nodectl_dom_fleet::FleetDomain::new(
-            store.clone(),
-            Arc::clone(&runner),
-        ));
+        #[cfg(feature = "dom-proxy-access")]
+        let proxy_access = {
+            #[cfg(feature = "dom-deploy")]
+            let upgrade_port: Option<
+                Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>,
+            > = Some(Arc::clone(&deploy) as Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>);
+            #[cfg(not(feature = "dom-deploy"))]
+            let upgrade_port: Option<
+                Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>,
+            > = None;
+
+            let dom = Arc::new(nodectl_dom_proxy_access::ProxyAccessDomain::new(
+                store.clone(),
+                upgrade_port,
+            ));
+            collector.register(dom.as_ref());
+            http_contributors.push(Arc::new(
+                nodectl_dom_proxy_access::ProxyAccessHttpContributor::new(Arc::clone(&dom)),
+            ));
+            dom
+        };
+
+        // Rebuild deploy with the final complete downgrade_floors and render_contributors
+        // (including `dom-proxy-access` Xray client injection and downgrade floor).
+        #[cfg(feature = "dom-deploy")]
+        let deploy = {
+            let dom = Arc::new(
+                nodectl_dom_deploy::DeployDomain::new(
+                    store.clone(),
+                    presets.clone(),
+                    collector.downgrade_floors.clone(),
+                    collector.render.clone(),
+                    key_generator.clone(),
+                    Some(Arc::clone(&network)),
+                    Some(Arc::clone(&provisioner)),
+                    Some(Arc::clone(&systemd)),
+                )
+                .with_dns_tls(dns_tls.clone()),
+            );
+            collector.register(dom.as_ref());
+            http_contributors.push(Arc::new(nodectl_dom_deploy::DeployHttpContributor::new(
+                Arc::clone(&dom),
+            )));
+            dom
+        };
+
+        #[cfg(feature = "dom-admin")]
+        {
+            let dom = Arc::new(nodectl_dom_admin::AdminShellDomain::new());
+            collector.register(dom.as_ref());
+            http_contributors.push(Arc::new(nodectl_dom_admin::AdminShellHttpContributor::new(
+                dom,
+            )));
+        }
+
+        // Validate topological order and build deterministic KernelHost diagnostics!
+        let bound_host = KernelHost::build(collector.units)?;
+        let ready_host = bound_host.start(HostMode::OneShot)?;
+        let host_diagnostics = ready_host.diagnostics();
+
+        #[cfg(feature = "http-platform")]
+        let routes_by_id: std::collections::BTreeMap<&'static str, Vec<String>> = http_contributors
+            .iter()
+            .map(|c| {
+                let paths: Vec<String> = c.openapi().paths.paths.keys().cloned().collect();
+                (c.id(), paths)
+            })
+            .collect();
+
+        let module_snapshots: Vec<DomainDescriptorSnapshot> = collector
+            .descriptors
+            .iter()
+            .map(|d| {
+                #[cfg(feature = "http-platform")]
+                let routes = routes_by_id.get(d.id).cloned().unwrap_or_default();
+                #[cfg(not(feature = "http-platform"))]
+                let routes = Vec::new();
+                d.snapshot(routes)
+            })
+            .collect();
+
+        let managed_systemd_units: Vec<String> = collector.managed_units.into_iter().collect();
 
         Ok(Self {
             store,
@@ -169,18 +339,27 @@ impl Assembly {
             provisioner,
             shutdown,
             presets,
-            render_contributors,
-            lifecycle_contributors,
-            downgrade_floors,
-            runtime_adapters,
+            render_contributors: collector.render,
+            lifecycle_contributors: collector.lifecycle,
+            health_contributors: collector.health,
+            downgrade_floors: collector.downgrade_floors,
+            renew_hooks: collector.renew_hooks,
+            runtime_adapters: collector.runtime_adapters,
+            managed_systemd_units,
+            module_snapshots,
+            host_diagnostics,
             key_generator,
             dns_tls,
+            #[cfg(feature = "http-platform")]
+            http_contributors,
             #[cfg(feature = "dom-deploy")]
             deploy,
             #[cfg(feature = "dom-fleet")]
             fleet,
             #[cfg(feature = "dom-proxy-access")]
             proxy_access,
+            #[cfg(feature = "dom-share")]
+            share,
         })
     }
 
@@ -192,13 +371,36 @@ impl Assembly {
             .unwrap_or_else(|| "generic".into())
     }
 
-    #[cfg(feature = "dom-admin")]
-    pub fn build_admin_state(
+    /// Build full `ApplyHooks` carrying all enabled lifecycle/health/adapter/host ports.
+    pub fn apply_hooks(&self, execute_host_units: bool) -> ApplyHooks {
+        ApplyHooks {
+            lifecycle: self.lifecycle_contributors.clone(),
+            health: self.health_contributors.clone(),
+            adapters: self.runtime_adapters.clone(),
+            provisioner: Some(Arc::clone(&self.provisioner)),
+            systemd: Some(Arc::clone(&self.systemd)),
+            execute_host_units,
+        }
+    }
+
+    /// Execute all registered `RenewHookContributor`s after ACME certificate renewal.
+    pub fn run_renew_hooks(&self) -> Result<(), DomainError> {
+        let (cfg, _) = self.store.load_raw_inputs()?;
+        nodectl_tx::run_renew_hooks(&cfg, &self.renew_hooks)
+    }
+
+    #[cfg(feature = "http-platform")]
+    pub fn admin_openapi_json(&self) -> Result<String, DomainError> {
+        OpenApiComposer::to_json_pretty(&self.http_contributors)
+    }
+
+    #[cfg(feature = "http-platform")]
+    pub fn build_http_runtime(
         &self,
         origin_policy: OriginPolicy,
         development: bool,
         static_dir: Option<PathBuf>,
-    ) -> Arc<nodectl_dom_admin::AdminAppState> {
+    ) -> Arc<HttpRuntime> {
         let descriptors = self.presets.iter().map(|p| p.descriptor()).collect();
         #[cfg(feature = "dom-deploy")]
         let setup_port: Option<Arc<dyn nodectl_contracts::ports::SetupPort>> =
@@ -206,72 +408,84 @@ impl Assembly {
         #[cfg(not(feature = "dom-deploy"))]
         let setup_port: Option<Arc<dyn nodectl_contracts::ports::SetupPort>> = None;
 
+        #[cfg(feature = "dom-fleet")]
+        let (fleet_auth, fleet_forward) = (
+            Some(Arc::clone(&self.fleet) as Arc<dyn nodectl_contracts::ports::FleetAuthPort>),
+            Some(Arc::clone(&self.fleet) as Arc<dyn nodectl_contracts::ports::FleetForwardPort>),
+        );
+        #[cfg(not(feature = "dom-fleet"))]
+        let (fleet_auth, fleet_forward): (
+            Option<Arc<dyn nodectl_contracts::ports::FleetAuthPort>>,
+            Option<Arc<dyn nodectl_contracts::ports::FleetForwardPort>>,
+        ) = (None, None);
+
+        let managed_units: Arc<dyn nodectl_contracts::ports::ManagedUnitsPort> =
+            Arc::new(StaticManagedUnits::new(self.managed_systemd_units.clone()));
+        let openapi_json = self.admin_openapi_json().unwrap_or_else(|_| "{}".into());
+
         Arc::new(
-            nodectl_dom_admin::AdminAppState::new(
+            HttpRuntime::new(
                 self.store.clone(),
                 origin_policy,
                 development,
                 descriptors,
                 self.default_preset_id(),
                 self.render_contributors.clone(),
+                self.lifecycle_contributors.clone(),
+                self.health_contributors.clone(),
+                self.runtime_adapters.clone(),
+                managed_units,
             )
             .with_setup(setup_port)
             .with_systemd(Some(Arc::clone(&self.systemd)))
             .with_provisioner(Some(Arc::clone(&self.provisioner)))
             .with_dns_tls(self.dns_tls.clone())
+            .with_fleet(fleet_auth, fleet_forward)
+            .with_diagnostics(
+                self.module_snapshots.clone(),
+                Some(self.host_diagnostics.clone()),
+            )
+            .with_openapi_json(openapi_json)
             .with_static_dir(static_dir),
         )
     }
 
-    #[cfg(feature = "dom-admin")]
+    #[cfg(feature = "http-platform")]
     pub fn default_admin_static_root() -> &'static str {
-        nodectl_dom_admin::install::DEFAULT_ADMIN_STATIC_ROOT
+        nodectl_http::DEFAULT_ADMIN_STATIC_ROOT
     }
 
-    #[cfg(feature = "dom-admin")]
+    #[cfg(feature = "http-platform")]
     pub fn issue_setup_claim(&self) -> Result<String, DomainError> {
-        nodectl_dom_admin::auth::issue_setup_claim(&self.store)
+        nodectl_http::issue_setup_claim(&self.store)
     }
 
-    #[cfg(feature = "dom-admin")]
+    #[cfg(feature = "http-platform")]
     pub fn render_admin_service_unit(&self, spec: &AdminUnitSpec) -> String {
-        nodectl_dom_admin::install::render_admin_service_unit(spec)
+        nodectl_http::render_admin_service_unit(spec)
     }
 
-    #[cfg(feature = "dom-admin")]
+    #[cfg(feature = "http-platform")]
     pub fn admin_install_archive(
         &self,
         archive: &std::path::Path,
         static_root: &std::path::Path,
         execute: bool,
-    ) -> Result<nodectl_dom_admin::ConsoleInstallPlan, DomainError> {
-        nodectl_dom_admin::install::install_from_archive(
-            self.runner.as_ref(),
-            archive,
-            static_root,
-            execute,
-        )
+    ) -> Result<nodectl_http::ConsoleInstallPlan, DomainError> {
+        nodectl_http::install_from_archive(self.runner.as_ref(), archive, static_root, execute)
     }
 
-    #[cfg(feature = "dom-admin")]
+    #[cfg(feature = "http-platform")]
     pub fn admin_reset_token(&self, force: bool) -> Result<Option<String>, DomainError> {
-        nodectl_dom_admin::auth::reset_token(&self.store, force)
+        nodectl_http::reset_token(&self.store, force)
     }
 
-    #[cfg(feature = "dom-admin")]
+    #[cfg(feature = "http-platform")]
     pub fn admin_set_account(&self, username: &str, password: &str) -> Result<String, DomainError> {
-        nodectl_dom_admin::auth::set_admin_account(&self.store, username, password)
+        nodectl_http::set_admin_account(&self.store, username, password)
     }
 
-    #[cfg(feature = "dom-admin")]
-    pub fn admin_openapi_json(&self) -> Result<String, DomainError> {
-        nodectl_dom_admin::AdminApiDoc::to_json_pretty().map_err(|e| {
-            DomainError::new(nodectl_kernel::ErrorCode::Internal, "serialize OpenAPI")
-                .with_source(e)
-        })
-    }
-
-    #[cfg(feature = "dom-admin")]
+    #[cfg(feature = "http-platform")]
     pub fn admin_router(
         &self,
         allowed_origin: String,
@@ -279,12 +493,15 @@ impl Assembly {
         static_dir: Option<PathBuf>,
     ) -> (axum::Router, ShutdownCoordinator) {
         let policy = OriginPolicy::parse(&allowed_origin, development);
-        let state = self.build_admin_state(policy, development, static_dir);
-        let shutdown = state.shutdown.clone();
-        (nodectl_dom_admin::build_router(state), shutdown)
+        let runtime = self.build_http_runtime(policy, development, static_dir);
+        let shutdown = runtime.shutdown.clone();
+        (
+            build_platform_router(runtime, &self.http_contributors),
+            shutdown,
+        )
     }
 
-    #[cfg(feature = "dom-admin")]
+    #[cfg(feature = "http-platform")]
     pub async fn serve_admin(
         &self,
         allowed_origin: String,
@@ -295,7 +512,7 @@ impl Assembly {
         tls_key: Option<PathBuf>,
     ) -> Result<(), DomainError> {
         let tls = match (tls_cert, tls_key) {
-            (Some(cert), Some(key)) => Some(nodectl_dom_admin::TlsPaths { cert, key }),
+            (Some(cert), Some(key)) => Some(nodectl_http::TlsPaths { cert, key }),
             (None, None) => None,
             _ => {
                 return Err(DomainError::validation(
@@ -304,12 +521,7 @@ impl Assembly {
             }
         };
         let (router, shutdown) = self.admin_router(allowed_origin, development, static_dir);
-        nodectl_dom_admin::server::serve(
-            router,
-            shutdown,
-            nodectl_dom_admin::ServerConfig { listen, tls },
-        )
-        .await
+        nodectl_http::serve(router, shutdown, nodectl_http::ServerConfig { listen, tls }).await
     }
 
     #[cfg(feature = "dom-share")]
@@ -323,8 +535,39 @@ impl Assembly {
     }
 
     #[cfg(feature = "dom-share")]
+    pub fn share_reveal_token(&self) -> Result<String, DomainError> {
+        nodectl_dom_share::ShareDomain::reveal_token(&self.store)
+    }
+
+    #[cfg(feature = "dom-share")]
     pub fn share_revoke_token(&self) -> Result<(), DomainError> {
         nodectl_dom_share::ShareDomain::revoke_token(&self.store)
+    }
+
+    #[cfg(feature = "dom-share")]
+    pub fn share_router(&self) -> (axum::Router, ShutdownCoordinator) {
+        let shutdown = ShutdownCoordinator::new();
+        let blocking = nodectl_http::BlockingPool::new(shutdown.clone());
+        #[cfg(feature = "dom-proxy-access")]
+        let enrollment: Option<Arc<dyn nodectl_contracts::ports::EnrollmentPort>> = Some(
+            Arc::clone(&self.proxy_access) as Arc<dyn nodectl_contracts::ports::EnrollmentPort>,
+        );
+        #[cfg(not(feature = "dom-proxy-access"))]
+        let enrollment: Option<Arc<dyn nodectl_contracts::ports::EnrollmentPort>> = None;
+
+        let state = Arc::new(nodectl_dom_share::SharePortalState {
+            store: self.store.clone(),
+            enrollment,
+            shutdown: shutdown.clone(),
+            blocking,
+        });
+        (nodectl_dom_share::build_share_router(state), shutdown)
+    }
+
+    #[cfg(all(feature = "dom-share", unix))]
+    pub async fn serve_share(&self, socket_path: &std::path::Path) -> Result<(), DomainError> {
+        let (router, shutdown) = self.share_router();
+        nodectl_http::serve_unix(router, shutdown, socket_path).await
     }
 }
 
@@ -337,5 +580,48 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let app = Assembly::build(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
         assert!(!app.shutdown.is_quiescing());
+        assert_eq!(app.host_diagnostics.state, "ready");
+        assert!(
+            app.host_diagnostics
+                .topo_order
+                .contains(&"sys.store".to_owned())
+        );
+    }
+
+    #[cfg(all(feature = "http-platform", not(feature = "dom-fleet")))]
+    #[test]
+    fn cold_profile_without_fleet_emits_zero_fleet_or_peer_openapi_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = Assembly::build(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_str(&app.admin_openapi_json().unwrap()).unwrap();
+        let paths = doc["paths"].as_object().unwrap();
+        for p in paths.keys() {
+            assert!(
+                !p.starts_with("/fleet") && !p.starts_with("/peer"),
+                "removed dom-fleet leaked OpenAPI path {p}"
+            );
+        }
+    }
+
+    #[cfg(all(feature = "http-platform", not(feature = "dom-proxy-access")))]
+    #[test]
+    fn cold_profile_without_proxy_access_emits_zero_proxy_access_paths_and_units() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = Assembly::build(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let doc: serde_json::Value =
+            serde_json::from_str(&app.admin_openapi_json().unwrap()).unwrap();
+        let paths = doc["paths"].as_object().unwrap();
+        for p in paths.keys() {
+            assert!(
+                !p.starts_with("/proxy-access"),
+                "removed dom-proxy-access leaked OpenAPI path {p}"
+            );
+        }
+        assert!(
+            !app.managed_systemd_units
+                .contains(&"nodectl-proxy-access".to_owned()),
+            "removed dom-proxy-access leaked managed systemd unit"
+        );
     }
 }

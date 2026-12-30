@@ -5,20 +5,26 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Quadrant 3 autonomous domain: secure node distribution credentials, bounded UDS HTTP portal (/nodes/*, /nodes/claim/*), and colocated static share assets"
+description = "Quadrant 3 autonomous domain: secure node distribution credentials, live UDS /nodes/ HTTP portal, EnrollmentPort claim bridge, and admin HTTP controls"
 
 [dependencies]
+axum.workspace = true
 hex.workspace = true
 nodectl-contracts.workspace = true
+nodectl-http.workspace = true
 nodectl-kernel.workspace = true
+nodectl-render.workspace = true
 nodectl-sys-store.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 subtle.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true

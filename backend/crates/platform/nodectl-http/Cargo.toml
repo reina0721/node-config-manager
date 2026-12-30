@@ -1,0 +1,36 @@
+[package]
+name = "nodectl-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Quadrant 2 HTTP control-plane platform: compile-time auth/CSRF/Step-Up/Peer extractors, bounded BlockingPool, X-Nodectl-Peer forwarding, static SPA CSP server, Unix socket server, and distributed OpenAPI 3.1 composer"
+
+[dependencies]
+axum.workspace = true
+base64.workspace = true
+hex.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+nodectl-contracts.workspace = true
+nodectl-kernel.workspace = true
+nodectl-sys-host.workspace = true
+nodectl-sys-store.workspace = true
+rand.workspace = true
+regex.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

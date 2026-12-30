@@ -43,7 +43,16 @@
       "auditOutcome": "Outcome",
       "auditOk": "OK",
       "auditFailed": "Failed",
-      "auditEmpty": "No audit log entries recorded"
+      "auditEmpty": "No audit log entries recorded",
+      "archTitle": "Microkernel Architecture Diagnostics",
+      "archDesc": "Live topological startup order, autonomous domain modules, state ownership, and registered systemd units",
+      "archHostState": "KernelHost Lifecycle",
+      "archTopoOrder": "Topological Boot Order",
+      "archManagedUnits": "Managed Systemd Units",
+      "archStatePaths": "State",
+      "archRoutes": "{count} routes",
+      "archDependsOn": "Depends",
+      "archNone": "None"
     },
     "secrets": {
       "title": "Secrets & Credential Rotation",

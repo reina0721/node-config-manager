@@ -243,6 +243,7 @@ pub fn consume_setup_claim(store: &ReleaseStore, claim: &str) -> Result<(), Doma
         DomainError::new(ErrorCode::ValidationFailed, "corrupt setup-claim.json").with_source(e)
     })?;
     if now_secs() > record.expires_at {
+        // best-effort: expired setup claim holds no authoritative state and will be denied anyway.
         let _ = fs::remove_file(&path);
         return Err(DomainError::new(
             ErrorCode::Unauthorized,
@@ -529,6 +530,21 @@ impl AdminAuth {
         Ok(valid)
     }
 
+    /// Check whether the authenticated session currently holds an unexpired Step-Up unlock window.
+    pub fn has_active_step_up(
+        &mut self,
+        store: &ReleaseStore,
+        session_id: &str,
+        csrf: &str,
+    ) -> Result<bool, DomainError> {
+        let now = now_secs();
+        let session = self.validate_session(store, session_id, Some(csrf))?;
+        Ok(session
+            .unlock_ticket
+            .as_ref()
+            .is_some_and(|(_, exp)| now < *exp))
+    }
+
     pub fn logout(&mut self, session_id: &str) {
         self.sessions.remove(&digest_bytes(session_id.as_bytes()));
     }
@@ -555,6 +571,7 @@ mod tests {
             auth.verify_step_up(&store, &sid, &csrf, Some(&ticket))
                 .unwrap()
         );
+        assert!(auth.has_active_step_up(&store, &sid, &csrf).unwrap());
         assert!(
             !auth
                 .verify_step_up(&store, &sid, &csrf, Some("wrong"))
@@ -590,7 +607,6 @@ mod tests {
                 .unwrap()
         );
 
-        // Changing password immediately invalidates prior sessions.
         set_admin_account(&store, "admin", "NewerPass456!").unwrap();
         assert!(auth.validate_session(&store, &sid, None).is_err());
     }
@@ -603,7 +619,6 @@ mod tests {
         let mut auth = AdminAuth::default();
         let (sid, csrf) = auth.redeem_claim(&store, &claim).unwrap();
         assert!(auth.validate_session(&store, &sid, Some(&csrf)).is_ok());
-        // Replay MUST fail.
         assert!(auth.redeem_claim(&store, &claim).is_err());
     }
 }

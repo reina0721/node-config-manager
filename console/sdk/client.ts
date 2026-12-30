@@ -1,6 +1,15 @@
 import { ofetch, type $Fetch } from 'ofetch'
 import { StepUpCancelledError, normalizeApiError } from './errors.ts'
+import type { paths } from './generated/openapi.d.ts'
 import type { ApiError } from './http.ts'
+
+/** Recursively expand OpenAPI `{param}` path templates into TypeScript template literal patterns. */
+type ExpandPathParams<S extends string> = S extends `${infer Head}{${string}}${infer Tail}`
+  ? `${Head}${string}${ExpandPathParams<Tail>}`
+  : S
+
+/** Compile-time verified API path derived directly from Rust `utoipa` OpenAPI 3.1 `paths`. */
+export type ApiPath = ExpandPathParams<keyof paths & string> | `${ExpandPathParams<keyof paths & string>}?${string}`
 
 export interface StepUpElevationContext {
   readonly err: ApiError
@@ -35,9 +44,9 @@ export interface RequestOptions {
 }
 
 export interface NodectlClient {
-  request<T>(path: string, options?: RequestOptions): Promise<T>
-  get<T>(path: string, options?: Omit<RequestOptions, 'method' | 'body'>): Promise<T>
-  post<T>(path: string, body?: unknown, options?: Omit<RequestOptions, 'method' | 'body'>): Promise<T>
+  request<T>(path: ApiPath, options?: RequestOptions): Promise<T>
+  get<T>(path: ApiPath, options?: Omit<RequestOptions, 'method' | 'body'>): Promise<T>
+  post<T>(path: ApiPath, body?: unknown, options?: Omit<RequestOptions, 'method' | 'body'>): Promise<T>
 }
 
 export function createNodectlClient(opts: NodectlClientOptions = {}): NodectlClient {
@@ -106,6 +115,9 @@ export function createNodectlClient(opts: NodectlClientOptions = {}): NodectlCli
       const url = resolveUrl(path)
       const headers = buildHeaders(method, options)
       const effectiveTicket = overrideTicket ?? (options.injectUnlock ? opts.getUnlockTicket?.() ?? null : null)
+      if (effectiveTicket && !headers['X-Unlock-Ticket']) {
+        headers['X-Unlock-Ticket'] = effectiveTicket
+      }
       const payload = attachUnlock(options.body, effectiveTicket)
       try {
         return await fetcher<T>(url, {

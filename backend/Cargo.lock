@@ -645,7 +645,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-assemble"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "axum",
  "nodectl-contracts",
@@ -674,6 +674,7 @@ dependencies = [
  "nodectl-dom-proxy-access",
  "nodectl-dom-share",
  "nodectl-dom-web-services",
+ "nodectl-http",
  "nodectl-int-infra",
  "nodectl-int-proxy-adapters",
  "nodectl-kernel",
@@ -689,7 +690,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-contracts"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "base64",
  "hex",
@@ -704,7 +705,166 @@ dependencies = [
 
 [[package]]
 name = "nodectl-dom-admin"
-version = "0.19.0"
+version = "0.20.0"
+dependencies = [
+ "axum",
+ "nodectl-contracts",
+ "nodectl-http",
+ "nodectl-kernel",
+ "nodectl-render",
+ "serde",
+ "serde_json",
+ "utoipa",
+]
+
+[[package]]
+name = "nodectl-dom-catalogue"
+version = "0.20.0"
+dependencies = [
+ "axum",
+ "base64",
+ "hex",
+ "nodectl-contracts",
+ "nodectl-http",
+ "nodectl-kernel",
+ "nodectl-render",
+ "ring",
+ "serde",
+ "serde_json",
+ "utoipa",
+ "uuid",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "nodectl-dom-cn-warp"
+version = "0.20.0"
+dependencies = [
+ "nodectl-contracts",
+ "nodectl-kernel",
+ "nodectl-render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nodectl-dom-deploy"
+version = "0.20.0"
+dependencies = [
+ "axum",
+ "base64",
+ "hex",
+ "nodectl-contracts",
+ "nodectl-http",
+ "nodectl-kernel",
+ "nodectl-render",
+ "nodectl-sys-host",
+ "nodectl-sys-store",
+ "nodectl-tx",
+ "rand",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "utoipa",
+ "uuid",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "nodectl-dom-egress"
+version = "0.20.0"
+dependencies = [
+ "axum",
+ "nodectl-contracts",
+ "nodectl-http",
+ "nodectl-kernel",
+ "serde",
+ "serde_json",
+ "tokio",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "nodectl-dom-fleet"
+version = "0.20.0"
+dependencies = [
+ "axum",
+ "hex",
+ "nodectl-contracts",
+ "nodectl-http",
+ "nodectl-kernel",
+ "nodectl-sys-store",
+ "rand",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "nodectl-dom-proxy-access"
+version = "0.20.0"
+dependencies = [
+ "axum",
+ "hex",
+ "nodectl-contracts",
+ "nodectl-http",
+ "nodectl-kernel",
+ "nodectl-render",
+ "nodectl-sys-store",
+ "rand",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "nodectl-dom-share"
+version = "0.20.0"
+dependencies = [
+ "axum",
+ "hex",
+ "nodectl-contracts",
+ "nodectl-http",
+ "nodectl-kernel",
+ "nodectl-render",
+ "nodectl-sys-store",
+ "rand",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "utoipa",
+ "uuid",
+]
+
+[[package]]
+name = "nodectl-dom-web-services"
+version = "0.20.0"
+dependencies = [
+ "nodectl-contracts",
+ "nodectl-kernel",
+ "nodectl-render",
+ "nodectl-sys-host",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "nodectl-http"
+version = "0.20.0"
 dependencies = [
  "axum",
  "base64",
@@ -713,10 +873,8 @@ dependencies = [
  "hyper-util",
  "nodectl-contracts",
  "nodectl-kernel",
- "nodectl-render",
  "nodectl-sys-host",
  "nodectl-sys-store",
- "nodectl-tx",
  "rand",
  "regex",
  "rustls",
@@ -727,133 +885,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
- "toml",
  "utoipa",
  "uuid",
 ]
 
 [[package]]
-name = "nodectl-dom-catalogue"
-version = "0.19.0"
-dependencies = [
- "base64",
- "hex",
- "nodectl-contracts",
- "nodectl-kernel",
- "ring",
- "serde",
- "serde_json",
- "uuid",
- "x25519-dalek",
-]
-
-[[package]]
-name = "nodectl-dom-cn-warp"
-version = "0.19.0"
-dependencies = [
- "nodectl-contracts",
- "nodectl-kernel",
- "nodectl-render",
- "nodectl-sys-host",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "nodectl-dom-deploy"
-version = "0.19.0"
-dependencies = [
- "base64",
- "hex",
- "nodectl-contracts",
- "nodectl-kernel",
- "nodectl-render",
- "nodectl-sys-host",
- "nodectl-sys-store",
- "nodectl-tx",
- "rand",
- "serde",
- "serde_json",
- "tempfile",
- "toml",
- "uuid",
- "x25519-dalek",
-]
-
-[[package]]
-name = "nodectl-dom-egress"
-version = "0.19.0"
-dependencies = [
- "nodectl-contracts",
- "nodectl-kernel",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "nodectl-dom-fleet"
-version = "0.19.0"
-dependencies = [
- "hex",
- "nodectl-contracts",
- "nodectl-kernel",
- "nodectl-sys-host",
- "nodectl-sys-store",
- "rand",
- "serde",
- "serde_json",
- "subtle",
- "uuid",
-]
-
-[[package]]
-name = "nodectl-dom-proxy-access"
-version = "0.19.0"
-dependencies = [
- "hex",
- "nodectl-contracts",
- "nodectl-kernel",
- "nodectl-sys-store",
- "rand",
- "ring",
- "serde",
- "serde_json",
- "subtle",
- "tempfile",
- "uuid",
-]
-
-[[package]]
-name = "nodectl-dom-share"
-version = "0.19.0"
-dependencies = [
- "hex",
- "nodectl-contracts",
- "nodectl-kernel",
- "nodectl-sys-store",
- "rand",
- "serde",
- "serde_json",
- "subtle",
- "tempfile",
-]
-
-[[package]]
-name = "nodectl-dom-web-services"
-version = "0.19.0"
-dependencies = [
- "nodectl-contracts",
- "nodectl-kernel",
- "nodectl-render",
- "nodectl-sys-host",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "nodectl-int-infra"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -865,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-int-proxy-adapters"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -877,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-kernel"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "fs2",
  "hex",
@@ -887,12 +925,11 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
- "uuid",
 ]
 
 [[package]]
 name = "nodectl-preset-dmit"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -902,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-render"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "base64",
  "minijinja",
@@ -920,7 +957,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-sys-host"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "hex",
  "libc",
@@ -935,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "nodectl-sys-store"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "nodectl-contracts",
  "nodectl-kernel",
@@ -948,16 +985,14 @@ dependencies = [
 
 [[package]]
 name = "nodectl-tx"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
- "axum",
  "nodectl-contracts",
  "nodectl-kernel",
- "nodectl-sys-host",
  "nodectl-sys-store",
  "serde",
  "serde_json",
- "tokio",
+ "tempfile",
  "uuid",
 ]
 
@@ -1840,12 +1875,12 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.19.0"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "hex",
+ "nodectl-assemble",
  "nodectl-contracts",
- "nodectl-dom-admin",
  "nodectl-kernel",
  "percent-encoding",
  "regex",
@@ -1853,6 +1888,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "syn 2.0.119",
  "tempfile",
  "toml",
  "unicode-general-category",

@@ -20,7 +20,7 @@ pub use lifecycle::{
 };
 pub use policy::{FieldDiff, SafetyPolicy, build_config_catalog, evaluate_mutation};
 pub use spi::{
-    DowngradeFloorContributor, HealthCheck, HealthContributor, LifecycleContributor,
-    PresetDescriptor, PresetProvider, PresetSeed, RenderContributor, RenewHookContributor,
-    RuntimeAdapter,
+    DomainDescriptor, DomainDescriptorSnapshot, DomainModule, DowngradeFloorContributor,
+    HealthCheck, HealthContributor, LifecycleContributor, PresetDescriptor, PresetProvider,
+    PresetSeed, RenderContributor, RenewHookContributor, RuntimeAdapter,
 };
