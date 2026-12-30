@@ -6,6 +6,7 @@ use nodectl_contracts::{
 use nodectl_kernel::{DomainError, ErrorCode, fs_atomic::private_dir};
 use std::{path::Path, sync::Arc, time::Duration};
 
+const ACME_HOME: &str = "/root/.acme.sh";
 const ACME_SH_BIN: &str = "/root/.acme.sh/acme.sh";
 
 fn summarize_command_failure(out: &CommandOutput, secret: Option<&str>) -> String {
@@ -78,11 +79,18 @@ fn ensure_acme_sh(runner: &dyn ProcessRunner, email: Option<&str>) -> Result<(),
             "acme.sh certificate provisioning requires Linux",
         ));
     }
-    let email_arg = email.unwrap_or("admin@localhost");
-    let cmd = format!("curl -fsSL https://get.acme.sh | sh -s -- email={email_arg} --nocron");
+    let email_arg = email
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('\''))
+        .unwrap_or("admin@localhost");
+    let cmd = format!(
+        "set -e; tmp=/tmp/nodectl-get-acme.sh; curl -fsSL https://get.acme.sh -o \"$tmp\"; sh \"$tmp\" email='{email_arg}' --nocron --home {ACME_HOME}; rm -f \"$tmp\""
+    );
     let mut spec = CommandSpec::new("sh", ["-c", &cmd])
         .with_timeout(Duration::from_secs(180))
         .with_allow_non_zero(true);
+    spec.env.push(("HOME".into(), "/root".into()));
+    spec.env.push(("USER".into(), "root".into()));
     spec.inherit_proxy_env = true;
     let out = runner.run(&spec)?;
     if out.exit_code != 0 {
@@ -98,7 +106,10 @@ fn ensure_acme_sh(runner: &dyn ProcessRunner, email: Option<&str>) -> Result<(),
     if !Path::new(ACME_SH_BIN).is_file() {
         return Err(DomainError::new(
             ErrorCode::RuntimeFailed,
-            "acme.sh installation did not produce /root/.acme.sh/acme.sh",
+            format!(
+                "acme.sh installation did not produce {ACME_SH_BIN}: {}",
+                summarize_command_failure(&out, None)
+            ),
         ));
     }
     Ok(())
@@ -191,6 +202,8 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         let mut issue = CommandSpec::new(
             ACME_SH_BIN,
             [
+                "--home",
+                ACME_HOME,
                 "--issue",
                 "--dns",
                 "dns_cf",
@@ -204,6 +217,8 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         )
         .with_timeout(Duration::from_secs(240))
         .with_allow_non_zero(true);
+        issue.env.push(("HOME".into(), "/root".into()));
+        issue.env.push(("USER".into(), "root".into()));
         issue
             .env
             .push(("CF_Token".into(), cloudflare_token.trim().to_owned()));
@@ -224,6 +239,8 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         let mut install = CommandSpec::new(
             ACME_SH_BIN,
             [
+                "--home",
+                ACME_HOME,
                 "--install-cert",
                 "-d",
                 domain,
@@ -236,6 +253,8 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         )
         .with_timeout(Duration::from_secs(60))
         .with_allow_non_zero(true);
+        install.env.push(("HOME".into(), "/root".into()));
+        install.env.push(("USER".into(), "root".into()));
         install.inherit_proxy_env = true;
         let install_out = self.runner.run(&install)?;
         if install_out.exit_code != 0 {
@@ -272,6 +291,8 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         let mut issue = CommandSpec::new(
             ACME_SH_BIN,
             [
+                "--home",
+                ACME_HOME,
                 "--issue",
                 "--standalone",
                 "-d",
@@ -284,6 +305,8 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         )
         .with_timeout(Duration::from_secs(180))
         .with_allow_non_zero(true);
+        issue.env.push(("HOME".into(), "/root".into()));
+        issue.env.push(("USER".into(), "root".into()));
         issue.inherit_proxy_env = true;
         let issue_out = self.runner.run(&issue)?;
         if issue_out.exit_code != 0 && issue_out.exit_code != 2 {
@@ -300,6 +323,8 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         let mut install = CommandSpec::new(
             ACME_SH_BIN,
             [
+                "--home",
+                ACME_HOME,
                 "--install-cert",
                 "-d",
                 domain,
@@ -312,6 +337,8 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         )
         .with_timeout(Duration::from_secs(60))
         .with_allow_non_zero(true);
+        install.env.push(("HOME".into(), "/root".into()));
+        install.env.push(("USER".into(), "root".into()));
         install.inherit_proxy_env = true;
         let install_out = self.runner.run(&install)?;
         if install_out.exit_code != 0 {

@@ -76,6 +76,8 @@ function collectPagesFromDir(pagesDir: string): NuxtPage[] {
 
 const devHost = process.env.NODECTL_CONSOLE_HOST || '127.0.0.1'
 const devPort = Number.parseInt(process.env.NODECTL_CONSOLE_PORT || '3100', 10) || 3100
+const consolePkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')) as { version?: string }
+const consoleVersion = `v${consolePkg.version || '0.0.0'}`
 
 export default defineNuxtConfig({
   compatibilityDate: '2026-04-01',
@@ -208,6 +210,7 @@ export default defineNuxtConfig({
     backendOrigin: process.env.NODECTL_BACKEND_ORIGIN || 'http://127.0.0.1:9080',
     public: {
       appName: 'nodectl Console',
+      consoleVersion,
       apiBase: '/nc/api',
       defaultLocale: process.env.NODECTL_DEFAULT_LOCALE || 'zh-Hans',
       environment: process.env.NODE_ENV === 'production' ? 'production' : 'development',

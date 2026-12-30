@@ -19,6 +19,7 @@ import {
 } from '~/ui'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useRuntimeConfig } from '#imports'
 import SidebarNavigation from '~/platform/shell/components/SidebarNavigation.vue'
 import {
   useConsoleKernel,
@@ -30,7 +31,8 @@ import {
 useShellShortcuts()
 useOverlaySafetyGuard()
 
-const CONSOLE_VERSION = 'v0.18.0'
+const runtimeConfig = useRuntimeConfig()
+const CONSOLE_VERSION = String(runtimeConfig.public.consoleVersion || 'v0.0.0')
 
 const route = useRoute()
 const router = useRouter()
