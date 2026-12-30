@@ -621,6 +621,11 @@ impl SelfUpdatePort for HostSelfUpdater {
         let state_dir_s = state_dir.display().to_string();
 
         let script = build_restart_rollback_script();
+        // Write script to a private file inside `stage_dir` rather than passing it inline via
+        // `/bin/sh -c` so systemd never expands `$VAR`/`${VAR}` placeholders in `ExecStart=`.
+        let script_path = stage_dir.join("handoff.sh");
+        atomic_write(&script_path, script.as_bytes())?;
+        let script_path_s = script_path.display().to_string();
 
         self.runner.run(&CommandSpec::new(
             "systemd-run",
@@ -631,9 +636,7 @@ impl SelfUpdatePort for HostSelfUpdater {
                 "nodectl verified self-update restart handoff",
                 "--no-block",
                 "/bin/sh",
-                "-c",
-                script,
-                "_",
+                &script_path_s,
                 &dest_s,
                 &backup_s,
                 &webui_current_s,
