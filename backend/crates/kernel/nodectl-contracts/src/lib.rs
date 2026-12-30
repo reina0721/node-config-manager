@@ -6,6 +6,7 @@
 //! zero HTTP servers, and zero hardcoded deployment-provider presets.
 
 pub mod api_dto;
+pub mod auth;
 pub mod catalogue;
 pub mod config;
 pub mod egress;

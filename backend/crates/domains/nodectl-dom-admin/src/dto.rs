@@ -1,5 +1,6 @@
 use nodectl_contracts::{
     DomainDescriptorSnapshot,
+    auth::SessionInfo,
     ports::{
         DiagnosticBundleReport, DiagnosticLogEvent, DiagnosticLogReport, DiagnosticProbeKind,
         DiagnosticProbeResult, DiagnosticSuiteReport, ReleaseSummary, SafeAdminAction,
@@ -150,6 +151,49 @@ pub struct SelfUpdateResultDto {
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct SelfUpdateLastResultResponse {
     pub has_result: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub result: Option<SelfUpdateResultDto>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TelemetryHistorySample {
+    pub ts_unix: u64,
+    pub cpu_pct: f64,
+    pub mem_pct: f64,
+    pub swap_pct: f64,
+    pub disk_pct: f64,
+    pub net_rx_bps: u64,
+    pub net_tx_bps: u64,
+    pub tcp_conns: u64,
+    pub udp_conns: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TelemetryHistoryResponse {
+    pub interval_secs: u64,
+    pub samples: Vec<TelemetryHistorySample>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct HealthResponse {
+    pub ok: bool,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct SessionsListResponse {
+    pub sessions: Vec<SessionInfo>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct RevokeSessionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_prefix: Option<String>,
+    #[serde(default)]
+    pub all_other: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct RevokeSessionResponse {
+    pub revoked: usize,
 }

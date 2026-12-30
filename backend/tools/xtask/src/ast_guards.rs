@@ -30,6 +30,7 @@ const GUARDED_DISCARD_METHODS: &[&str] = &[
 ];
 
 const PUBLIC_OR_CUSTOM_AUTH_HANDLERS: &[&str] = &[
+    "handle_health",
     "handle_login",
     "handle_logout",
     "handle_setup_claim",

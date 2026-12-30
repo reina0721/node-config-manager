@@ -1,4 +1,5 @@
 use crate::{
+    auth::SESSION_LIFETIME,
     http_policy::{error_response, security_headers},
     platform::HttpRuntime,
 };
@@ -44,12 +45,24 @@ pub fn json_ok<T: serde::Serialize>(payload: T) -> Response {
     resp
 }
 
-pub fn build_session_cookie(sid: &str, development: bool) -> String {
+pub fn build_session_cookie_with_max_age(
+    sid: &str,
+    development: bool,
+    max_age_secs: u64,
+) -> String {
     if development {
-        format!("nodectl_admin_dev={sid}; Path=/; HttpOnly; SameSite=Strict")
+        format!(
+            "nodectl_admin_dev={sid}; Path=/; Max-Age={max_age_secs}; HttpOnly; SameSite=Strict"
+        )
     } else {
-        format!("__Secure-nodectl_nc={sid}; Path=/nc/; HttpOnly; SameSite=Strict; Secure")
+        format!(
+            "__Secure-nodectl_nc={sid}; Path=/nc/; Max-Age={max_age_secs}; HttpOnly; SameSite=Strict; Secure"
+        )
     }
+}
+
+pub fn build_session_cookie(sid: &str, development: bool) -> String {
+    build_session_cookie_with_max_age(sid, development, SESSION_LIFETIME)
 }
 
 pub fn build_clear_session_cookie(development: bool) -> String {
@@ -263,13 +276,14 @@ where
                 "authentication state lock poisoned",
             ))
         })?;
-        let unlocked = if let Some(ticket) = write.unlock_header.as_deref() {
-            auth.verify_step_up(&http.store, &write.session_id, &write.csrf, Some(ticket))
-                .map_err(error_response)?
-        } else {
-            auth.has_active_step_up(&http.store, &write.session_id, &write.csrf)
-                .map_err(error_response)?
-        };
+        let unlocked = auth
+            .verify_step_up(
+                &http.store,
+                &write.session_id,
+                &write.csrf,
+                write.unlock_header.as_deref(),
+            )
+            .map_err(error_response)?;
         if !unlocked {
             return Err(error_response(DomainError::new(
                 ErrorCode::StepUpRequired,

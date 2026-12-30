@@ -9,13 +9,18 @@
 
 pub mod dto;
 pub mod http;
+pub mod telemetry;
 
-pub use dto::ArchitectureDiagnosticsResponse;
+pub use dto::{ArchitectureDiagnosticsResponse, TelemetryHistoryResponse, TelemetryHistorySample};
 pub use http::{AdminShellApiDoc, AdminShellHttpContributor};
 
 use nodectl_contracts::{DomainDescriptor, DomainModule, DowngradeFloorContributor};
 use nodectl_kernel::DomainError;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex, atomic::AtomicBool},
+};
+use telemetry::TelemetryHistory;
 
 /// Effective downgrade floor tuple: `(min_semver, owner_domain_id, rationale)`.
 pub type EffectiveDowngradeFloor = ((u32, u32, u32), &'static str, &'static str);
@@ -23,6 +28,8 @@ pub type EffectiveDowngradeFloor = ((u32, u32, u32), &'static str, &'static str)
 #[derive(Clone, Default)]
 pub struct AdminShellDomain {
     downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>>,
+    pub(crate) telemetry_history: Arc<Mutex<TelemetryHistory>>,
+    pub(crate) telemetry_started: Arc<AtomicBool>,
 }
 
 impl AdminShellDomain {
@@ -33,7 +40,11 @@ impl AdminShellDomain {
     pub fn with_downgrade_floors(
         downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>>,
     ) -> Self {
-        Self { downgrade_floors }
+        Self {
+            downgrade_floors,
+            telemetry_history: Arc::new(Mutex::new(TelemetryHistory::default())),
+            telemetry_started: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     /// Compute the highest minimum compatible downgrade version across all registered
@@ -66,6 +77,8 @@ impl DomainModule for AdminShellDomain {
             owned_state_paths: &[
                 "admin/account.json",
                 "admin/credential.json",
+                "admin/auth-policy.json",
+                "admin/sessions.json",
                 "admin/setup-claim.json",
                 "admin/jobs.json",
                 "admin/audit.log",

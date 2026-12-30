@@ -2,10 +2,13 @@ use crate::{
     AdminShellDomain,
     dto::{
         ArchitectureDiagnosticsResponse, DiagnosticActionRequest, DiagnosticBundleQuery,
-        DiagnosticLogsQuery, DiagnosticLogsStreamQuery, DiagnosticRunRequest, ReleaseSummaryDto,
+        DiagnosticLogsQuery, DiagnosticLogsStreamQuery, DiagnosticRunRequest, HealthResponse,
+        ReleaseSummaryDto, RevokeSessionRequest, RevokeSessionResponse,
         SelfUpdateLastResultResponse, SelfUpdateRequest, SelfUpdateResultDto, ServiceLogsQuery,
-        UpdateCheckQuery, UpdateCheckResponse,
+        SessionsListResponse, TelemetryHistoryResponse, TelemetryHistorySample, UpdateCheckQuery,
+        UpdateCheckResponse,
     },
+    telemetry::{TELEMETRY_INTERVAL_SECS, collect_telemetry_sample},
 };
 use axum::{
     Extension, Json, Router,
@@ -21,11 +24,11 @@ use futures_core::Stream;
 use nodectl_contracts::{
     AdminUnitSpec, JobStepStatus, NodePhase,
     api_dto::{
-        ApiErrorResponse, AuditLogEntry, AuditLogsResponse, ChangePasswordRequest,
+        ApiErrorResponse, AuditLogEntry, AuditLogsResponse, AuthPolicy, ChangePasswordRequest,
         GenericPayloadResponse, JobStatusResponse, LoginRequest, LoginResponse, OperationsListData,
         OperationsListResponse, OperationsRequest, OverviewResponse, PanelStatusResponse,
-        ServiceInfo, ServiceLogsResponse, SessionResponse, SetupClaimRequest, TaskResponse,
-        UnlockRequest, UnlockResponse, VersionsData, VersionsResponse,
+        ServiceInfo, ServiceLogsResponse, SessionInfo, SessionResponse, SetupClaimRequest,
+        SudoMode, TaskResponse, UnlockRequest, UnlockResponse, VersionsData, VersionsResponse,
     },
     ports::{
         DiagnosticBundleReport, DiagnosticLogEvent, DiagnosticLogReport, DiagnosticProbeKind,
@@ -37,11 +40,11 @@ use nodectl_http::{
     AuthedRead, AuthedWrite, DEFAULT_ADMIN_STATIC_ROOT, DomainHttpContributor, DomainState,
     HttpRuntime, StepUpWrite,
     auth::{
-        SESSION_IDLE_TIMEOUT, SESSION_LIFETIME, STEP_UP_LIFETIME, generation, has_admin_account,
-        now_secs, set_admin_account, verify_admin_password_only, verify_login_credentials,
+        SESSION_IDLE_TIMEOUT, account_username, generation, has_admin_account, now_secs,
+        set_admin_account, verify_admin_password_only, verify_login_credentials,
         verify_step_up_credentials,
     },
-    build_clear_session_cookie, build_session_cookie, error_response,
+    build_clear_session_cookie, build_session_cookie_with_max_age, error_response,
     extractors::{attach_cookie, extract_session_id, verify_origin},
     install::publish_console_from_archive,
     json_ok, render_admin_service_unit_for_version, render_shared_nginx_conf, security_headers,
@@ -54,12 +57,16 @@ use serde_json::json;
 use std::{
     convert::Infallible,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     task::{Context, Poll},
     time::Duration,
 };
 use tokio::sync::{Semaphore, mpsc};
 use utoipa::OpenApi;
+
+fn actor_name(http: &HttpRuntime) -> String {
+    account_username(&http.store).unwrap_or_else(|| "admin".into())
+}
 
 const MAX_DIAGNOSTIC_LOG_STREAMS: usize = 4;
 
@@ -123,6 +130,19 @@ fn collect_services(http: &HttpRuntime) -> Vec<ServiceInfo> {
 }
 
 #[utoipa::path(
+    get,
+    path = "/health",
+    tag = "system",
+    responses((status = 200, body = HealthResponse))
+)]
+async fn handle_health() -> Response {
+    json_ok(HealthResponse {
+        ok: true,
+        version: env!("CARGO_PKG_VERSION").into(),
+    })
+}
+
+#[utoipa::path(
     post,
     path = "/login",
     tag = "session",
@@ -140,6 +160,11 @@ async fn handle_login(
     if let Err(err) = verify_origin(&state.http, &headers) {
         return error_response(err);
     }
+    let remember_me = req.remember_me.unwrap_or(false);
+    let ua_hint = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let http = Arc::clone(&state.http);
     let res = state
         .http
@@ -162,25 +187,30 @@ async fn handle_login(
                 .auth
                 .lock()
                 .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
-            auth.create_session(&http.store)
+            let (sid, csrf) =
+                auth.create_session_with_options(&http.store, remember_me, None, ua_hint)?;
+            let lifetime = auth.policy().lifetime_for(remember_me);
+            let idle = auth.policy().idle_for(remember_me);
+            Ok((sid, csrf, lifetime, idle))
         })
         .await;
+    let actor = actor_name(&state.http);
     match res {
-        Ok((sid, csrf)) => {
+        Ok((sid, csrf, lifetime, idle)) => {
             // best-effort: login succeeded; audit append is telemetry.
-            let _ = state.http.audit.append("admin", "login", true, None);
-            let cookie = build_session_cookie(&sid, state.http.development);
+            let _ = state.http.audit.append(&actor, "login", true, None);
+            let cookie = build_session_cookie_with_max_age(&sid, state.http.development, lifetime);
             let mut resp = json_ok(LoginResponse {
                 csrf,
-                expires_in: SESSION_LIFETIME,
-                idle_timeout: SESSION_IDLE_TIMEOUT,
+                expires_in: lifetime,
+                idle_timeout: idle,
             });
             attach_cookie(&mut resp, &cookie);
             resp
         }
         Err(err) => {
             // best-effort: record failed authentication attempt.
-            let _ = state.http.audit.append("admin", "login", false, None);
+            let _ = state.http.audit.append(&actor, "login", false, None);
             error_response(err)
         }
     }
@@ -200,20 +230,25 @@ async fn handle_session(
     let Ok(mut guard) = state.http.auth.lock() else {
         return error_response(DomainError::new(ErrorCode::Internal, "auth lock poisoned"));
     };
+    let policy = guard.policy().clone();
     match guard.validate_session(&state.http.store, &auth.session_id, None) {
         Ok(session) => {
             let now = now_secs();
-            let remaining = session
-                .unlock_ticket
-                .as_ref()
-                .and_then(|(_, exp)| exp.checked_sub(now))
-                .filter(|&r| r > 0);
+            let lifetime = policy.lifetime_for(session.remember_me);
+            let idle = policy.idle_for(session.remember_me);
+            let snapshot = session.clone();
+            let remaining = guard.session_sudo_remaining_secs(&snapshot, now);
+            let username = account_username(&state.http.store);
             json_ok(SessionResponse {
-                csrf: session.csrf.clone(),
-                expires_in: SESSION_LIFETIME.saturating_sub(now.saturating_sub(session.born)),
-                idle_timeout: SESSION_IDLE_TIMEOUT,
+                csrf: snapshot.csrf,
+                expires_in: lifetime.saturating_sub(now.saturating_sub(snapshot.born)),
+                idle_timeout: idle,
                 unlocked: remaining.is_some(),
                 unlock_expires_in: remaining,
+                username,
+                remember_me: Some(snapshot.remember_me),
+                sudo_mode: Some(policy.sudo_mode),
+                sudo_ttl_secs: Some(policy.sudo_ttl_secs),
             })
         }
         Err(err) => error_response(err),
@@ -245,7 +280,7 @@ async fn handle_logout(
         if let Err(err) = auth.validate_session(&state.http.store, &sid, Some(csrf)) {
             return error_response(err);
         }
-        auth.logout(&sid);
+        auth.logout_and_persist(&state.http.store, &sid);
     }
     let mut resp = json_ok(GenericPayloadResponse {
         data: json!({ "logged_out": true }),
@@ -287,14 +322,98 @@ async fn handle_unlock(
                 .auth
                 .lock()
                 .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
-            guard.complete_step_up(&http.store, &sid, &csrf)
+            let ttl = guard.policy().sudo_ttl_secs;
+            let unlock = guard.complete_step_up(&http.store, &sid, &csrf)?;
+            Ok((unlock, ttl))
         })
         .await;
     match res {
-        Ok(unlock) => json_ok(UnlockResponse {
+        Ok((unlock, ttl)) => json_ok(UnlockResponse {
             unlock,
-            expires_in: STEP_UP_LIFETIME,
+            expires_in: ttl,
         }),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/lock",
+    tag = "session",
+    security(("session" = []), ("csrf" = [])),
+    responses((status = 200, body = GenericPayloadResponse), (status = 401, body = ApiErrorResponse))
+)]
+async fn handle_lock(
+    auth: AuthedWrite,
+    State(state): State<DomainState<AdminShellDomain>>,
+) -> Response {
+    let Ok(mut guard) = state.http.auth.lock() else {
+        return error_response(DomainError::new(ErrorCode::Internal, "auth lock poisoned"));
+    };
+    if let Err(err) = guard.lock_session(&state.http.store, &auth.session_id, &auth.csrf) {
+        return error_response(err);
+    }
+    let actor = actor_name(&state.http);
+    // best-effort: record explicit sudo lock in audit log.
+    let _ = state.http.audit.append(&actor, "lock", true, None);
+    json_ok(GenericPayloadResponse {
+        data: json!({ "locked": true }),
+    })
+}
+
+#[utoipa::path(
+    get,
+    path = "/sessions",
+    tag = "session",
+    security(("session" = [])),
+    responses((status = 200, body = SessionsListResponse), (status = 401, body = ApiErrorResponse))
+)]
+async fn handle_sessions_get(
+    auth: AuthedRead,
+    State(state): State<DomainState<AdminShellDomain>>,
+) -> Response {
+    let Ok(mut guard) = state.http.auth.lock() else {
+        return error_response(DomainError::new(ErrorCode::Internal, "auth lock poisoned"));
+    };
+    match guard.list_sessions(&state.http.store, &auth.session_id) {
+        Ok(sessions) => json_ok(SessionsListResponse { sessions }),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/sessions/revoke",
+    tag = "session",
+    security(("session" = []), ("csrf" = [])),
+    request_body = RevokeSessionRequest,
+    responses((status = 200, body = RevokeSessionResponse), (status = 400, body = ApiErrorResponse), (status = 401, body = ApiErrorResponse))
+)]
+async fn handle_sessions_revoke(
+    auth: AuthedWrite,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Json(req): Json<RevokeSessionRequest>,
+) -> Response {
+    let Ok(mut guard) = state.http.auth.lock() else {
+        return error_response(DomainError::new(ErrorCode::Internal, "auth lock poisoned"));
+    };
+    match guard.revoke_sessions(
+        &state.http.store,
+        &auth.session_id,
+        req.id_prefix.as_deref(),
+        req.all_other,
+    ) {
+        Ok(revoked) => {
+            let actor = actor_name(&state.http);
+            // best-effort: record session revocation in audit log.
+            let _ = state.http.audit.append(
+                &actor,
+                "revoke_sessions",
+                true,
+                Some(json!({ "revoked": revoked, "all_other": req.all_other })),
+            );
+            json_ok(RevokeSessionResponse { revoked })
+        }
         Err(err) => error_response(err),
     }
 }
@@ -334,28 +453,76 @@ async fn handle_setup_claim(
                 .auth
                 .lock()
                 .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
-            guard.redeem_claim(&http.store, &req.claim)
+            let (sid, csrf) = guard.redeem_claim(&http.store, &req.claim)?;
+            let lifetime = guard.policy().lifetime_for(false);
+            let idle = guard.policy().idle_for(false);
+            Ok((sid, csrf, lifetime, idle))
         })
         .await;
+    let actor = actor_name(&state.http);
     match res {
-        Ok((sid, csrf)) => {
+        Ok((sid, csrf, lifetime, idle)) => {
             // best-effort: claim consumed and session established.
-            let _ = state.http.audit.append("admin", "setup_claim", true, None);
-            let cookie = build_session_cookie(&sid, state.http.development);
+            let _ = state.http.audit.append(&actor, "setup_claim", true, None);
+            let cookie = build_session_cookie_with_max_age(&sid, state.http.development, lifetime);
             let mut resp = json_ok(LoginResponse {
                 csrf,
-                expires_in: SESSION_LIFETIME,
-                idle_timeout: SESSION_IDLE_TIMEOUT,
+                expires_in: lifetime,
+                idle_timeout: idle,
             });
             attach_cookie(&mut resp, &cookie);
             resp
         }
         Err(err) => {
             // best-effort: log failed claim attempt.
-            let _ = state.http.audit.append("admin", "setup_claim", false, None);
+            let _ = state.http.audit.append(&actor, "setup_claim", false, None);
             error_response(err)
         }
     }
+}
+
+#[utoipa::path(
+    get,
+    path = "/overview/telemetry",
+    tag = "overview",
+    security(("session" = [])),
+    responses((status = 200, body = TelemetryHistoryResponse), (status = 401, body = ApiErrorResponse))
+)]
+async fn handle_overview_telemetry(
+    _auth: AuthedRead,
+    State(state): State<DomainState<AdminShellDomain>>,
+) -> Response {
+    let is_empty = state
+        .domain
+        .telemetry_history
+        .lock()
+        .map(|h| h.is_empty())
+        .unwrap_or(true);
+    if is_empty {
+        let http = Arc::clone(&state.http);
+        let hist = Arc::clone(&state.domain.telemetry_history);
+        let _ = state
+            .http
+            .blocking
+            .run(move || {
+                let sample = collect_telemetry_sample(&http);
+                if let Ok(mut guard) = hist.lock() {
+                    guard.push(sample);
+                }
+                Ok(())
+            })
+            .await;
+    }
+    let samples = state
+        .domain
+        .telemetry_history
+        .lock()
+        .map(|h| h.snapshot())
+        .unwrap_or_default();
+    json_ok(TelemetryHistoryResponse {
+        interval_secs: TELEMETRY_INTERVAL_SECS,
+        samples,
+    })
 }
 
 #[utoipa::path(
@@ -477,6 +644,7 @@ async fn handle_panel(
         .blocking
         .run(move || {
             let configured = generation(&http.store).is_ok();
+            let username = account_username(&http.store);
             let sub_enabled = http
                 .store
                 .load_raw_inputs()
@@ -486,15 +654,72 @@ async fn handle_panel(
                 .module_snapshots
                 .iter()
                 .any(|m| m.id == "dom.proxy_access");
+            let (auth_policy, active_sessions) = {
+                let mut guard = http
+                    .auth
+                    .lock()
+                    .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
+                let policy = guard.policy().clone();
+                let count = guard.active_session_count(&http.store);
+                (policy, count)
+            };
             Ok(PanelStatusResponse {
                 administrator_configured: configured,
-                session_lifetime: SESSION_LIFETIME,
-                session_idle_timeout: SESSION_IDLE_TIMEOUT,
+                session_lifetime: auth_policy.session_lifetime_secs,
+                session_idle_timeout: auth_policy.session_idle_secs,
                 subscription_enabled: sub_enabled,
                 subscription_access: json!({}),
                 browser_access,
                 browser_ttl: 86_400,
+                username,
+                auth_policy,
+                active_sessions,
             })
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/panel/auth-policy",
+    tag = "system",
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
+    request_body = AuthPolicy,
+    responses(
+        (status = 200, body = AuthPolicy),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse)
+    )
+)]
+async fn handle_panel_auth_policy(
+    _auth: StepUpWrite,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Json(req): Json<AuthPolicy>,
+) -> Response {
+    let http = Arc::clone(&state.http);
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let mut guard = http
+                .auth
+                .lock()
+                .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
+            let saved = guard.set_policy(&http.store, req)?;
+            let actor = actor_name(&http);
+            // best-effort: record auth policy update in audit log.
+            let _ = http.audit.append(
+                &actor,
+                "update_auth_policy",
+                true,
+                Some(json!({ "sudo_mode": saved.sudo_mode, "sudo_ttl_secs": saved.sudo_ttl_secs })),
+            );
+            Ok(saved)
         })
         .await;
     match res {
@@ -530,30 +755,35 @@ async fn handle_panel_password(
                     ));
                 }
             }
+            let existing_username = account_username(&http.store);
             let username = req
                 .username
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("admin");
-            set_admin_account(&http.store, username, &req.new_password)?;
+                .map(str::to_owned)
+                .or(existing_username)
+                .unwrap_or_else(|| "admin".to_owned());
+            set_admin_account(&http.store, &username, &req.new_password)?;
             let mut guard = http
                 .auth
                 .lock()
                 .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
-            let session = guard.create_session_after_setup(&http.store)?;
+            let (sid, csrf) = guard.create_session_after_setup(&http.store)?;
+            let lifetime = guard.policy().lifetime_for(false);
+            let idle = guard.policy().idle_for(false);
             // best-effort: password already updated atomically on disk.
-            let _ = http.audit.append("admin", "change_password", true, None);
-            Ok(session)
+            let _ = http.audit.append(&username, "change_password", true, None);
+            Ok((sid, csrf, lifetime, idle))
         })
         .await;
     match res {
-        Ok((sid, csrf)) => {
-            let cookie = build_session_cookie(&sid, state.http.development);
+        Ok((sid, csrf, lifetime, idle)) => {
+            let cookie = build_session_cookie_with_max_age(&sid, state.http.development, lifetime);
             let mut resp = json_ok(LoginResponse {
                 csrf,
-                expires_in: SESSION_LIFETIME,
-                idle_timeout: SESSION_IDLE_TIMEOUT,
+                expires_in: lifetime,
+                idle_timeout: idle,
             });
             attach_cookie(&mut resp, &cookie);
             resp
@@ -897,9 +1127,10 @@ async fn execute_diagnostic_probe(http: Arc<HttpRuntime>, probe: DiagnosticProbe
                 &http_bg.store.state_dir,
                 &units,
             )?;
+            let actor = actor_name(&http_bg);
             // best-effort: record diagnostic probe execution in audit log.
             let _ = http_bg.audit.append(
-                "admin",
+                &actor,
                 "diagnostics_probe",
                 report.ok,
                 Some(json!({ "probe": probe.as_str() })),
@@ -985,9 +1216,10 @@ async fn handle_diagnostics_actions(
         .run(move || {
             let result =
                 diag.run_safe_action(action, &http.store.config_dir, &http.store.state_dir)?;
+            let actor = actor_name(&http);
             // best-effort: record privileged safe admin action execution in audit log.
             let _ = http.audit.append(
-                "admin",
+                &actor,
                 "diagnostics_action",
                 result.ok,
                 Some(json!({ "action": action.as_str(), "exit_code": result.exit_code })),
@@ -1036,9 +1268,10 @@ async fn handle_diagnostics_bundle(
             let units = http.managed_units.managed_units();
             let bundle =
                 diag.build_bundle(&http.store.config_dir, &http.store.state_dir, &units)?;
+            let actor = actor_name(&http);
             // best-effort: record diagnostic bundle export in audit trail.
             let _ = http.audit.append(
-                "admin",
+                &actor,
                 "diagnostics_bundle",
                 true,
                 Some(json!({ "format": if want_tar { "tar" } else { "json" } })),
@@ -1194,6 +1427,7 @@ async fn handle_operations_post(
         .await;
 
     if let Ok(mut jobs) = http.jobs.lock() {
+        let actor = actor_name(&http);
         match outcome {
             Ok(val) => {
                 // best-effort: progress telemetry update for polling UI.
@@ -1201,7 +1435,7 @@ async fn handle_operations_post(
                 // best-effort: persist terminal job outcome for polling UI.
                 let _ = jobs.finish(&job_id, Ok(val));
                 // best-effort: append-only audit trail.
-                let _ = http.audit.append("admin", "operation", true, None);
+                let _ = http.audit.append(&actor, "operation", true, None);
             }
             Err(err) => {
                 // best-effort: progress telemetry update for polling UI.
@@ -1214,7 +1448,7 @@ async fn handle_operations_post(
                 // best-effort: persist terminal job outcome for polling UI.
                 let _ = jobs.finish(&job_id, Err(err));
                 // best-effort: append-only audit trail.
-                let _ = http.audit.append("admin", "operation", false, None);
+                let _ = http.audit.append(&actor, "operation", false, None);
             }
         }
     }
@@ -1769,18 +2003,19 @@ async fn handle_versions_upgrade(
             req.force_downgrade_confirmed,
         );
         if let Ok(mut jobs) = bg_http.jobs.lock() {
+            let actor = actor_name(&bg_http);
             match outcome {
                 Ok(val) => {
                     // best-effort: persist terminal job outcome for polling UI.
                     let _ = jobs.finish(&bg_job, Ok(val));
                     // best-effort: append-only audit trail.
-                    let _ = bg_http.audit.append("admin", "self_update", true, None);
+                    let _ = bg_http.audit.append(&actor, "self_update", true, None);
                 }
                 Err(err) => {
                     // best-effort: persist terminal job error for polling UI.
                     let _ = jobs.finish(&bg_job, Err(err));
                     // best-effort: append-only audit trail.
-                    let _ = bg_http.audit.append("admin", "self_update", false, None);
+                    let _ = bg_http.audit.append(&actor, "self_update", false, None);
                 }
             }
         }
@@ -1846,13 +2081,19 @@ async fn handle_architecture(
 #[derive(OpenApi)]
 #[openapi(
     paths(
+        handle_health,
         handle_login,
         handle_logout,
         handle_session,
         handle_unlock,
+        handle_lock,
+        handle_sessions_get,
+        handle_sessions_revoke,
         handle_setup_claim,
         handle_overview,
+        handle_overview_telemetry,
         handle_panel,
+        handle_panel_auth_policy,
         handle_panel_password,
         handle_services,
         handle_service_logs,
@@ -1875,6 +2116,15 @@ async fn handle_architecture(
     ),
     components(schemas(
         ArchitectureDiagnosticsResponse,
+        AuthPolicy,
+        SudoMode,
+        HealthResponse,
+        SessionInfo,
+        SessionsListResponse,
+        RevokeSessionRequest,
+        RevokeSessionResponse,
+        TelemetryHistorySample,
+        TelemetryHistoryResponse,
         LoginRequest,
         LoginResponse,
         SessionResponse,
@@ -1935,18 +2185,63 @@ impl DomainHttpContributor for AdminShellHttpContributor {
     }
 
     fn mount_admin(&self, http: Arc<HttpRuntime>) -> Router {
+        if let Ok(handle) = tokio::runtime::Handle::try_current()
+            && self
+                .domain
+                .telemetry_started
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            let weak_http = Arc::downgrade(&http);
+            let hist = Arc::clone(&self.domain.telemetry_history);
+            let started_flag = Arc::clone(&self.domain.telemetry_started);
+            handle.spawn(async move {
+                let mut interval =
+                    tokio::time::interval(Duration::from_secs(TELEMETRY_INTERVAL_SECS));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    interval.tick().await;
+                    let Some(http_live) = weak_http.upgrade() else {
+                        break;
+                    };
+                    if http_live.shutdown.is_quiescing() {
+                        break;
+                    }
+                    let hist_bg = Arc::clone(&hist);
+                    let http_bg = Arc::clone(&http_live);
+                    let _ = http_live
+                        .blocking
+                        .run(move || {
+                            let sample = collect_telemetry_sample(&http_bg);
+                            if let Ok(mut guard) = hist_bg.lock() {
+                                guard.push(sample);
+                            }
+                            Ok(())
+                        })
+                        .await;
+                }
+                started_flag.store(false, Ordering::SeqCst);
+            });
+        }
+
         let state = DomainState {
             http,
             domain: Arc::clone(&self.domain),
         };
         Router::new()
+            .route("/health", get(handle_health))
             .route("/login", post(handle_login))
             .route("/logout", post(handle_logout))
             .route("/session", get(handle_session))
             .route("/unlock", post(handle_unlock))
+            .route("/lock", post(handle_lock))
+            .route("/sessions", get(handle_sessions_get))
+            .route("/sessions/revoke", post(handle_sessions_revoke))
             .route("/setup/claim", post(handle_setup_claim))
             .route("/overview", get(handle_overview))
+            .route("/overview/telemetry", get(handle_overview_telemetry))
             .route("/panel", get(handle_panel))
+            .route("/panel/auth-policy", post(handle_panel_auth_policy))
             .route("/panel/password", post(handle_panel_password))
             .route("/services", get(handle_services))
             .route("/services/{unit}/logs", get(handle_service_logs))
