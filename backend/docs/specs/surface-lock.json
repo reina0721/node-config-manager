@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
-  "package_version": "0.23.2",
+  "package_version": "0.24.0",
   "node_schema_sha256": "6ac3f81f72462e21d3361101eabb09e78ba0a3880906d176cd502317beb2878e",
-  "openapi_sha256": "b6c08af4475197c17abac96c7f753bc362a4cade618c620c016d8f685f1b3816",
+  "openapi_sha256": "196eafe104dc71e0cbd786ddcf6e12589a57dfeee1dadbe8ed3007086b41c50d",
   "preset_defaults_sha256": "a19a6092eb3bb13f095f7f494f5e9f5fad71f13b8bcbc7f0260571421504c7d7",
   "openapi_paths": [
     "/audit",
@@ -17,6 +17,7 @@
     "/config/apply",
     "/config/check",
     "/config/deploy-preview",
+    "/config/preset-defaults",
     "/config/preview",
     "/config/revisions",
     "/config/rollback",
@@ -119,6 +120,7 @@
     "POST /config/apply": "3b273b1630f18c79",
     "POST /config/check": "506acc48fddfb340",
     "POST /config/deploy-preview": "506acc48fddfb340",
+    "POST /config/preset-defaults": "78992a7d0894745c",
     "POST /config/preview": "ff82e3d325e597c8",
     "POST /config/rollback": "26c93847e5147cea",
     "POST /credentials": "3090638a7a4d2dac",
