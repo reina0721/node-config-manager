@@ -9,6 +9,8 @@ export type EntityRef =
   | { readonly kind: 'peer'; readonly peerId: string }
   | { readonly kind: 'client'; readonly clientId: string }
   | { readonly kind: 'preset'; readonly presetId: string }
+  | { readonly kind: 'host'; readonly hostId: string }
+  | { readonly kind: 'inbound'; readonly inboundId: string }
 
 export function parseEntityQuickJump(input: string): EntityRef | null {
   const value = input.trim()
@@ -20,6 +22,10 @@ export function parseEntityQuickJump(input: string): EntityRef | null {
   if (peer?.[1]) return { kind: 'peer', peerId: peer[1] }
   const preset = /^preset:([a-z0-9_-]+)$/i.exec(value)
   if (preset?.[1]) return { kind: 'preset', presetId: preset[1] }
+  const host = /^host:([a-f0-9-]{8,64})$/i.exec(value)
+  if (host?.[1]) return { kind: 'host', hostId: host[1] }
+  const inbound = /^inbound:([a-zA-Z0-9_-]{2,64})$/i.exec(value)
+  if (inbound?.[1]) return { kind: 'inbound', inboundId: inbound[1] }
   return null
 }
 
