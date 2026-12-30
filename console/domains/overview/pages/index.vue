@@ -84,6 +84,14 @@ function serviceStateLabel(state: string): string {
   }
 }
 
+function serviceSubDescription(activeState: string, subState?: string | null): string | undefined {
+  if (!subState) return undefined
+  if (activeState === 'active' && subState === 'running') return undefined
+  if (activeState === 'inactive' && subState === 'dead') return undefined
+  if (subState === activeState) return undefined
+  return subState
+}
+
 function checkComponentLabel(component: string): string {
   switch (component) {
     case 'configuration':
@@ -92,6 +100,23 @@ function checkComponentLabel(component: string): string {
       return t('overview.checks.compTls')
     case 'share':
       return t('overview.checks.compShare')
+    case 'egress':
+      return t('overview.checks.compEgress')
+    case 'cn-warp':
+    case 'cn_warp':
+      return t('overview.checks.compCnWarp')
+    case 'web-services':
+    case 'web_services':
+      return t('overview.checks.compWebServices')
+    case 'proxy-access':
+    case 'proxy_access':
+      return t('overview.checks.compProxyAccess')
+    case 'fleet':
+      return t('overview.checks.compFleet')
+    case 'deploy':
+      return t('overview.checks.compDeploy')
+    case 'catalogue':
+      return t('overview.checks.compCatalogue')
     default:
       if (component.startsWith('service:')) {
         return t('overview.checks.compService', { name: component.slice('service:'.length) })
@@ -120,7 +145,7 @@ function checkComponentLabel(component: string): string {
       show-progress
       @retry="query.refetch()"
     >
-      <DkGrid :columns="4" gap="md">
+      <DkGrid :cols="4" gap="md">
         <DkStatCard
           :label="t('overview.kpi.status')"
           :value="data?.healthy ? t('overview.kpi.healthy') : t('overview.kpi.undeployed')"
@@ -149,9 +174,9 @@ function checkComponentLabel(component: string): string {
           :description="t('overview.detail.telemetryDesc', { uptime: uptimeFormatted })"
         >
           <div class="nc-meters">
-            <DkMeter :label="t('overview.kpi.cpu')" :value="cpuPct" :max="100" />
-            <DkMeter :label="`${t('overview.kpi.memory')} (${memSummary})`" :value="memPct" :max="100" />
-            <DkMeter :label="`${t('overview.detail.disk')} (${diskSummary})`" :value="diskPct" :max="100" />
+            <DkMeter :label="t('overview.kpi.cpu')" :value="cpuPct" :value-text="`${cpuPct}%`" :max="100" />
+            <DkMeter :label="`${t('overview.kpi.memory')} (${memSummary})`" :value="memPct" :value-text="`${memPct}%`" :max="100" />
+            <DkMeter :label="`${t('overview.detail.disk')} (${diskSummary})`" :value="diskPct" :value-text="`${diskPct}%`" :max="100" />
           </div>
           <DkKeyValue
             :columns="2"
@@ -175,7 +200,7 @@ function checkComponentLabel(component: string): string {
               v-for="svc in data.services"
               :key="svc.name"
               :label="svc.name"
-              :description="svc.sub_state"
+              :description="serviceSubDescription(svc.active_state, svc.sub_state)"
             >
               <DkBadge :tone="svc.active ? 'success' : svc.active_state === 'failed' ? 'danger' : 'warning'" size="sm">
                 {{ serviceStateLabel(svc.active_state) }}
@@ -211,7 +236,7 @@ function checkComponentLabel(component: string): string {
         </div>
       </DkSettingGroup>
 
-      <DkGrid :columns="4" gap="md">
+      <DkGrid :cols="4" gap="md">
         <DkElevatedCard padding="md" class="nc-quick-card">
           <div class="nc-card-head"><DkIcon name="sliders" :size="18" /><h3>{{ t('overview.quick.nodeConfigTitle') }}</h3></div>
           <p class="nc-quick-desc">{{ t('overview.quick.nodeConfigDesc') }}</p>

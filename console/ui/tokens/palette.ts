@@ -49,14 +49,14 @@ const SUPPORTED_LOCALE_SET = new Set<string>(['en', 'zh-Hans', 'zh-Hant', 'ja', 
 const TOKEN_KEY_RE = /^--(?:md-sys-color|dk-color-primary)-[a-z-]+$/
 
 export const PRESET_THEME_SEEDS = [
-  { id: 'sakura', label: 'Sakura Pink', hex: '#f06e8e', glow: '#ffd9e4', aura: '#ffeef3' },
   { id: 'sky', label: 'Sky Blue', hex: '#3b82f6', glow: '#d6e8ff', aura: '#eef5ff' },
+  { id: 'iris', label: 'Starry Indigo', hex: '#6366f1', glow: '#dce0ff', aura: '#eef2ff' },
   { id: 'violet', label: 'Lilac Violet', hex: '#8b5cf6', glow: '#e7ddff', aura: '#f5f0ff' },
   { id: 'emerald', label: 'Matcha Emerald', hex: '#10b981', glow: '#ccf7e7', aura: '#ecfdf5' },
-  { id: 'amber', label: 'Warm Amber', hex: '#d97706', glow: '#fde8b8', aura: '#fff8e7' },
   { id: 'mint', label: 'Mint Teal', hex: '#14b8a6', glow: '#cbf5ef', aura: '#eefdfa' },
+  { id: 'amber', label: 'Warm Amber', hex: '#d97706', glow: '#fde8b8', aura: '#fff8e7' },
   { id: 'coral', label: 'Coral Rose', hex: '#f43f5e', glow: '#ffd6de', aura: '#fff0f3' },
-  { id: 'iris', label: 'Starry Indigo', hex: '#6366f1', glow: '#dce0ff', aura: '#eef2ff' },
+  { id: 'sakura', label: 'Sakura Pink', hex: '#f06e8e', glow: '#ffd9e4', aura: '#ffeef3' },
 ] as const
 
 const VALID_VISUAL_KEYS = new Set<string>([
@@ -206,7 +206,7 @@ function shiftOklabLightness(hex: string, deltaL: number, minL: number, maxL: nu
   return srgbToHex(oklabToSrgb([nextL, a, b]))
 }
 
-export function normalizeHexColor(raw?: string | null, fallback = '#f06e8e'): string {
+export function normalizeHexColor(raw?: string | null, fallback = '#3b82f6'): string {
   if (!raw) return fallback.toLowerCase()
   const trimmed = raw.trim()
   if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed.toLowerCase()

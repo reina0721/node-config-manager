@@ -159,7 +159,19 @@ export default {
 .dk-nav-item--sidebar[aria-current='page']:hover {
   background: var(--dk-sidebar-selected);
   color: var(--dk-sidebar-on-selected);
-  font-weight: var(--dk-weight-semibold);
+  font-weight: var(--dk-weight-bold, 700);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dk-sidebar-selected-icon) 18%, transparent);
+}
+
+.dk-nav-item--sidebar[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: 7px;
+  inline-size: 3px;
+  border-radius: var(--dk-radius-pill);
+  background: var(--dk-sidebar-selected-icon);
+  pointer-events: none;
 }
 
 .dk-nav-item--sidebar[aria-current='page'] > :deep(.dk-icon:first-of-type) {

@@ -111,7 +111,7 @@ function downloadConfig() {
         :title="t('access.export.proxiesTitle', { count: proxies.length })"
         :description="t('access.export.proxiesDesc')"
       >
-        <DkGrid :columns="2" gap="sm">
+        <DkGrid :cols="2" gap="sm">
           <DkTonalRow
             v-for="(p, idx) in proxies"
             :key="String(p.name || idx)"

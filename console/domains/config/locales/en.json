@@ -165,9 +165,11 @@
       "websiteRootDesc": "Host directory serving the static decoy website",
       "pendingApplySummary": "Staged changes ready: {count}",
       "unsavedSummary": "Unsaved configuration edits ({count})",
+      "unsavedEditorSummary": "Unsaved changes ({count}) · Preview diff & apply",
       "reset": "Reset Edits",
       "preview": "Preview Changes",
       "previewButton": "Preview Changes",
+      "previewAndApplyButton": "Preview Diff & Apply",
       "applyButton": "Apply Changes",
       "applySubmitted": "Configuration apply job submitted",
       "preset": "Active Preset",
@@ -181,11 +183,24 @@
       "title": "Built-In Presets & Safety Policy",
       "description": "Ships with the DMIT best-practice preset out of the box; all parameters materialize into generic configuration.",
       "defaultBadge": "Built-In Default",
+      "activeBadge": "Currently Active",
       "policyProfile": "Policy Profile",
       "requireHttp3": "Require HTTP/3",
       "requireTls13": "Require TLS 1.3 Only",
       "protectDefaultRoute": "Protect Default Route",
       "applyOneClick": "One-Click Apply Default Stack",
+      "activeButton": "Currently Active",
+      "switchAndApply": "Switch & Apply Preset",
+      "catalog": {
+        "dmit": {
+          "name": "DMIT VPS Best-Practice Preset",
+          "summary": "Ready out of the box: TLS 1.3 + H2/H3, dual UDS XHTTP/WS + 8443 REALITY (80/15/5 weights), isolated WARP tunnel (default route protected), 443 camouflage, and shared /nc/ console."
+        },
+        "generic": {
+          "name": "Generic Baseline Preset",
+          "summary": "Neutral Linux VPS baseline without vendor-specific defaults; customize transports, routing, companion services, and safety policies freely."
+        }
+      },
       "applyDialogTitle": "Apply \"{preset}\" Default Stack",
       "applyDialogDesc": "Review the live server-computed diff below. Confirming renders a new release snapshot and runs a transactional apply.",
       "preserveTitle": "Host identity & security boundaries preserved",

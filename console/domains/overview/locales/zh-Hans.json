@@ -43,6 +43,13 @@
       "compConfig": "节点配置",
       "compTls": "TLS 正式证书",
       "compShare": "订阅分发 (/nodes/)",
+      "compEgress": "出站链路 (WARP)",
+      "compCnWarp": "CN WARP 回流路由",
+      "compWebServices": "伴生 Web 服务",
+      "compProxyAccess": "代理入站与访问",
+      "compFleet": "多节点集群",
+      "compDeploy": "发布与部署快照",
+      "compCatalogue": "组件版本清单",
       "compService": "受管服务 · {name}",
       "pass": "正常",
       "warn": "待处理"

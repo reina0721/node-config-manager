@@ -8,7 +8,6 @@ import {
   DkBadge,
   DkBanner,
   DkButton,
-  DkCodeBlock,
   DkConfirmDangerDialog,
   DkGrid,
   DkKeyValue,
@@ -18,6 +17,7 @@ import {
   useToast,
 } from '~/ui'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import ReleaseNotesRenderer from '../../components/ReleaseNotesRenderer.vue'
 import {
   checkVersionUpdate,
   fetchLastSelfUpdateResult,
@@ -391,7 +391,7 @@ const jobBadgeText = computed(() => {
               {{ t('operations.versions.viewReleaseLink') }} <span aria-hidden="true">↗</span>
             </a>
           </div>
-          <DkCodeBlock :code="updateReport.notes" max-height="220px" />
+          <ReleaseNotesRenderer :source="updateReport.notes" />
         </div>
       </DkSettingGroup>
 
@@ -478,7 +478,7 @@ const jobBadgeText = computed(() => {
         :title="t('operations.versions.componentsTitle')"
         :description="t('operations.versions.componentsDesc')"
       >
-        <DkGrid :columns="2" gap="sm">
+        <DkGrid :cols="2" gap="sm">
           <DkTonalRow
             v-for="item in componentsList"
             :key="item.name"

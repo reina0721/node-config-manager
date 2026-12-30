@@ -53,7 +53,7 @@ async function simulate() {
       :title="t('traffic.routing.inputTitle')"
       :description="t('traffic.routing.inputDesc')"
     >
-      <DkGrid :columns="2" gap="md">
+      <DkGrid :cols="2" gap="md">
         <DkField v-model="inbound" :label="t('traffic.routing.inbound')" />
         <DkField v-model="domain" :label="t('traffic.routing.domain')" />
         <DkField v-model="ip" :label="t('traffic.routing.ip')" />

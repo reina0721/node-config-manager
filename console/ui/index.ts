@@ -132,6 +132,7 @@ export { default as DkDataTable, type DkTableColumn, type DkTablePageMeta } from
 export { default as DkSimpleTable } from './components/DkSimpleTable.vue'
 export { default as DkStatCard } from './components/DkStatCard.vue'
 export { default as DkMeter } from './components/DkMeter.vue'
+export { default as DkSparkline, type SparklineSize as DkSparklineSize, type SparklineTone as DkSparklineTone } from './components/DkSparkline.vue'
 export { default as DkAvatar } from './components/DkAvatar.vue'
 export { default as DkActorBadge } from './components/DkActorBadge.vue'
 export { default as DkBadge } from './components/DkBadge.vue'

@@ -25,6 +25,7 @@ withDefaults(
 .dk-badge {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 5px;
   border-radius: var(--dk-radius-pill);
   font-weight: var(--dk-weight-semibold);

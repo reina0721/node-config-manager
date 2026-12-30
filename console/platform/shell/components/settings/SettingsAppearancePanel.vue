@@ -6,12 +6,9 @@ import type {
 } from '~/sdk'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
-  DkBadge,
   DkButton,
   DkField,
   DkIcon,
-  DkIconButton,
-  DkMeter,
   DkOptionCard,
   DkSettingGroup,
   DkSettingRow,
@@ -34,13 +31,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useConsoleI18n()
-
-const previewPlaying = ref(true)
-const previewProgress = ref(38)
-
-function bumpPreviewProgress() {
-  previewProgress.value = previewProgress.value >= 88 ? 24 : previewProgress.value + 22
-}
 
 const currentColor = computed(() =>
   normalizeHexColor(props.visualSettings.themeColorCustom || props.visualSettings.themeColor).toLowerCase(),
@@ -164,33 +154,13 @@ const showSurfaceGroup = computed(() =>
 
 <template>
   <div v-if="showThemeGroup || showPaletteGroup || showSurfaceGroup" class="dk-settings-stack">
-    <!-- 1. Theme Mode & Live Interactive Preview Strip (KIRAKIRA style) -->
+    <!-- 1. Theme Mode -->
     <DkSettingGroup
       v-if="showThemeGroup"
       icon="sun"
       :title="t('shell.appearance.mode')"
       :description="t('shell.settings.preview.hint')"
     >
-      <div class="dk-live-strip">
-        <DkIconButton
-          :icon="previewPlaying ? 'pause' : 'play'"
-          size="sm"
-          :label="t('shell.settings.preview.title')"
-          @click="previewPlaying = !previewPlaying"
-        />
-        <div class="dk-live-strip__meter">
-          <DkMeter :value="previewProgress" :max="100" tone="primary" />
-        </div>
-        <span class="dk-live-strip__time">00:{{ String(previewProgress).padStart(2, '0') }} / 01:40</span>
-        <DkButton size="sm" variant="filled" icon="sparkles" @click="bumpPreviewProgress">
-          {{ t('shell.settings.preview.primaryBtn') }}
-        </DkButton>
-        <DkButton size="sm" variant="tonal" @click="bumpPreviewProgress">
-          {{ t('shell.settings.preview.tonalBtn') }}
-        </DkButton>
-        <DkBadge tone="primary" size="sm">{{ t('shell.settings.preview.statusTag') }}</DkBadge>
-      </div>
-
       <div
         class="dk-theme-grid"
         role="radiogroup"
@@ -247,8 +217,8 @@ const showSurfaceGroup = computed(() =>
               <span class="dk-palette-art__orb dk-palette-art__orb--one" aria-hidden="true" />
               <span class="dk-palette-art__orb dk-palette-art__orb--two" aria-hidden="true" />
               <span class="dk-palette-art__copy">
-                <strong class="dk-palette-art__title">{{ t(`shell.appearance.palette.${seed.id}`) }}</strong>
-                <small class="dk-palette-art__sub">{{ t(`shell.settings.paletteSub.${seed.id}`) }}</small>
+                <strong class="dk-palette-art__title">{{ t(`shell.settings.paletteSub.${seed.id}`) }}</strong>
+                <small class="dk-palette-art__sub dk-palette-art__hex">{{ seed.hex.toUpperCase() }}</small>
               </span>
               <span class="dk-palette-art__disc" aria-hidden="true">
                 <DkIcon name="palette" :size="14" />
@@ -271,8 +241,8 @@ const showSurfaceGroup = computed(() =>
               :style="{ '--custom-hex': previewSwatchColor }"
             >
               <span class="dk-palette-art__copy">
-                <strong class="dk-palette-art__title">{{ t('shell.settings.customCardTitle') }}</strong>
-                <small class="dk-palette-art__sub">{{ t('shell.settings.customCardSub') }}</small>
+                <strong class="dk-palette-art__title">{{ t('shell.settings.customCardSub') }}</strong>
+                <small class="dk-palette-art__sub dk-palette-art__hex">{{ previewSwatchColor.toUpperCase() }}</small>
               </span>
               <span class="dk-palette-art__disc dk-palette-art__disc--custom" aria-hidden="true">
                 <DkIcon name="sparkles" :size="14" />
@@ -298,7 +268,7 @@ const showSurfaceGroup = computed(() =>
           <DkField
             v-model="draft"
             :label="t('shell.appearance.customColor')"
-            placeholder="#f06e8e"
+            placeholder="#3b82f6"
             :error="changedColor && invalidColor ? t('shell.appearance.invalidColor') : undefined"
             @enter="applyCustomColor"
           />
@@ -384,29 +354,6 @@ const showSurfaceGroup = computed(() =>
   gap: var(--dk-layout-gap, 18px);
 }
 
-.dk-live-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px 12px;
-  padding: 10px 14px;
-  border-radius: var(--dk-radius-lg);
-  background: var(--dk-surface-subtle);
-  margin-block-end: 6px;
-}
-
-.dk-live-strip__meter {
-  flex: 1 1 160px;
-  min-inline-size: 120px;
-}
-
-.dk-live-strip__time {
-  font-family: var(--dk-font-mono);
-  font-size: var(--dk-text-xs);
-  color: var(--md-sys-color-on-surface-variant);
-  font-variant-numeric: tabular-nums;
-}
-
 .dk-theme-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -486,6 +433,11 @@ const showSurfaceGroup = computed(() =>
 .dk-palette-art__sub {
   font-size: var(--dk-text-xs);
   color: color-mix(in srgb, var(--seed-hex) 78%, #3f3f46);
+}
+
+.dk-palette-art__hex {
+  font-family: var(--dk-font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 :global(:root[data-theme='dark']) .dk-palette-art:not(.dk-palette-art--custom) .dk-palette-art__sub {

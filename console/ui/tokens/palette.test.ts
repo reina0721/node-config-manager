@@ -63,7 +63,7 @@ describe('zero-chroma neutral surfaces and OKLab brand accent fidelity', () => {
     expect(generateMd3Tokens('#000000', true)['--md-sys-color-primary']).not.toBe('#000000')
   })
 
-  it('keeps static surfaces.css fallback tokens 1:1 aligned with generateMd3Tokens(#f06e8e) in light and dark modes', () => {
+  it('keeps static surfaces.css fallback tokens 1:1 aligned with generateMd3Tokens(#3b82f6) in light and dark modes', () => {
     const surfacesPath = path.join(path.dirname(fileURLToPath(import.meta.url)), 'surfaces.css')
     const css = fs.readFileSync(surfacesPath, 'utf8')
     const rootBlock = /:root\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? ''
@@ -77,8 +77,8 @@ describe('zero-chroma neutral surfaces and OKLab brand accent fidelity', () => {
       return map
     }
 
-    expect(parseDecls(rootBlock)).toEqual(generateMd3Tokens('#f06e8e', false))
-    expect(parseDecls(darkBlock)).toEqual(generateMd3Tokens('#f06e8e', true))
+    expect(parseDecls(rootBlock)).toEqual(generateMd3Tokens('#3b82f6', false))
+    expect(parseDecls(darkBlock)).toEqual(generateMd3Tokens('#3b82f6', true))
   })
 })
 

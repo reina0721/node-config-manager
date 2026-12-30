@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { humanizeIdentifier } from '~/sdk'
 import { useRouteQueryState, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
@@ -34,17 +35,30 @@ interface EndpointRow extends Record<string, unknown> {
   summary: string
 }
 
+const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options'])
+
+interface OpenApiOpMeta {
+  tags?: string[]
+  summary?: string
+  description?: string
+  operationId?: string
+}
+
 const endpoints = computed<EndpointRow[]>(() => {
-  const paths = (query.data.value?.paths ?? {}) as Record<string, Record<string, { tags?: string[]; summary?: string }>>
+  const paths = (query.data.value?.paths ?? {}) as Record<string, Record<string, OpenApiOpMeta>>
   const rows: EndpointRow[] = []
   for (const [path, ops] of Object.entries(paths)) {
     for (const [method, meta] of Object.entries(ops)) {
+      if (!HTTP_METHODS.has(method.toLowerCase())) continue
+      const summary = meta?.summary?.trim()
+        || meta?.description?.trim()
+        || (meta?.operationId ? humanizeIdentifier(meta.operationId) : '—')
       rows.push({
         key: `${method}-${path}`,
         method: method.toUpperCase(),
         path,
         tag: meta?.tags?.[0] ?? 'api',
-        summary: meta?.summary ?? '—',
+        summary,
       })
     }
   }

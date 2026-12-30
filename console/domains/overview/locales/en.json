@@ -43,6 +43,13 @@
       "compConfig": "Node Configuration",
       "compTls": "TLS Certificate",
       "compShare": "Share Distribution (/nodes/)",
+      "compEgress": "Egress Tunnel (WARP)",
+      "compCnWarp": "CN WARP Policy Route",
+      "compWebServices": "Companion Web Services",
+      "compProxyAccess": "Proxy Inbounds & Access",
+      "compFleet": "Multi-Node Fleet",
+      "compDeploy": "Release Deployment",
+      "compCatalogue": "Component Catalogue",
       "compService": "Service · {name}",
       "pass": "OK",
       "warn": "Action Needed"

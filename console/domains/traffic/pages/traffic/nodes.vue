@@ -74,7 +74,7 @@ const payload = computed(() => query.data.value?.data)
             >
               <DkBadge tone="primary" size="sm">{{ ib.weight }}%</DkBadge>
             </DkTonalRow>
-            <DkMeter :label="ib.tag" :value="ib.weight" :max="100" />
+            <DkMeter :label="ib.tag" :value="ib.weight" :value-text="`${ib.weight}%`" :max="100" />
           </div>
         </div>
       </DkSettingGroup>
