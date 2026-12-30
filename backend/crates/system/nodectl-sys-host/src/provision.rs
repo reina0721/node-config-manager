@@ -1,5 +1,8 @@
 use crate::exec::HostProcessRunner;
-use nodectl_contracts::ports::{CommandSpec, HostProvisionerPort, ProcessRunner};
+use nodectl_contracts::{
+    Config,
+    ports::{CommandSpec, HostProvisionerPort, ProcessRunner},
+};
 use nodectl_kernel::{
     DomainError, ErrorCode, digest_bytes,
     fs_atomic::{atomic_write, private_dir},
@@ -9,14 +12,17 @@ use std::{
     fs,
     net::TcpListener,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+const NGINX_OFFICIAL_KEY_FINGERPRINT: &str = "573BFD6B3D8FBC641079A6ABABF5BD827BD9BF62";
 
 /// Privileged Q1 host provisioner implementing `HostProvisionerPort`.
 ///
-/// Centralizes port availability checks, self-signed bootstrap TLS certificate generation,
-/// pinned Xray/Nginx verification & installation, pre-cutover config validation, and atomic
-/// systemd unit writes cleanly below `domains/*`.
+/// Centralizes port availability checks, self-signed bootstrap & IP TLS certificate generation,
+/// pinned Xray & official nginx.org (HTTP/3) installation, runtime user/directory preparation,
+/// atomic host config file writes, pre-cutover config validation, systemd unit writes, and
+/// detached port-443 cutover handoff cleanly below `domains/*`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostProvisioner {
     runner: HostProcessRunner,
@@ -57,6 +63,165 @@ impl HostProvisioner {
         );
         combined.contains("http_v2_module") && combined.contains("http_v3_module")
     }
+
+    fn parse_os_release() -> Option<(String, String)> {
+        let raw = fs::read_to_string("/etc/os-release").ok()?;
+        parse_os_release_str(&raw)
+    }
+
+    fn ensure_apt_packages(&self, packages: &[&str]) -> Result<(), DomainError> {
+        let mut upd =
+            CommandSpec::new("apt-get", ["update"]).with_timeout(Duration::from_secs(120));
+        upd.env
+            .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+        // best-effort: refresh apt index before installing dependencies.
+        let _ = self.runner.run(&upd);
+
+        let mut args = vec!["install", "-y", "--no-install-recommends"];
+        args.extend_from_slice(packages);
+        let mut inst = CommandSpec::new("apt-get", args).with_timeout(Duration::from_secs(240));
+        inst.env
+            .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
+        self.runner.run(&inst)?;
+        Ok(())
+    }
+
+    fn configure_official_nginx_repo(&self) -> Result<(), DomainError> {
+        let Some((os_id, codename)) = Self::parse_os_release() else {
+            return Err(DomainError::new(
+                ErrorCode::DependencyMissing,
+                "cannot detect Debian/Ubuntu codename from /etc/os-release for official nginx.org repo",
+            ));
+        };
+        if !matches!(os_id.as_str(), "debian" | "ubuntu") {
+            return Err(DomainError::new(
+                ErrorCode::DependencyMissing,
+                format!(
+                    "automatic official nginx.org repo requires debian or ubuntu (found `{os_id}`)"
+                ),
+            ));
+        }
+
+        if self
+            .runner
+            .run(&CommandSpec::new("gpg", ["--version"]))
+            .is_err()
+            || self
+                .runner
+                .run(&CommandSpec::new("curl", ["--version"]))
+                .is_err()
+        {
+            self.ensure_apt_packages(&["ca-certificates", "curl", "gnupg"])?;
+        }
+
+        let tmp =
+            tempfile::tempdir().map_err(|e| DomainError::io("create nginx key tempdir", e))?;
+        let key_path = tmp.path().join("nginx_signing.key");
+        let key_s = key_path
+            .to_str()
+            .ok_or_else(|| DomainError::validation("non-UTF-8 nginx key path"))?;
+
+        let mut curl = CommandSpec::new(
+            "curl",
+            [
+                "--disable",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--tlsv1.2",
+                "--fail",
+                "--location",
+                "--silent",
+                "--show-error",
+                "--connect-timeout",
+                "20",
+                "--max-time",
+                "60",
+                "-o",
+                key_s,
+                "https://nginx.org/keys/nginx_signing.key",
+            ],
+        )
+        .with_timeout(Duration::from_secs(70));
+        curl.inherit_proxy_env = true;
+        self.runner.run(&curl)?;
+
+        let fp_out = self.runner.run(&CommandSpec::new(
+            "gpg",
+            ["--show-keys", "--with-colons", key_s],
+        ))?;
+        let fp_text = String::from_utf8_lossy(&fp_out.stdout);
+        if !fp_text.contains(NGINX_OFFICIAL_KEY_FINGERPRINT) {
+            return Err(DomainError::new(
+                ErrorCode::PolicyViolation,
+                "official nginx.org signing key fingerprint mismatch",
+            ));
+        }
+
+        let keyring_dir = Path::new("/usr/share/keyrings");
+        fs::create_dir_all(keyring_dir)
+            .map_err(|e| DomainError::io("create /usr/share/keyrings", e))?;
+        let keyring_path = keyring_dir.join("nginx-archive-keyring.gpg");
+        let keyring_s = keyring_path
+            .to_str()
+            .ok_or_else(|| DomainError::validation("non-UTF-8 keyring path"))?;
+        self.runner.run(&CommandSpec::new(
+            "gpg",
+            ["--batch", "--yes", "--dearmor", "-o", keyring_s, key_s],
+        ))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&keyring_path, fs::Permissions::from_mode(0o644))
+                .map_err(|e| DomainError::io("chmod nginx keyring", e))?;
+        }
+
+        let repo_line = format!(
+            "deb [signed-by=/usr/share/keyrings/nginx-archive-keyring.gpg] https://nginx.org/packages/{os_id} {codename} nginx\n"
+        );
+        self.install_host_file(
+            Path::new("/etc/apt/sources.list.d/nginx.list"),
+            repo_line.as_bytes(),
+            0o644,
+        )?;
+        let pin_pref =
+            "Package: *\nPin: origin nginx.org\nPin: release o=nginx\nPin-Priority: 900\n";
+        self.install_host_file(
+            Path::new("/etc/apt/preferences.d/99nginx"),
+            pin_pref.as_bytes(),
+            0o644,
+        )?;
+        Ok(())
+    }
+
+    fn ensure_dir_mode(path: &Path, mode: u32) -> Result<(), DomainError> {
+        fs::create_dir_all(path)
+            .map_err(|e| DomainError::io(format!("create {}", path.display()), e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))
+                .map_err(|e| DomainError::io(format!("chmod {}", path.display()), e))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        Ok(())
+    }
+}
+
+fn parse_os_release_str(raw: &str) -> Option<(String, String)> {
+    let mut id = None;
+    let mut codename = None;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if let Some(v) = trimmed.strip_prefix("ID=") {
+            id = Some(v.trim_matches('"').trim_matches('\'').to_ascii_lowercase());
+        } else if let Some(v) = trimmed.strip_prefix("VERSION_CODENAME=") {
+            codename = Some(v.trim_matches('"').trim_matches('\'').to_ascii_lowercase());
+        }
+    }
+    Some((id?, codename?))
 }
 
 impl HostProvisionerPort for HostProvisioner {
@@ -179,19 +344,7 @@ impl HostProvisionerPort for HostProvisioner {
         }
 
         if self.runner.run(&CommandSpec::new("unzip", ["-v"])).is_err() {
-            let mut upd =
-                CommandSpec::new("apt-get", ["update"]).with_timeout(Duration::from_secs(120));
-            upd.env
-                .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
-            let _ = self.runner.run(&upd);
-            let mut inst = CommandSpec::new(
-                "apt-get",
-                ["install", "-y", "--no-install-recommends", "unzip"],
-            )
-            .with_timeout(Duration::from_secs(180));
-            inst.env
-                .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
-            self.runner.run(&inst)?;
+            self.ensure_apt_packages(&["unzip"])?;
         }
 
         let extract_dir = tmp.path().join("xray-extract");
@@ -207,13 +360,8 @@ impl HostProvisionerPort for HostProvisioner {
         let xray_bytes = fs::read(extract_dir.join("xray"))
             .map_err(|e| DomainError::io("read extracted xray binary", e))?;
         crate::artifacts::validate_service_elf(&xray_bytes, &format!("linux_{arch}"))?;
-        atomic_write(target_path, &xray_bytes)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(target_path, fs::Permissions::from_mode(0o755))
-                .map_err(|e| DomainError::io("chmod xray binary", e))?;
-        }
+        self.install_host_file(target_path, &xray_bytes, 0o755)?;
+
         // Best-effort ensure locked geoip.dat & geosite.dat exist alongside Xray.
         let geo_dir = Path::new("/usr/local/share/xray");
         for (asset_key, filename) in [("geoip", "geoip.dat"), ("geosite", "geosite.dat")] {
@@ -221,8 +369,8 @@ impl HostProvisionerPort for HostProvisioner {
             if !dest.is_file()
                 && let Ok(bytes) = crate::artifacts::fetch_locked_asset("geodata", asset_key)
             {
-                let _ = fs::create_dir_all(geo_dir);
-                let _ = atomic_write(&dest, &bytes);
+                // best-effort: geodata assets are optional unless routing rules match geoip/geosite.
+                let _ = self.install_host_file(&dest, &bytes, 0o644);
             }
         }
         Ok(())
@@ -233,26 +381,15 @@ impl HostProvisionerPort for HostProvisioner {
             return Ok(());
         }
         if cfg!(target_os = "linux") {
-            let mut upd =
-                CommandSpec::new("apt-get", ["update"]).with_timeout(Duration::from_secs(120));
-            upd.env
-                .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
-            let _ = self.runner.run(&upd);
-            let mut inst = CommandSpec::new(
-                "apt-get",
-                ["install", "-y", "--no-install-recommends", "nginx"],
-            )
-            .with_timeout(Duration::from_secs(240));
-            inst.env
-                .push(("DEBIAN_FRONTEND".into(), "noninteractive".into()));
-            self.runner.run(&inst)?;
+            self.configure_official_nginx_repo()?;
+            self.ensure_apt_packages(&["nginx"])?;
             if self.nginx_supports_h3(nginx_binary) {
                 return Ok(());
             }
         }
         Err(DomainError::new(
             ErrorCode::DependencyMissing,
-            "nginx with TLSv1.3, HTTP/2, and HTTP/3 (http_v3_module) is required; install official nginx package first",
+            "nginx with TLSv1.3, HTTP/2, and HTTP/3 (http_v3_module) is required; official nginx.org package installation did not yield http_v3_module",
         ))
     }
 
@@ -285,13 +422,232 @@ impl HostProvisionerPort for HostProvisioner {
             return Err(DomainError::validation("invalid systemd unit filename"));
         }
         let path = PathBuf::from("/etc/systemd/system").join(unit_name);
-        atomic_write(&path, content.as_bytes())?;
+        self.install_host_file(&path, content.as_bytes(), 0o644)
+    }
+
+    fn ensure_runtime_prerequisites(&self, config: &Config) -> Result<(), DomainError> {
+        if !cfg!(target_os = "linux") {
+            return Ok(());
+        }
+        let xray_user = config.runtime.xray_user.trim();
+        let nginx_user = config.runtime.nginx_user.trim();
+
+        if self
+            .runner
+            .run(&CommandSpec::new("id", [xray_user]).with_allow_non_zero(true))
+            .map(|o| o.exit_code != 0)
+            .unwrap_or(true)
+        {
+            self.runner.run(&CommandSpec::new(
+                "useradd",
+                [
+                    "--system",
+                    "--no-create-home",
+                    "--shell",
+                    "/usr/sbin/nologin",
+                    xray_user,
+                ],
+            ))?;
+        }
+
+        if self
+            .runner
+            .run(&CommandSpec::new("getent", ["group", nginx_user]).with_allow_non_zero(true))
+            .map(|o| o.exit_code != 0)
+            .unwrap_or(true)
+        {
+            self.runner
+                .run(&CommandSpec::new("groupadd", ["--system", nginx_user]))?;
+        }
+
+        Self::ensure_dir_mode(Path::new("/etc/nginx"), 0o755)?;
+        Self::ensure_dir_mode(Path::new("/etc/xray"), 0o750)?;
+        Self::ensure_dir_mode(Path::new("/etc/nodectl-admin/shared.d"), 0o755)?;
+        Self::ensure_dir_mode(Path::new("/usr/local/share/xray"), 0o755)?;
+        Self::ensure_dir_mode(Path::new("/var/www/acme"), 0o755)?;
+
+        private_dir(Path::new(&config.tls.domain_cert_dir))?;
+        private_dir(Path::new(&config.tls.ip_cert_dir))?;
+
+        let web_root = Path::new(&config.website.root);
+        Self::ensure_dir_mode(web_root, 0o755)?;
+        let index_html = web_root.join("index.html");
+        if !index_html.is_file() {
+            self.install_host_file(
+                &index_html,
+                b"<!doctype html><html><head><meta charset=\"utf-8\"><title>Welcome</title></head><body><h1>Welcome</h1></body></html>\n",
+                0o644,
+            )?;
+        }
+
+        let log_root = Path::new(&config.runtime.log_root);
+        let xray_log = log_root.join("xray");
+        let nginx_log = log_root.join("nginx");
+        Self::ensure_dir_mode(&xray_log, 0o750)?;
+        Self::ensure_dir_mode(&nginx_log, 0o755)?;
+
+        let xray_owner = format!("{xray_user}:{nginx_user}");
+        self.runner.run(&CommandSpec::new(
+            "chown",
+            ["-R", &xray_owner, &xray_log.display().to_string()],
+        ))?;
+        let nginx_owner = format!("{nginx_user}:{nginx_user}");
+        // best-effort: nginx master opens error_log as root, workers write temp/cache as nginx_user.
+        let _ = self.runner.run(
+            &CommandSpec::new(
+                "chown",
+                ["-R", &nginx_owner, &nginx_log.display().to_string()],
+            )
+            .with_allow_non_zero(true),
+        );
+        let nginx_cache = Path::new("/var/cache/nginx");
+        if nginx_cache.is_dir() {
+            // best-effort: nginx.org package creates /var/cache/nginx owned by `nginx`; align with nginx_user.
+            let _ = self.runner.run(
+                &CommandSpec::new("chown", ["-R", &nginx_owner, "/var/cache/nginx"])
+                    .with_allow_non_zero(true),
+            );
+        }
+        Ok(())
+    }
+
+    fn ensure_ip_tls_cert(&self, config: &Config) -> Result<(), DomainError> {
+        let ip_dir = Path::new(&config.tls.ip_cert_dir);
+        let cert_path = ip_dir.join("fullchain.pem");
+        let key_path = ip_dir.join("privkey.pem");
+        if cert_path.is_file() && key_path.is_file() {
+            return Ok(());
+        }
+        private_dir(ip_dir)?;
+        let cert_s = cert_path
+            .to_str()
+            .ok_or_else(|| DomainError::validation("non-UTF-8 IP cert path"))?;
+        let key_s = key_path
+            .to_str()
+            .ok_or_else(|| DomainError::validation("non-UTF-8 IP key path"))?;
+
+        let cn = if config.node.ipv4.trim().is_empty() {
+            "127.0.0.1"
+        } else {
+            config.node.ipv4.trim()
+        };
+        let mut sans = vec![format!("IP:{cn}"), "IP:127.0.0.1".to_owned()];
+        let v6 = config.node.ipv6.trim();
+        if !v6.is_empty() {
+            sans.push(format!("IP:{v6}"));
+        }
+        let san_ext = format!("subjectAltName={}", sans.join(","));
+        self.runner.run(&CommandSpec::new(
+            "openssl",
+            [
+                "req",
+                "-x509",
+                "-newkey",
+                "ec",
+                "-pkeyopt",
+                "ec_paramgen_curve:prime256v1",
+                "-nodes",
+                "-days",
+                "365",
+                "-subj",
+                &format!("/CN={cn}"),
+                "-addext",
+                &san_ext,
+                "-keyout",
+                key_s,
+                "-out",
+                cert_s,
+            ],
+        ))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o644))
-                .map_err(|e| DomainError::io("chmod systemd unit", e))?;
+            fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600))
+                .map_err(|e| DomainError::io("chmod IP key", e))?;
+            fs::set_permissions(&cert_path, fs::Permissions::from_mode(0o644))
+                .map_err(|e| DomainError::io("chmod IP cert", e))?;
         }
         Ok(())
+    }
+
+    fn install_host_file(&self, path: &Path, content: &[u8], mode: u32) -> Result<(), DomainError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| DomainError::io(format!("create {}", parent.display()), e))?;
+        }
+        atomic_write(path, content)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode))
+                .map_err(|e| DomainError::io(format!("chmod {}", path.display()), e))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        Ok(())
+    }
+
+    fn schedule_port_cutover(
+        &self,
+        backup_unit_content: &str,
+        new_admin_unit: &str,
+    ) -> Result<(), DomainError> {
+        if !cfg!(target_os = "linux") {
+            return Ok(());
+        }
+        let backup_path = Path::new("/etc/systemd/system/nodectl-admin.service.pre-cutover.bak");
+        self.install_host_file(backup_path, backup_unit_content.as_bytes(), 0o644)?;
+        self.write_systemd_unit("nodectl-admin.service", new_admin_unit)?;
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let unit_name = format!("nodectl-cutover-{stamp}");
+        let script = r#"sleep 3
+systemctl daemon-reload
+systemctl restart nodectl-admin
+systemctl enable nginx >/dev/null 2>&1 || true
+if ! systemctl restart nginx; then
+  cp -f /etc/systemd/system/nodectl-admin.service.pre-cutover.bak /etc/systemd/system/nodectl-admin.service
+  systemctl daemon-reload
+  systemctl restart nodectl-admin || true
+  exit 1
+fi
+rm -f /etc/systemd/system/nodectl-admin.service.pre-cutover.bak"#;
+
+        self.runner.run(&CommandSpec::new(
+            "systemd-run",
+            [
+                "--unit",
+                &unit_name,
+                "--description",
+                "nodectl bootstrap-to-nginx port cutover",
+                "--no-block",
+                "/bin/sh",
+                "-c",
+                script,
+            ],
+        ))?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_debian_and_ubuntu_os_release() {
+        let deb = "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nID=debian\nVERSION_CODENAME=bookworm\n";
+        assert_eq!(
+            parse_os_release_str(deb),
+            Some(("debian".into(), "bookworm".into()))
+        );
+        let ubu = "ID=\"ubuntu\"\nVERSION_CODENAME=\"noble\"\n";
+        assert_eq!(
+            parse_os_release_str(ubu),
+            Some(("ubuntu".into(), "noble".into()))
+        );
     }
 }

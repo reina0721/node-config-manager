@@ -373,12 +373,30 @@ impl Assembly {
 
     /// Build full `ApplyHooks` carrying all enabled lifecycle/health/adapter/host ports.
     pub fn apply_hooks(&self, execute_host_units: bool) -> ApplyHooks {
+        #[cfg(feature = "http-platform")]
+        let shared_nginx_conf = self.store.load_raw_inputs().ok().and_then(|(cfg, _)| {
+            if !cfg.shared_console {
+                return None;
+            }
+            let static_root = format!("{}/current", nodectl_http::DEFAULT_ADMIN_STATIC_ROOT);
+            let hashes =
+                nodectl_http::compute_static_dir_csp_hashes(std::path::Path::new(&static_root));
+            Some(nodectl_http::render_shared_nginx_conf(
+                &cfg.node.domain,
+                &static_root,
+                &hashes,
+            ))
+        });
+        #[cfg(not(feature = "http-platform"))]
+        let shared_nginx_conf: Option<String> = None;
+
         ApplyHooks {
             lifecycle: self.lifecycle_contributors.clone(),
             health: self.health_contributors.clone(),
             adapters: self.runtime_adapters.clone(),
             provisioner: Some(Arc::clone(&self.provisioner)),
             systemd: Some(Arc::clone(&self.systemd)),
+            shared_nginx_conf,
             execute_host_units,
         }
     }
@@ -463,6 +481,16 @@ impl Assembly {
     #[cfg(feature = "http-platform")]
     pub fn render_admin_service_unit(&self, spec: &AdminUnitSpec) -> String {
         nodectl_http::render_admin_service_unit(spec)
+    }
+
+    #[cfg(feature = "http-platform")]
+    pub fn render_shared_nginx_conf(
+        &self,
+        expected_host: &str,
+        static_root: &str,
+        csp_hashes: &[String],
+    ) -> String {
+        nodectl_http::render_shared_nginx_conf(expected_host, static_root, csp_hashes)
     }
 
     #[cfg(feature = "http-platform")]

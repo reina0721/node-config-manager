@@ -258,14 +258,22 @@ impl ProcessRunner for HostProcessRunner {
             .map_err(|e| DomainError::io("read stderr", e))?;
 
         if !status.success() && !spec.allow_non_zero {
-            return Err(DomainError::new(
-                ErrorCode::RuntimeFailed,
+            let summary = summarize_failure(&stderr, &stdout);
+            let detail = if summary.is_empty() {
                 format!(
-                    "tool failed: {} (exit {}; raw output withheld)",
+                    "tool failed: {} (exit {})",
                     spec.program,
                     status.code().unwrap_or(-1)
-                ),
-            ));
+                )
+            } else {
+                format!(
+                    "tool failed: {} (exit {}): {}",
+                    spec.program,
+                    status.code().unwrap_or(-1),
+                    summary
+                )
+            };
+            return Err(DomainError::new(ErrorCode::RuntimeFailed, detail));
         }
 
         Ok(CommandOutput {
@@ -274,6 +282,34 @@ impl ProcessRunner for HostProcessRunner {
             stderr,
         })
     }
+}
+
+fn summarize_failure(stderr: &[u8], stdout: &[u8]) -> String {
+    let combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(stderr),
+        String::from_utf8_lossy(stdout)
+    );
+    let tail: Vec<&str> = combined
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .rev()
+        .take(3)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let joined = tail.join(" | ");
+    let mut out = String::new();
+    for (idx, ch) in joined.chars().enumerate() {
+        if idx >= 240 {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
 }
 
 #[cfg(test)]

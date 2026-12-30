@@ -11,8 +11,9 @@ pub use http::{DeployApiDoc, DeployHttpContributor};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nodectl_contracts::{
-    Config, DomainDescriptor, DomainModule, DowngradeFloorContributor, JobStepStatus, NodePhase,
-    PresetProvider, PresetSeed, RenewHookContributor, Secrets, TlsBootstrapMode, ValidatedConfig,
+    AdminUnitSpec, Config, DomainDescriptor, DomainModule, DowngradeFloorContributor,
+    JobStepStatus, NodePhase, PresetProvider, PresetSeed, RenewHookContributor, Secrets,
+    TlsBootstrapMode, ValidatedConfig,
     api_dto::{SetupInitRequest, SetupInitResponse, SetupStatusResponse},
     config::domain as is_valid_domain,
     ports::{
@@ -298,6 +299,122 @@ impl DeployDomain {
 
     pub fn render_current(&self) -> Result<String, DomainError> {
         nodectl_render::render_to_store(&self.store, &self.render_contributors)
+    }
+
+    /// Unified bare-metal host cutover shared by `Setup` Step 5 and `POST /dns/provision` Step 7.
+    ///
+    /// Ensures host user/directories, pinned Xray & official nginx.org (HTTP/3), catch-all IP
+    /// certificate, stages `/etc/xray/config.json`, `/etc/nginx/nginx.conf`, and
+    /// `/etc/nodectl-admin/shared.d/console.conf` with live CSP hashes, validates both configs
+    /// before touching services, starts non-nginx services, and either reloads Nginx directly or
+    /// schedules a detached `systemd-run` port-443 handoff with automatic rollback.
+    pub fn activate_production_host(
+        store: &ReleaseStore,
+        render_contributors: &[Arc<dyn RenderContributor>],
+        provisioner: &dyn HostProvisionerPort,
+        systemd: &dyn SystemdPort,
+        static_dir: Option<&Path>,
+        ensure_deps: bool,
+    ) -> Result<(String, bool), DomainError> {
+        let validated = store.load_validated_inputs()?;
+        let cfg = validated.config();
+
+        provisioner.ensure_runtime_prerequisites(cfg)?;
+        if ensure_deps {
+            provisioner.ensure_xray_binary(Path::new(&cfg.runtime.xray_binary))?;
+            provisioner.ensure_nginx_with_h3(Path::new(&cfg.runtime.nginx_binary))?;
+        }
+        provisioner.ensure_ip_tls_cert(cfg)?;
+
+        let rel_id = nodectl_render::render_to_store(store, render_contributors)?;
+        let rel_dir = store.release_path(&rel_id)?;
+
+        let xray_bytes = std::fs::read(rel_dir.join("xray.json"))
+            .map_err(|e| DomainError::io("read rendered xray.json", e))?;
+        provisioner.install_host_file(Path::new("/etc/xray/config.json"), &xray_bytes, 0o600)?;
+
+        let nginx_bytes = std::fs::read(rel_dir.join("nginx.conf"))
+            .map_err(|e| DomainError::io("read rendered nginx.conf", e))?;
+        provisioner.install_host_file(Path::new("/etc/nginx/nginx.conf"), &nginx_bytes, 0o644)?;
+
+        let effective_static_dir = static_dir.map(PathBuf::from).unwrap_or_else(|| {
+            PathBuf::from(format!(
+                "{}/current",
+                nodectl_http::DEFAULT_ADMIN_STATIC_ROOT
+            ))
+        });
+        if cfg.shared_console {
+            let hashes = nodectl_http::compute_static_dir_csp_hashes(&effective_static_dir);
+            let shared_conf = nodectl_http::render_shared_nginx_conf(
+                &cfg.node.domain,
+                &effective_static_dir.display().to_string(),
+                &hashes,
+            );
+            provisioner.install_host_file(
+                Path::new("/etc/nodectl-admin/shared.d/console.conf"),
+                shared_conf.as_bytes(),
+                0o644,
+            )?;
+        }
+
+        // Validate live staged configs BEFORE restarting or handing off port 443.
+        provisioner.test_xray_config(
+            Path::new(&cfg.runtime.xray_binary),
+            Path::new("/etc/xray/config.json"),
+        )?;
+        provisioner.test_nginx_config(
+            Path::new(&cfg.runtime.nginx_binary),
+            Path::new("/etc/nginx/nginx.conf"),
+        )?;
+
+        let units = nodectl_tx::discover_release_units(&rel_dir)?;
+        for (unit_file, content) in &units {
+            provisioner.write_systemd_unit(unit_file, content)?;
+        }
+        systemd.daemon_reload()?;
+
+        // Enable & start all rendered non-nginx units (xray, nodectl-share, optional usque-warp, etc.).
+        for unit_file in units.keys() {
+            let svc = unit_file.trim_end_matches(".service");
+            if svc == "nginx" {
+                continue;
+            }
+            systemd.enable(svc)?;
+            systemd.restart(svc)?;
+        }
+
+        store.set_pointer("current", Some(&rel_id))?;
+
+        // Check whether `nodectl-admin.service` is currently holding port 443 in bootstrap mode.
+        let admin_unit_path = Path::new("/etc/systemd/system/nodectl-admin.service");
+        let existing_admin_unit = std::fs::read_to_string(admin_unit_path).ok();
+        let holding_bootstrap_https = existing_admin_unit
+            .as_deref()
+            .is_some_and(|u| u.contains("--tls-cert") || u.contains("--listen 0.0.0.0:"));
+
+        if holding_bootstrap_https {
+            let backup_unit = existing_admin_unit.unwrap_or_default();
+            let exe =
+                std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/local/bin/nodectl"));
+            let loopback_unit = nodectl_http::render_admin_service_unit(&AdminUnitSpec {
+                nodectl_binary: exe.display().to_string(),
+                config_dir: store.config_dir.display().to_string(),
+                state_dir: store.state_dir.display().to_string(),
+                static_dir: effective_static_dir.display().to_string(),
+                listen: "127.0.0.1:9080".into(),
+                origin_arg: "same-host".into(),
+                tls_cert: None,
+                tls_key: None,
+            });
+            provisioner.schedule_port_cutover(&backup_unit, &loopback_unit)?;
+            return Ok((rel_id, true));
+        }
+
+        systemd.enable("nginx")?;
+        systemd
+            .reload("nginx")
+            .or_else(|_| systemd.restart("nginx"))?;
+        Ok((rel_id, false))
     }
 
     /// Run preflight + render + check receipt (`nodectl check`) via `Transaction<Prepared -> Checked>`.
@@ -713,7 +830,17 @@ impl SetupPort for DeployDomain {
 
         // Step 4: Render immutable snapshot & pre-cutover config verification
         on_step("render_verify", JobStepStatus::Running, None);
-        let release_id = match self.render_current() {
+        if req.tls_mode != TlsBootstrapMode::ConfigOnly
+            && let Some(prov) = &self.provisioner
+            && let Err(err) = prov
+                .ensure_runtime_prerequisites(&plan.config)
+                .and_then(|()| prov.ensure_ip_tls_cert(&plan.config))
+        {
+            self.rollback_fresh_inputs();
+            on_step("render_verify", JobStepStatus::Failed, Some(&err.detail));
+            return Err(err);
+        }
+        let mut release_id = match self.render_current() {
             Ok(id) => id,
             Err(err) => {
                 self.rollback_fresh_inputs();
@@ -753,34 +880,27 @@ impl SetupPort for DeployDomain {
         let cutover_required = req.tls_mode != TlsBootstrapMode::ConfigOnly && tls_cert_ready;
         if cutover_required {
             on_step("cutover", JobStepStatus::Running, None);
-            if let (Some(prov), Some(systemd), Ok(rel_dir)) = (
-                &self.provisioner,
-                &self.systemd,
-                self.store.release_path(&release_id),
-            ) {
-                let units = nodectl_tx::discover_release_units(&rel_dir)?;
-                for (unit_file, content) in &units {
-                    if let Err(err) = prov.write_systemd_unit(unit_file, content) {
+            if let (Some(prov), Some(systemd)) = (&self.provisioner, &self.systemd) {
+                match Self::activate_production_host(
+                    &self.store,
+                    &self.render_contributors,
+                    prov.as_ref(),
+                    systemd.as_ref(),
+                    None,
+                    false,
+                ) {
+                    Ok((new_rel_id, _cutover_scheduled)) => {
+                        release_id = new_rel_id;
+                    }
+                    Err(err) => {
                         self.rollback_fresh_inputs();
                         on_step("cutover", JobStepStatus::Failed, Some(&err.detail));
                         return Err(err);
                     }
                 }
-                if let Err(err) = systemd.daemon_reload() {
-                    self.rollback_fresh_inputs();
-                    on_step("cutover", JobStepStatus::Failed, Some(&err.detail));
-                    return Err(err);
-                }
-                for unit_file in units.keys() {
-                    let svc = unit_file.trim_end_matches(".service");
-                    if let Err(err) = systemd.enable(svc).and_then(|()| systemd.restart(svc)) {
-                        self.rollback_fresh_inputs();
-                        on_step("cutover", JobStepStatus::Failed, Some(&err.detail));
-                        return Err(err);
-                    }
-                }
+            } else {
+                self.store.set_pointer("current", Some(&release_id))?;
             }
-            self.store.set_pointer("current", Some(&release_id))?;
             on_step(
                 "cutover",
                 JobStepStatus::Done,

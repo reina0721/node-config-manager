@@ -4,6 +4,7 @@ After=network-online.target
 
 [Service]
 Type=simple
+Group=www-data
 ExecStart=/usr/local/bin/nodectl share serve --from-systemd
 Restart=on-failure
 RestartSec=2
@@ -15,6 +16,7 @@ PrivateTmp=true
 PrivateDevices=true
 PrivateNetwork=true
 ProtectSystem=strict
+ReadWritePaths=-/var/lib/dmit-node/proxy-access
 ProtectHome=read-only
 ProtectKernelTunables=true
 ProtectKernelModules=true

@@ -107,6 +107,8 @@
       "jobDone": "Completed",
       "jobFailed": "Failed",
       "openDomainConsole": "Open Domain Console",
+      "cutoverTitle": "Production Cutover to Nginx Port 443 Active",
+      "cutoverDesc": "TLS certificate verified, Xray and Nginx (HTTP/3) staged, and port 443 is handing over to Nginx. Open {url} in a few seconds.",
       "step": {
         "verify_token": "1. Verify Cloudflare Token & Zone Access",
         "sync_dns": "2. Sync Primary & REALITY A/AAAA Records",
@@ -114,7 +116,7 @@
         "issue_cert": "4. Issue Let's Encrypt EC-256 Certificate",
         "install_cert": "5. Install Certificate & Renew Hook",
         "verify_cert": "6. Verify X.509 Chain & Validity",
-        "reload_nginx": "7. Render Config & Reload Nginx"
+        "reload_nginx": "7. Install Xray/Nginx (H3), Stage Configs & Cutover Port 443"
       }
     }
   }

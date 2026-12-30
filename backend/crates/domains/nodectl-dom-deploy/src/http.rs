@@ -56,13 +56,28 @@ fn default_reference_client() -> ReferenceClient {
     }
 }
 
-fn build_apply_hooks(http: &HttpRuntime) -> ApplyHooks {
+fn build_apply_hooks(http: &HttpRuntime, cfg: &nodectl_contracts::Config) -> ApplyHooks {
+    let shared_nginx_conf = cfg.shared_console.then(|| {
+        let static_root = http.static_dir.clone().unwrap_or_else(|| {
+            PathBuf::from(format!(
+                "{}/current",
+                nodectl_http::DEFAULT_ADMIN_STATIC_ROOT
+            ))
+        });
+        let hashes = nodectl_http::compute_static_dir_csp_hashes(&static_root);
+        nodectl_http::render_shared_nginx_conf(
+            &cfg.node.domain,
+            &static_root.display().to_string(),
+            &hashes,
+        )
+    });
     ApplyHooks {
         lifecycle: http.lifecycle_contributors.clone(),
         health: http.health_contributors.clone(),
         adapters: http.runtime_adapters.clone(),
         provisioner: http.provisioner.clone(),
         systemd: http.systemd.clone(),
+        shared_nginx_conf,
         execute_host_units: cfg!(target_os = "linux"),
     }
 }
@@ -626,7 +641,7 @@ async fn handle_config_apply(
                 files,
             )?;
             let prev_id = http_bg.store.pointer_raw("current").ok().flatten();
-            let hooks = build_apply_hooks(&http_bg);
+            let hooks = build_apply_hooks(&http_bg, validated.config());
 
             // Real typestate Transaction: Prepared -> Checked -> Applied -> Committed with RAII RollbackLedger!
             let checked = Transaction::prepare(rel_id.clone(), prev_id, validated)
@@ -776,7 +791,7 @@ async fn handle_config_rollback(
             let prev = http_bg.store.pointer_raw("current").ok().flatten();
             let (_, cfg, secrets) = http_bg.store.read_manifest(&target_release)?;
             let validated = ValidatedConfig::try_new(cfg, secrets)?;
-            let hooks = build_apply_hooks(&http_bg);
+            let hooks = build_apply_hooks(&http_bg, validated.config());
             let checked = Transaction::prepare(target_release.clone(), prev, validated)
                 .preflight_and_check_with_adapters(
                     &http_bg.store,
@@ -1045,7 +1060,7 @@ async fn handle_backups_restore(
                 files,
             )?;
             let prev = http_bg.store.pointer_raw("current").ok().flatten();
-            let hooks = build_apply_hooks(&http_bg);
+            let hooks = build_apply_hooks(&http_bg, validated.config());
             let checked = Transaction::prepare(rel_id, prev, validated)
                 .preflight_and_check_with_adapters(
                     &http_bg.store,
@@ -1745,19 +1760,35 @@ async fn handle_dns_provision(
         };
         let final_res: Result<serde_json::Value, DomainError> = provision_res.and_then(|msg| {
             observer("reload_nginx", JobStepStatus::Running, None);
+            let mut cutover_scheduled = false;
             if cfg!(target_os = "linux")
-                && let Some(systemd) = &bg_http.systemd
+                && let (Some(prov), Some(systemd)) = (&bg_http.provisioner, &bg_http.systemd)
             {
-                let rel_id =
-                    nodectl_render::render_to_store(&bg_http.store, &bg_http.render_contributors)?;
-                let rel_dir = bg_http.store.release_path(&rel_id)?;
-                if let Ok(nginx_conf) = std::fs::read(rel_dir.join("nginx.conf")) {
-                    atomic_write(std::path::Path::new("/etc/nginx/nginx.conf"), &nginx_conf)?;
+                match DeployDomain::activate_production_host(
+                    &bg_http.store,
+                    &bg_http.render_contributors,
+                    prov.as_ref(),
+                    systemd.as_ref(),
+                    bg_http.static_dir.as_deref(),
+                    true,
+                ) {
+                    Ok((rel_id, scheduled)) => {
+                        cutover_scheduled = scheduled;
+                        let detail = if scheduled {
+                            format!(
+                                "release {rel_id} active; switching port 443 to nginx (open https://{}/nc/)",
+                                cfg.node.domain
+                            )
+                        } else {
+                            format!("release {rel_id} active; nginx + xray reloaded")
+                        };
+                        observer("reload_nginx", JobStepStatus::Done, Some(&detail));
+                    }
+                    Err(err) => {
+                        observer("reload_nginx", JobStepStatus::Failed, Some(&err.detail));
+                        return Err(err);
+                    }
                 }
-                systemd
-                    .reload("nginx")
-                    .or_else(|_| systemd.restart("nginx"))?;
-                observer("reload_nginx", JobStepStatus::Done, Some("nginx reloaded"));
             } else {
                 observer(
                     "reload_nginx",
@@ -1767,6 +1798,7 @@ async fn handle_dns_provision(
             }
             Ok(json!({
                 "message": msg,
+                "cutover_scheduled": cutover_scheduled,
                 "console_url": format!("https://{}/nc/", cfg.node.domain),
             }))
         });

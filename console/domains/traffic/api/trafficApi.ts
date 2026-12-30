@@ -43,6 +43,10 @@ export function fetchDnsJob(jobId: string): Promise<JobStatusResponse> {
   return useApiClient().get<JobStatusResponse>(`/jobs/${encodeURIComponent(jobId)}`, { noDedup: true })
 }
 
+export function fetchRecentDnsJobs(): Promise<{ data?: { jobs?: JobStatusResponse[] } }> {
+  return useApiClient().get<{ data?: { jobs?: JobStatusResponse[] } }>('/operations', { noDedup: true })
+}
+
 export function matchRoute(req: RoutingMatchRequest): Promise<RoutingMatchResponse> {
   return useApiClient().post<RoutingMatchResponse>('/routing/match', req)
 }

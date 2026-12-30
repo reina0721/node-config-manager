@@ -17,10 +17,11 @@ import {
   DkWorkPage,
   useToast,
 } from '~/ui'
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   fetchDns,
   fetchDnsJob,
+  fetchRecentDnsJobs,
   startDnsProvision,
   updateDns,
   verifyDnsToken,
@@ -45,6 +46,7 @@ const acmeEmail = ref('')
 const busy = ref(false)
 const verifying = ref(false)
 const activeJob = ref<JobStatusResponse | null>(null)
+const cutoverTransition = ref(false)
 const lastError = ref<{ title: string; detail?: string } | null>(null)
 const verifyResult = ref<DnsVerifyResponse | null>(null)
 let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -57,6 +59,20 @@ function stopPolling() {
 }
 
 onBeforeUnmount(() => stopPolling())
+
+onMounted(async () => {
+  try {
+    const ops = await fetchRecentDnsJobs()
+    const latest = ops?.data?.jobs?.find(j => j.kind === 'dns_tls_provision')
+    if (latest && (latest.finished === null || latest.finished === undefined)) {
+      activeJob.value = latest
+      busy.value = true
+      void pollProvisionJob(latest.id)
+    }
+  } catch {
+    // best-effort hydration on mount
+  }
+})
 
 function recordError(err: unknown) {
   if (isApiError(err)) {
@@ -121,10 +137,12 @@ async function pollProvisionJob(jobId: string) {
       return
     }
     busy.value = false
+    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'dns'] })
+    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'overview'] })
     if (status.ok) {
+      const result = status.result as { cutover_scheduled?: boolean } | null | undefined
+      cutoverTransition.value = Boolean(result?.cutover_scheduled)
       toast.success(t('traffic.dns.provisionSuccess'))
-      await queryClient.invalidateQueries({ queryKey: ['nodectl', 'dns'] })
-      await queryClient.invalidateQueries({ queryKey: ['nodectl', 'overview'] })
     } else {
       lastError.value = {
         title: tError(status.error || 'runtime_failed', status.message || undefined),
@@ -133,6 +151,15 @@ async function pollProvisionJob(jobId: string) {
       toast.error(lastError.value.title, lastError.value.detail)
     }
   } catch (err) {
+    const certVerified = activeJob.value?.steps?.some(
+      s => s.id === 'verify_cert' && s.status === 'done',
+    )
+    if (certVerified && domainConsoleUrl.value) {
+      busy.value = false
+      cutoverTransition.value = true
+      toast.success(t('traffic.dns.cutoverTitle'))
+      return
+    }
     busy.value = false
     recordError(err)
   }
@@ -140,6 +167,7 @@ async function pollProvisionJob(jobId: string) {
 
 async function onStartProvision() {
   busy.value = true
+  cutoverTransition.value = false
   lastError.value = null
   activeJob.value = null
   try {
@@ -202,6 +230,19 @@ function openDomainConsole() {
         :title="lastError.title"
         :description="lastError.detail"
       />
+
+      <DkBanner
+        v-if="cutoverTransition && domainConsoleUrl"
+        tone="success"
+        :title="t('traffic.dns.cutoverTitle')"
+        :description="t('traffic.dns.cutoverDesc', { url: domainConsoleUrl })"
+      >
+        <template #actions>
+          <DkButton variant="filled" size="sm" icon="external-link" @click="openDomainConsole">
+            {{ t('traffic.dns.openDomainConsole') }}
+          </DkButton>
+        </template>
+      </DkBanner>
 
       <DkSettingGroup
         v-if="activeJob"

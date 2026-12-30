@@ -70,7 +70,10 @@ pub struct ApplyHooks {
     pub adapters: Vec<Arc<dyn RuntimeAdapter>>,
     pub provisioner: Option<Arc<dyn HostProvisionerPort>>,
     pub systemd: Option<Arc<dyn SystemdPort>>,
-    /// If true, skips Linux systemd unit installation/restarts (useful for dry/non-Linux hosts).
+    /// Optional rendered `/etc/nodectl-admin/shared.d/console.conf` snippet installed when
+    /// `config.shared_console` is enabled.
+    pub shared_nginx_conf: Option<String>,
+    /// If true, executes Linux host file/unit installation and systemd restarts.
     pub execute_host_units: bool,
 }
 
@@ -213,6 +216,7 @@ impl Transaction<Checked> {
             adapters: Vec::new(),
             provisioner: None,
             systemd: None,
+            shared_nginx_conf: None,
             execute_host_units: true,
         };
         self.apply_full(store, Some(systemd), &hooks, "apply")
@@ -279,10 +283,72 @@ impl Transaction<Checked> {
         let mut activated_units = Vec::new();
 
         if hooks.execute_host_units {
-            // Install all rendered systemd/*.service files from the release if provisioner is wired.
+            // Prepare host prerequisites, install rendered Xray/Nginx/Console config files,
+            // and install all rendered systemd/*.service units with LIFO rollback.
             if let Some(prov) = &hooks.provisioner
                 && let Ok(rel_dir) = store.release_path(&self.release_id)
             {
+                let cfg = self.validated.config();
+                if let Err(err) = prov
+                    .ensure_runtime_prerequisites(cfg)
+                    .and_then(|()| prov.ensure_ip_tls_cert(cfg))
+                {
+                    let _ = self.ledger.rollback();
+                    return Err(err);
+                }
+
+                let stage_host_file = |ledger: &mut RollbackLedger,
+                                       dest: &Path,
+                                       bytes: &[u8],
+                                       mode: u32|
+                 -> Result<(), DomainError> {
+                    if let Ok(prev_bytes) = fs::read(dest) {
+                        let prov_undo = Arc::clone(prov);
+                        let path_undo = dest.to_path_buf();
+                        ledger.push(format!("restore-file:{}", dest.display()), move || {
+                            prov_undo.install_host_file(&path_undo, &prev_bytes, mode)
+                        });
+                    }
+                    prov.install_host_file(dest, bytes, mode)
+                };
+
+                if let Ok(xray_bytes) = fs::read(rel_dir.join("xray.json"))
+                    && let Err(err) = stage_host_file(
+                        &mut self.ledger,
+                        Path::new("/etc/xray/config.json"),
+                        &xray_bytes,
+                        0o600,
+                    )
+                {
+                    let _ = self.ledger.rollback();
+                    return Err(err);
+                }
+
+                if let Ok(nginx_bytes) = fs::read(rel_dir.join("nginx.conf"))
+                    && let Err(err) = stage_host_file(
+                        &mut self.ledger,
+                        Path::new("/etc/nginx/nginx.conf"),
+                        &nginx_bytes,
+                        0o644,
+                    )
+                {
+                    let _ = self.ledger.rollback();
+                    return Err(err);
+                }
+
+                if cfg.shared_console
+                    && let Some(shared_conf) = &hooks.shared_nginx_conf
+                    && let Err(err) = stage_host_file(
+                        &mut self.ledger,
+                        Path::new("/etc/nodectl-admin/shared.d/console.conf"),
+                        shared_conf.as_bytes(),
+                        0o644,
+                    )
+                {
+                    let _ = self.ledger.rollback();
+                    return Err(err);
+                }
+
                 let units = discover_release_units(&rel_dir)?;
                 let prev_units = self
                     .previous_id
@@ -646,6 +712,7 @@ mod tests {
 
     struct FakeProvisioner {
         written: Mutex<BTreeMap<String, String>>,
+        host_files: Mutex<BTreeMap<PathBuf, Vec<u8>>>,
     }
     impl HostProvisionerPort for FakeProvisioner {
         fn is_port_available(&self, _: u16) -> bool {
@@ -677,6 +744,18 @@ mod tests {
                 .insert(unit_name.to_owned(), content.to_owned());
             Ok(())
         }
+        fn install_host_file(
+            &self,
+            path: &Path,
+            content: &[u8],
+            _mode: u32,
+        ) -> Result<(), DomainError> {
+            self.host_files
+                .lock()
+                .unwrap()
+                .insert(path.to_path_buf(), content.to_vec());
+            Ok(())
+        }
     }
 
     #[test]
@@ -703,6 +782,8 @@ mod tests {
                 "5",
                 "0.19.0",
                 BTreeMap::from([
+                    ("xray.json".into(), b"{\"v\":2}".to_vec()),
+                    ("nginx.conf".into(), b"worker_processes auto;".to_vec()),
                     ("systemd/xray.service".into(), b"v2-unit".to_vec()),
                     ("systemd/usque-cn.service".into(), b"cn-unit".to_vec()),
                 ]),
@@ -711,6 +792,7 @@ mod tests {
 
         let prov = Arc::new(FakeProvisioner {
             written: Mutex::new(BTreeMap::new()),
+            host_files: Mutex::new(BTreeMap::new()),
         });
         let sd = Arc::new(FakeSystemd {
             fail_unit: Some("xray".into()),
@@ -719,6 +801,7 @@ mod tests {
         let hooks = ApplyHooks {
             provisioner: Some(prov.clone()),
             systemd: Some(sd.clone()),
+            shared_nginx_conf: Some("location ^~ /nc/ {}".into()),
             execute_host_units: true,
             ..Default::default()
         };
@@ -755,6 +838,24 @@ mod tests {
                 .get("xray.service")
                 .map(String::as_str),
             Some("v1-unit")
+        );
+        assert!(
+            prov.host_files
+                .lock()
+                .unwrap()
+                .contains_key(Path::new("/etc/xray/config.json"))
+        );
+        assert!(
+            prov.host_files
+                .lock()
+                .unwrap()
+                .contains_key(Path::new("/etc/nginx/nginx.conf"))
+        );
+        assert!(
+            prov.host_files
+                .lock()
+                .unwrap()
+                .contains_key(Path::new("/etc/nodectl-admin/shared.d/console.conf"))
         );
 
         // Verify BackupStore captured the pre-apply snapshot!

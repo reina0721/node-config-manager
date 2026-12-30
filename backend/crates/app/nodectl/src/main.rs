@@ -243,6 +243,14 @@ impl PromptPort for StdinPromptPort {
     }
 }
 
+fn parse_exec_flag(exec_line: &str, flag: &str) -> Option<String> {
+    let tokens: Vec<&str> = exec_line.split_whitespace().collect();
+    tokens
+        .windows(2)
+        .find(|w| w[0] == flag)
+        .map(|w| w[1].to_owned())
+}
+
 fn run_bootstrap(
     app: &Assembly,
     archive: &std::path::Path,
@@ -256,34 +264,82 @@ fn run_bootstrap(
     if phase == NodePhase::Active {
         if cfg!(target_os = "linux") {
             let unit_path = std::path::Path::new("/etc/systemd/system/nodectl-admin.service");
-            if let Ok(existing) = std::fs::read_to_string(unit_path) {
-                let desired_rw = format!(
-                    "ReadWritePaths=-{} -{} -/etc/systemd/system -/usr/local/bin -/usr/local/share/xray -/etc/nginx -/etc/xray -/etc/ssl/dmit -/etc/ssl/nodectl -/etc/nodectl-admin -/var/www -/var/log/xray -/var/lib/nodectl-geodata -/var/lib/nodectl-openlist -/var/lib/nodectl-openlist-files",
-                    app.store.config_dir.display(),
-                    app.store.state_dir.display()
-                );
-                let updated: String = existing
-                    .lines()
-                    .map(|line| {
-                        if line.starts_with("ReadWritePaths=") {
-                            desired_rw.as_str()
-                        } else {
-                            line
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    + "\n";
-                if updated != existing {
-                    let _ = app
+            let existing = std::fs::read_to_string(unit_path).ok();
+            let exec_line = existing
+                .as_deref()
+                .and_then(|raw| {
+                    raw.lines()
+                        .find(|l| l.trim_start().starts_with("ExecStart="))
+                })
+                .unwrap_or_default();
+            let exe =
+                std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/local/bin/nodectl"));
+            let listen = parse_exec_flag(exec_line, "--listen")
+                .unwrap_or_else(|| "127.0.0.1:9080".to_owned());
+            let origin_arg =
+                parse_exec_flag(exec_line, "--origin").unwrap_or_else(|| "same-host".to_owned());
+            let tls_cert = parse_exec_flag(exec_line, "--tls-cert");
+            let tls_key = parse_exec_flag(exec_line, "--tls-key");
+
+            // Always re-render the full nodectl-admin.service unit on upgrade so legacy
+            // ProtectSystem=strict units are healed automatically without manual SSH edits.
+            let healed_unit = app.render_admin_service_unit(&AdminUnitSpec {
+                nodectl_binary: exe.display().to_string(),
+                config_dir: app.store.config_dir.display().to_string(),
+                state_dir: app.store.state_dir.display().to_string(),
+                static_dir: plan.asset_prefix.clone(),
+                listen,
+                origin_arg,
+                tls_cert,
+                tls_key,
+            });
+            if existing.as_deref() != Some(healed_unit.as_str()) {
+                app.provisioner
+                    .write_systemd_unit("nodectl-admin.service", &healed_unit)?;
+                app.systemd.daemon_reload()?;
+            }
+
+            // Refresh shared /nc/ Nginx CSP hashes when Nginx is serving the shared console.
+            if let Ok((cfg, _)) = app.store.load_raw_inputs()
+                && cfg.shared_console
+            {
+                let shared_path = std::path::Path::new("/etc/nodectl-admin/shared.d/console.conf");
+                let nginx_active = app
+                    .systemd
+                    .status("nginx")
+                    .map(|s| s.active_state == "active")
+                    .unwrap_or(false);
+                if shared_path.is_file() || nginx_active {
+                    let shared_conf = app.render_shared_nginx_conf(
+                        &cfg.node.domain,
+                        &plan.asset_prefix,
+                        &plan.csp_script_hashes,
+                    );
+                    if app
                         .provisioner
-                        .write_systemd_unit("nodectl-admin.service", &updated);
-                    let _ = app.systemd.daemon_reload();
+                        .install_host_file(shared_path, shared_conf.as_bytes(), 0o644)
+                        .is_ok()
+                        && nginx_active
+                    {
+                        // best-effort: reload nginx so updated CSP script hashes take effect.
+                        let _ = app.systemd.reload("nginx");
+                    }
                 }
             }
+
+            // best-effort: restart control plane and optional active companion daemons.
             let _ = app.systemd.restart("nodectl-admin");
-            let _ = app.systemd.restart("nodectl-share");
-            let _ = app.systemd.restart("nodectl-proxy-access");
+            for optional_svc in ["nodectl-share", "nodectl-proxy-access"] {
+                if app
+                    .systemd
+                    .status(optional_svc)
+                    .map(|s| s.active_state == "active")
+                    .unwrap_or(false)
+                {
+                    // best-effort: refresh already-active optional companion unit.
+                    let _ = app.systemd.restart(optional_svc);
+                }
+            }
         }
         println!(
             "nodectl {} upgraded (existing configuration and credentials preserved).",

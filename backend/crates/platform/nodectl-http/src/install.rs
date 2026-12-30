@@ -89,6 +89,11 @@ pub fn install_from_archive(
 }
 
 /// Render systemd unit for `nodectl-admin` from a typed `AdminUnitSpec`.
+///
+/// `nodectl-admin` is the root bare-metal host provisioner (invoking `apt-get`, `useradd`,
+/// `systemctl`, and writing operator-configured TLS/Nginx/Xray paths), so it intentionally
+/// omits `ProtectSystem=strict` / `NoNewPrivileges=true` / `PrivateTmp=true` while isolating
+/// network exposure to `127.0.0.1:9080` in production mode behind Nginx TLS 1.3.
 pub fn render_admin_service_unit(spec: &AdminUnitSpec) -> String {
     let tls_args = match (&spec.tls_cert, &spec.tls_key) {
         (Some(c), Some(k)) => format!(" --tls-cert {c} --tls-key {k}"),
@@ -105,10 +110,6 @@ Type=simple
 ExecStart={bin} --config-dir {cfg} --state-dir {state} admin serve --origin {origin} --listen {listen} --static-dir {static_dir}{tls_args}
 Restart=on-failure
 RestartSec=2
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ReadWritePaths=-{cfg} -{state} -/etc/systemd/system -/usr/local/bin -/usr/local/share/xray -/etc/nginx -/etc/xray -/etc/ssl/dmit -/etc/ssl/nodectl -/etc/nodectl-admin -/var/www -/var/log/xray -/var/lib/nodectl-geodata -/var/lib/nodectl-openlist -/var/lib/nodectl-openlist-files
 
 [Install]
 WantedBy=multi-user.target
@@ -120,6 +121,18 @@ WantedBy=multi-user.target
         listen = spec.listen,
         static_dir = spec.static_dir,
     )
+}
+
+/// Compute inline `<script>` SHA-256 CSP hashes directly from an installed static console directory.
+pub fn compute_static_dir_csp_hashes(root: &Path) -> Vec<String> {
+    let mut files = BTreeMap::new();
+    for name in ["200.html", "index.html", "404.html"] {
+        let p = root.join(name);
+        if let Ok(bytes) = std::fs::read(&p) {
+            files.insert(name.to_owned(), bytes);
+        }
+    }
+    compute_html_script_csp_hashes(&files).unwrap_or_default()
 }
 
 #[derive(Clone, Debug)]
@@ -189,10 +202,24 @@ pub fn render_shared_nginx_conf(
 location ^~ /nc/api/ {{
     if ($ssl_server_name != "{expected_host}") {{ return 421; }}
     if ($host != "{expected_host}") {{ return 421; }}
-    limit_req zone=nc_requests burst=20 nodelay;
+    limit_req zone=nc_requests burst=40 nodelay;
     client_max_body_size 128k;
+    proxy_http_version 1.1;
     proxy_pass http://127.0.0.1:9080;
-    proxy_read_timeout 120s;
+    proxy_read_timeout 300s;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Real-IP $remote_addr;
+}}
+
+location ^~ /admin/api/ {{
+    if ($ssl_server_name != "{expected_host}") {{ return 421; }}
+    if ($host != "{expected_host}") {{ return 421; }}
+    limit_req zone=nc_requests burst=40 nodelay;
+    client_max_body_size 128k;
+    proxy_http_version 1.1;
+    proxy_pass http://127.0.0.1:9080;
+    proxy_read_timeout 300s;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header X-Real-IP $remote_addr;
@@ -200,6 +227,25 @@ location ^~ /nc/api/ {{
 
 location = /nc {{
     return 301 /nc/;
+}}
+
+location = /nc/200.html {{
+    if ($ssl_server_name != "{expected_host}") {{ return 421; }}
+    if ($host != "{expected_host}") {{ return 421; }}
+    alias {static_root}/200.html;
+    add_header Content-Security-Policy "{csp}" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Cache-Control "no-store" always;
+}}
+
+location ^~ /nc/_nuxt/ {{
+    if ($ssl_server_name != "{expected_host}") {{ return 421; }}
+    if ($host != "{expected_host}") {{ return 421; }}
+    alias {static_root}/_nuxt/;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
 }}
 
 location ^~ /nc/ {{
@@ -211,7 +257,7 @@ location ^~ /nc/ {{
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Cache-Control "no-store" always;
-    try_files $uri $uri/ /nc/200.html =404;
+    try_files $uri $uri/ /nc/200.html;
 }}
 "#
     )
@@ -237,8 +283,25 @@ mod tests {
             "/usr/local/share/nodectl-admin/current",
             &hashes,
         );
-        assert!(conf.contains("try_files $uri $uri/ /nc/200.html =404;"));
+        assert!(conf.contains("location = /nc/200.html"));
+        assert!(conf.contains("try_files $uri $uri/ /nc/200.html;"));
+        assert!(!conf.contains("/nc/200.html =404"));
         assert!(conf.contains(&hashes[0]));
+
+        let unit = render_admin_service_unit(&AdminUnitSpec {
+            nodectl_binary: "/usr/local/bin/nodectl".into(),
+            config_dir: "/etc/dmit-node".into(),
+            state_dir: "/var/lib/dmit-node".into(),
+            static_dir: "/usr/local/share/nodectl-admin/current".into(),
+            listen: "127.0.0.1:9080".into(),
+            origin_arg: "same-host".into(),
+            tls_cert: None,
+            tls_key: None,
+        });
+        assert!(!unit.contains("ProtectSystem=strict"));
+        assert!(!unit.contains("PrivateTmp=true"));
+        assert!(!unit.contains("NoNewPrivileges=true"));
+        assert!(unit.contains("--listen 127.0.0.1:9080"));
     }
 
     #[test]

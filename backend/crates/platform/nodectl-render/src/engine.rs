@@ -446,7 +446,7 @@ pub fn render_files(
     };
     if c.shared_console {
         share_limit.push_str(
-            "\n    limit_req_zone $binary_remote_addr zone=nc_requests:1m rate=2r/s;\n    limit_req_zone $binary_remote_addr zone=nc_login:1m rate=10r/m;",
+            "\n    limit_req_zone $binary_remote_addr zone=nc_requests:1m rate=10r/s;\n    limit_req_zone $binary_remote_addr zone=nc_login:1m rate=10r/m;",
         );
         fragments
             .server_locations
@@ -619,12 +619,16 @@ pub fn render_files(
             "systemd/nginx.service",
             include_str!("../templates/nginx.service.tpl"),
         ),
-        (
-            "systemd/usque-warp.service",
-            include_str!("../templates/usque-warp.service.tpl"),
-        ),
     ] {
         files.insert(name.into(), render_template(tpl, &vars)?.into_bytes());
+    }
+
+    if c.warp.enabled {
+        files.insert(
+            "systemd/usque-warp.service".into(),
+            render_template(include_str!("../templates/usque-warp.service.tpl"), &vars)?
+                .into_bytes(),
+        );
     }
 
     for contributor in contributors {
@@ -728,12 +732,22 @@ mod tests {
             vless: None,
             upstreams: Default::default(),
         };
-        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let validated = ValidatedConfig::try_new(cfg.clone(), secrets.clone()).unwrap();
         let a = render_files(&validated, &[], TEMPLATE_VERSION).unwrap();
         let b = render_files(&validated, &[], TEMPLATE_VERSION).unwrap();
         assert_eq!(a, b);
         assert!(a.contains_key("nginx.conf"));
         assert!(a.contains_key("xray.json"));
         assert!(a.contains_key("clients/profiles.json"));
+        assert!(
+            !a.contains_key("systemd/usque-warp.service"),
+            "usque-warp.service must not be emitted when warp.enabled is false"
+        );
+
+        let mut with_warp = cfg;
+        with_warp.warp.enabled = true;
+        let validated_warp = ValidatedConfig::try_new(with_warp, secrets).unwrap();
+        let w = render_files(&validated_warp, &[], TEMPLATE_VERSION).unwrap();
+        assert!(w.contains_key("systemd/usque-warp.service"));
     }
 }

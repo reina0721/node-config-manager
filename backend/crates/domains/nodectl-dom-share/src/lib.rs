@@ -193,7 +193,7 @@ impl RenderContributor for ShareDomain {
         ctx: &RenderContext<'_>,
         files: &mut BTreeMap<String, Vec<u8>>,
     ) -> Result<(), DomainError> {
-        if ctx.validated.config().distribution.is_some() {
+        if ctx.validated.config().distributes() {
             files.insert(
                 "systemd/nodectl-share.service".into(),
                 SHARE_SERVICE_TPL.to_vec(),
@@ -241,5 +241,8 @@ mod tests {
         ShareDomain::revoke_token(&store).unwrap();
         assert!(!ShareDomain::verify_token(&store, &token));
         assert!(ShareDomain::reveal_token(&store).is_err());
+
+        let tpl = String::from_utf8_lossy(SHARE_SERVICE_TPL);
+        assert!(tpl.contains("Group=www-data"));
     }
 }

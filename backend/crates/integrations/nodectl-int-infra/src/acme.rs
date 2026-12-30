@@ -331,6 +331,71 @@ impl InfraDnsTlsProvisioner {
             },
         }
     }
+    fn probe_nginx_h3(&self) -> DnsPreflightCheck {
+        let bin = if Path::new("/usr/sbin/nginx").is_file() {
+            "/usr/sbin/nginx"
+        } else {
+            "nginx"
+        };
+        match self
+            .runner
+            .run(&CommandSpec::new(bin, ["-V"]).with_allow_non_zero(true))
+        {
+            Ok(out) if out.exit_code == 0 => {
+                let combined = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                if combined.contains("http_v2_module") && combined.contains("http_v3_module") {
+                    DnsPreflightCheck {
+                        name: "nginx".into(),
+                        ok: true,
+                        detail: Some("HTTP/2 + HTTP/3 ready".into()),
+                    }
+                } else {
+                    DnsPreflightCheck {
+                        name: "nginx".into(),
+                        ok: false,
+                        detail: Some("missing http_v3_module (auto-upgrade via nginx.org)".into()),
+                    }
+                }
+            }
+            _ => DnsPreflightCheck {
+                name: "nginx".into(),
+                ok: false,
+                detail: Some("auto-install official nginx.org (HTTP/3)".into()),
+            },
+        }
+    }
+
+    fn probe_xray(&self) -> DnsPreflightCheck {
+        let xray_bin = Path::new("/usr/local/bin/xray");
+        if xray_bin.is_file()
+            && let Ok(out) = self.runner.run(
+                &CommandSpec::new("/usr/local/bin/xray", ["version"]).with_allow_non_zero(true),
+            )
+            && out.exit_code == 0
+        {
+            let first_line = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()
+                .map(|s| truncate_chars(s.trim(), 80));
+            return DnsPreflightCheck {
+                name: "xray".into(),
+                ok: true,
+                detail: first_line,
+            };
+        }
+        DnsPreflightCheck {
+            name: "xray".into(),
+            ok: false,
+            detail: Some(format!(
+                "auto-install locked xray {}",
+                versions_lock().version("xray").unwrap_or("pinned")
+            )),
+        }
+    }
 }
 
 impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
@@ -353,7 +418,8 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
             self.probe_tool("curl", &["--version"]),
             self.probe_tool("tar", &["--version"]),
             self.probe_tool("openssl", &["version"]),
-            self.probe_tool("nginx", &["-v"]),
+            self.probe_nginx_h3(),
+            self.probe_xray(),
             DnsPreflightCheck {
                 name: "acme.sh".into(),
                 ok: acme_bin.is_file(),
@@ -493,7 +559,10 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
 
         // Step 4: Issue multi-SAN EC-256 certificate via Cloudflare DNS-01
         on_step("issue_cert", JobStepStatus::Running, None);
-        private_dir(cert_dir)?;
+        if let Err(err) = private_dir(cert_dir) {
+            on_step("issue_cert", JobStepStatus::Failed, Some(&err.detail));
+            return Err(err);
+        }
         let fullchain = cert_dir.join("fullchain.pem");
         let privkey = cert_dir.join("privkey.pem");
         let fullchain_s = fullchain
@@ -631,7 +700,10 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         on_step("install_acme", JobStepStatus::Done, Some(acme_bin_s));
 
         on_step("issue_cert", JobStepStatus::Running, None);
-        private_dir(cert_dir)?;
+        if let Err(err) = private_dir(cert_dir) {
+            on_step("issue_cert", JobStepStatus::Failed, Some(&err.detail));
+            return Err(err);
+        }
         let fullchain = cert_dir.join("fullchain.pem");
         let privkey = cert_dir.join("privkey.pem");
         let fullchain_s = fullchain
@@ -717,5 +789,104 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         }
         on_step("verify_cert", JobStepStatus::Done, Some("verified >= 24h"));
         Ok(format!("HTTP-01 TLS issued for {domain}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct FakeRunner {
+        nginx_v: String,
+    }
+
+    impl ProcessRunner for FakeRunner {
+        fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, DomainError> {
+            if spec.program.ends_with("nginx") {
+                return Ok(CommandOutput {
+                    exit_code: 0,
+                    stdout: Vec::new(),
+                    stderr: self.nginx_v.as_bytes().to_vec(),
+                });
+            }
+            Ok(CommandOutput {
+                exit_code: 0,
+                stdout: b"ok 1.0\n".to_vec(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn preflight_detects_missing_http3_and_includes_xray() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prov = InfraDnsTlsProvisioner::new(
+            Arc::new(FakeRunner {
+                nginx_v: "nginx version: nginx/1.22.1\nconfigure arguments: --with-http_v2_module"
+                    .into(),
+            }),
+            tmp.path().join("acme"),
+        );
+        let checks = prov.preflight_checks();
+        let nginx = checks.iter().find(|c| c.name == "nginx").unwrap();
+        assert!(!nginx.ok);
+        assert!(
+            nginx
+                .detail
+                .as_deref()
+                .unwrap_or("")
+                .contains("http_v3_module")
+        );
+        assert!(checks.iter().any(|c| c.name == "xray"));
+    }
+
+    #[test]
+    fn preflight_passes_nginx_when_h2_and_h3_modules_present() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prov = InfraDnsTlsProvisioner::new(
+            Arc::new(FakeRunner {
+                nginx_v: "nginx version: nginx/1.28.0\nconfigure arguments: --with-http_v2_module --with-http_v3_module".into(),
+            }),
+            tmp.path().join("acme"),
+        );
+        let checks = prov.preflight_checks();
+        let nginx = checks.iter().find(|c| c.name == "nginx").unwrap();
+        assert!(nginx.ok);
+    }
+
+    #[test]
+    fn http01_reports_issue_cert_failed_when_cert_dir_is_regular_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let acme_home = tmp.path().join("acme");
+        fs::create_dir_all(&acme_home).unwrap();
+        fs::write(acme_home.join("acme.sh"), b"#!/bin/sh\n").unwrap();
+        let blocking_file = tmp.path().join("not-a-dir");
+        fs::write(&blocking_file, b"x").unwrap();
+
+        let prov = InfraDnsTlsProvisioner::new(
+            Arc::new(FakeRunner {
+                nginx_v: String::new(),
+            }),
+            acme_home,
+        );
+        let steps: Mutex<Vec<(String, JobStepStatus)>> = Mutex::new(Vec::new());
+        let observer = |id: &str, st: JobStepStatus, _detail: Option<&str>| {
+            steps.lock().unwrap().push((id.to_owned(), st));
+        };
+        let err = prov
+            .provision_http01_stepwise("node.example.com", &blocking_file, None, &observer)
+            .unwrap_err();
+        assert!(matches!(
+            err.code,
+            ErrorCode::IoError | ErrorCode::PolicyViolation
+        ));
+        assert!(
+            steps
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, st)| id == "issue_cert" && *st == JobStepStatus::Failed)
+        );
     }
 }

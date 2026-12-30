@@ -233,6 +233,40 @@ pub trait HostProvisionerPort: Send + Sync {
     ) -> Result<(), DomainError>;
 
     fn write_systemd_unit(&self, unit_name: &str, content: &str) -> Result<(), DomainError>;
+
+    /// Ensure host runtime user (`xray_user`), group (`nginx_user`), log/web/config directories,
+    /// and default landing page exist with required ownership and permissions.
+    fn ensure_runtime_prerequisites(&self, _config: &Config) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    /// Ensure a catch-all IP TLS certificate (`fullchain.pem` + `privkey.pem`) exists in
+    /// `config.tls.ip_cert_dir` so Nginx `default_server` always passes `nginx -t`.
+    fn ensure_ip_tls_cert(&self, _config: &Config) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    /// Atomically install a host configuration file (creating parent directories if needed)
+    /// and apply the requested Unix permission mode (e.g. `0o644` for Nginx, `0o600` for Xray).
+    fn install_host_file(
+        &self,
+        _path: &std::path::Path,
+        _content: &[u8],
+        _mode: u32,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    /// Schedule a detached `systemd-run` port-443 cutover transitioning `nodectl-admin` from
+    /// bootstrap HTTPS to loopback (`127.0.0.1:9080`) and activating Nginx, with automatic
+    /// rollback to `backup_unit_content` if Nginx fails to start.
+    fn schedule_port_cutover(
+        &self,
+        _backup_unit_content: &str,
+        _new_admin_unit: &str,
+    ) -> Result<(), DomainError> {
+        Ok(())
+    }
 }
 
 /// Narrow integration port for DNS record synchronization (Cloudflare) and ACME TLS issuance.
