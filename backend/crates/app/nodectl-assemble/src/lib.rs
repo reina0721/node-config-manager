@@ -527,6 +527,15 @@ impl Assembly {
     }
 
     #[cfg(feature = "http-platform")]
+    pub fn render_admin_service_unit_for_version(
+        &self,
+        spec: &AdminUnitSpec,
+        notify_capable: bool,
+    ) -> String {
+        nodectl_http::render_admin_service_unit_for_version(spec, notify_capable)
+    }
+
+    #[cfg(feature = "http-platform")]
     pub fn render_shared_nginx_conf(
         &self,
         expected_host: &str,

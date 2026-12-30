@@ -9,6 +9,8 @@ pub struct ConfigPresetDefaultsRequest {
     pub apply: bool,
     #[serde(default)]
     pub confirm: Option<String>,
+    #[serde(default)]
+    pub expected_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]

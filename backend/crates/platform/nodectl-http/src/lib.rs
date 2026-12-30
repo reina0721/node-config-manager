@@ -35,7 +35,7 @@ pub use http_policy::{MAX_API_BODY_BYTES, error_response, security_headers};
 pub use install::{
     ConsoleInstallPlan, DEFAULT_ADMIN_STATIC_ROOT, compute_html_script_csp_hashes,
     compute_static_dir_csp_hashes, install_from_archive, render_admin_service_unit,
-    render_shared_nginx_conf,
+    render_admin_service_unit_for_version, render_shared_nginx_conf,
 };
 pub use jobs::{JobRecord, JobRunner, PlanCache, StagedPlan};
 pub use platform::{

@@ -117,9 +117,21 @@ pub fn publish_console_from_archive(
 /// omits `ProtectSystem=strict` / `NoNewPrivileges=true` / `PrivateTmp=true` while isolating
 /// network exposure to `127.0.0.1:9080` in production mode behind Nginx TLS 1.3.
 pub fn render_admin_service_unit(spec: &AdminUnitSpec) -> String {
+    render_admin_service_unit_for_version(spec, true)
+}
+
+/// Render systemd unit for `nodectl-admin`, toggling `Type=notify` (`v0.24.0+`) vs
+/// downgrade-safe `Type=simple` (`< v0.24.0`) so downgrades never stall on the 90s
+/// systemd readiness timeout.
+pub fn render_admin_service_unit_for_version(spec: &AdminUnitSpec, notify_capable: bool) -> String {
     let tls_args = match (&spec.tls_cert, &spec.tls_key) {
         (Some(c), Some(k)) => format!(" --tls-cert {c} --tls-key {k}"),
         _ => String::new(),
+    };
+    let service_type_block = if notify_capable {
+        "Type=notify\nNotifyAccess=main\nWatchdogSec=30s"
+    } else {
+        "Type=simple"
     };
     format!(
         r#"[Unit]
@@ -128,9 +140,7 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=notify
-NotifyAccess=main
-WatchdogSec=30s
+{service_type_block}
 ExecStart={bin} --config-dir {cfg} --state-dir {state} admin serve --origin {origin} --listen {listen} --static-dir {static_dir}{tls_args}
 Restart=on-failure
 RestartSec=2

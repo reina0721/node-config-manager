@@ -1281,6 +1281,10 @@ mod tests {
     use std::sync::Mutex;
 
     fn sample_validated(domain: &str) -> ValidatedConfig {
+        sample_validated_with_nginx(domain, "/nonexistent/nginx")
+    }
+
+    fn sample_validated_with_nginx(domain: &str, nginx_binary: &str) -> ValidatedConfig {
         let mut fp = BTreeMap::new();
         fp.insert("chrome".into(), 5);
         let cfg = Config {
@@ -1326,7 +1330,7 @@ mod tests {
             },
             runtime: Runtime {
                 xray_binary: "/nonexistent/xray".into(),
-                nginx_binary: "/nonexistent/nginx".into(),
+                nginx_binary: nginx_binary.into(),
                 usque_binary: "/nonexistent/usque".into(),
                 xray_user: "xray".into(),
                 nginx_user: "www-data".into(),
@@ -1845,8 +1849,15 @@ mod tests {
     fn simulated_sigkill_crash_mid_apply_recovers_byte_for_byte_to_prev_release() {
         let tmp = tempfile::tempdir().unwrap();
         let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let fake_nginx_str = if cfg!(target_os = "linux") {
+            let fake_nginx = tmp.path().join("fake-nginx");
+            fs::write(&fake_nginx, b"").unwrap();
+            fake_nginx.display().to_string()
+        } else {
+            "/nonexistent/nginx".to_owned()
+        };
 
-        let v1 = sample_validated("stable.example.com");
+        let v1 = sample_validated_with_nginx("stable.example.com", &fake_nginx_str);
         store.save_inputs(&v1).unwrap();
         let v1_toml = fs::read(store.config_dir.join("node.toml")).unwrap();
         let v1_sec = serde_json::to_vec_pretty(v1.secrets()).unwrap();
@@ -1888,7 +1899,7 @@ mod tests {
         // Stage candidate v2 and simulate a hard SIGKILL crash midway through `apply`:
         // `transaction.json` was written, `/etc/xray/config.json`, `/etc/nginx/nginx.conf`,
         // `console.conf`, and a new `usque-cn.service` were partially written to disk before death!
-        let v2 = sample_validated("crashed-v2.example.com");
+        let v2 = sample_validated_with_nginx("crashed-v2.example.com", &fake_nginx_str);
         let tmp_v2 =
             ReleaseStore::new(tmp.path().join("tmp-crash-cfg"), tmp.path().join("state")).unwrap();
         tmp_v2.save_inputs(&v2).unwrap();
