@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { HighSecSessionBanner } from '~/platform/auth'
 import { useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
@@ -12,14 +12,36 @@ import {
   DkKeyValue,
   DkWorkPage,
 } from '~/ui'
-import { fetchPresets } from '../../api/configApi.ts'
+import { fetchNodeConfig, fetchPresets } from '../../api/configApi.ts'
 import PresetDefaultsDialog from '../../components/PresetDefaultsDialog.vue'
 
 const { t } = useConsoleI18n()
 const query = useScopedQuery({ queryKey: ['nodectl', 'config', 'presets'], queryFn: fetchPresets })
+const configQuery = useScopedQuery({ queryKey: ['nodectl', 'config'], queryFn: fetchNodeConfig })
+
+const activePresetId = computed(() => configQuery.data.value?.preset ?? null)
 
 const selectedPreset = ref<{ id: string; name: string } | null>(null)
 const dialogOpen = ref(false)
+
+const KNOWN_PRESET_IDS = new Set(['dmit', 'generic'])
+
+function presetDisplayName(preset: { id: string; display_name: string }): string {
+  return KNOWN_PRESET_IDS.has(preset.id)
+    ? t(`config.presets.catalog.${preset.id}.name`)
+    : preset.display_name
+}
+
+function presetSummary(preset: { id: string; summary: string }): string {
+  return KNOWN_PRESET_IDS.has(preset.id)
+    ? t(`config.presets.catalog.${preset.id}.summary`)
+    : preset.summary
+}
+
+function isPresetActive(preset: { id: string; default_active: boolean }): boolean {
+  if (activePresetId.value) return activePresetId.value === preset.id
+  return preset.default_active
+}
 
 function openApplyDialog(id: string, name: string) {
   selectedPreset.value = { id, name }
@@ -51,15 +73,15 @@ function openApplyDialog(id: string, name: string) {
       show-progress
       @retry="query.refetch()"
     >
-      <DkGrid v-if="query.data.value" :columns="2" gap="md">
+      <DkGrid v-if="query.data.value" :cols="2" gap="md">
         <DkElevatedCard v-for="preset in query.data.value.presets" :key="preset.id">
           <div class="nc-preset-head">
-            <h2>{{ preset.display_name }}</h2>
-            <DkBadge :tone="preset.default_active ? 'success' : 'neutral'" size="sm">
-              {{ preset.default_active ? t('config.presets.defaultBadge') : preset.id }}
+            <h2>{{ presetDisplayName(preset) }}</h2>
+            <DkBadge :tone="isPresetActive(preset) ? 'success' : 'neutral'" size="sm">
+              {{ isPresetActive(preset) ? t('config.presets.activeBadge') : preset.id }}
             </DkBadge>
           </div>
-          <p class="nc-preset-summary">{{ preset.summary }}</p>
+          <p class="nc-preset-summary">{{ presetSummary(preset) }}</p>
           <DkKeyValue
             :columns="2"
             :items="[
@@ -71,12 +93,12 @@ function openApplyDialog(id: string, name: string) {
           />
           <div class="nc-preset-actions">
             <DkButton
-              variant="filled"
+              :variant="isPresetActive(preset) ? 'tonal' : 'filled'"
               size="sm"
-              icon="sparkles"
-              @click="openApplyDialog(preset.id, preset.display_name)"
+              :icon="isPresetActive(preset) ? 'check' : 'sparkles'"
+              @click="openApplyDialog(preset.id, presetDisplayName(preset))"
             >
-              {{ t('config.presets.applyOneClick') }}
+              {{ isPresetActive(preset) ? t('config.presets.activeButton') : t('config.presets.switchAndApply') }}
             </DkButton>
           </div>
         </DkElevatedCard>

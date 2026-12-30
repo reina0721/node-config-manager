@@ -22,6 +22,8 @@
       "description": "查看 nginx、xray、usque、nodectl-share 以及伴生服务的实时单元状态与 journalctl 日志。",
       "groupTitle": "受管 Systemd 服务",
       "unitMeta": "状态：{active} ({sub}) · 开机自启：{enabled}",
+      "unitBootMeta": "开机自启：{enabled}",
+      "unitSubMeta": "子状态：{sub} · 开机自启：{enabled}",
       "logsAction": "日志",
       "logsDrawerTitle": "服务日志 · {name}",
       "logsEmptyTitle": "暂无日志输出",

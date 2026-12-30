@@ -524,14 +524,6 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
       >
         {{ t('config.node.applyPresetDefaults') }}
       </DkButton>
-      <DkSegmentedControl
-        v-if="activeView === 'editor'"
-        v-model="editorMode"
-        name="config-editor-mode"
-        hide-label
-        :label="t('config.node.editorModeLabel')"
-        :options="modeOptions"
-      />
       <DkButton variant="tonal" size="sm" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
         {{ t('config.common.refresh') }}
       </DkButton>
@@ -555,7 +547,19 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
           :description="t('config.node.staleRevisionBanner')"
         />
 
-        <DkTabs v-model="activeView" :items="viewTabs" :label="t('config.node.title')" />
+        <div class="nc-view-toolbar">
+          <DkTabs v-model="activeView" :items="viewTabs" :label="t('config.node.title')" />
+          <div class="nc-view-toolbar__right">
+            <DkSegmentedControl
+              v-if="activeView === 'editor'"
+              v-model="editorMode"
+              name="config-editor-mode"
+              hide-label
+              :label="t('config.node.editorModeLabel')"
+              :options="modeOptions"
+            />
+          </div>
+        </div>
 
         <!-- VIEW 1: EDITOR (Master-Detail 13 sections OR Editable Raw JSON) -->
         <template v-if="activeView === 'editor'">
@@ -713,18 +717,37 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
 
         <DkStickyActionBar :visible="isDirty || Boolean(previewResult)">
           <template #summary>
-            <span>{{ previewResult ? t('config.node.pendingApplySummary', { count: previewResult.changes.length }) : t('config.node.unsavedSummary', { count: localDiffs.length }) }}</span>
+            <span>
+              {{
+                previewResult
+                  ? t('config.node.pendingApplySummary', { count: previewResult.changes.length })
+                  : activeView === 'editor'
+                    ? t('config.node.unsavedEditorSummary', { count: localDiffs.length })
+                    : t('config.node.unsavedSummary', { count: localDiffs.length })
+              }}
+            </span>
           </template>
           <template #actions>
             <DkButton variant="tonal" :disabled="busy" @click="resetDraft">
               {{ t('config.node.reset') }}
             </DkButton>
-            <DkButton variant="tonal" :loading="busy" @click="onPreview">
-              {{ t('config.node.previewButton') }}
+            <DkButton
+              v-if="!previewResult"
+              variant="filled"
+              icon="git-branch"
+              :loading="busy"
+              @click="onPreview"
+            >
+              {{ t('config.node.previewAndApplyButton') }}
             </DkButton>
-            <DkButton variant="filled" :disabled="!previewResult" :loading="busy" @click="applyDialogOpen = true">
-              {{ t('config.node.applyButton') }}
-            </DkButton>
+            <template v-else>
+              <DkButton variant="tonal" :loading="busy" @click="onPreview">
+                {{ t('config.node.previewButton') }}
+              </DkButton>
+              <DkButton variant="filled" :loading="busy" @click="applyDialogOpen = true">
+                {{ t('config.node.applyButton') }}
+              </DkButton>
+            </template>
           </template>
         </DkStickyActionBar>
 
@@ -785,6 +808,20 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+.nc-view-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  min-block-size: 44px;
+}
+.nc-view-toolbar__right {
+  display: flex;
+  align-items: center;
+  margin-inline-start: auto;
+  flex-shrink: 0;
 }
 .nc-master-controls {
   display: flex;

@@ -35,6 +35,12 @@ useOverlaySafetyGuard()
 
 const runtimeConfig = useRuntimeConfig()
 const CONSOLE_VERSION = String(runtimeConfig.public.consoleVersion || 'v0.0.0')
+const basePrefix = computed(() => String(runtimeConfig.app.baseURL || '/').replace(/\/+$/, ''))
+
+function withBase(path: string): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`
+  return basePrefix.value ? `${basePrefix.value}${normalized}` : normalized
+}
 
 const route = useRoute()
 const router = useRouter()
@@ -125,14 +131,33 @@ const groupedNav = computed(() => {
 })
 
 function isActiveRoute(to: string): boolean {
-  if (to === '/') return route.path === '/'
-  return route.path === to || route.path.startsWith(`${to}/`)
+  const [targetPath = '/', targetQuery] = to.split('?')
+  if (targetPath === '/') return route.path === '/'
+  if (targetQuery) {
+    if (route.path !== targetPath) return false
+    const params = new URLSearchParams(targetQuery)
+    for (const [k, v] of params.entries()) {
+      const actual = route.query[k]
+      if (Array.isArray(actual) ? !actual.includes(v) : actual !== v) return false
+    }
+    return true
+  }
+  return route.path === targetPath || route.path.startsWith(`${targetPath}/`)
 }
 
 const activeGroup = computed(() =>
   groupedNav.value.find(group => group.items.some(item => isActiveRoute(item.to))),
 )
-const activeNavItem = computed(() => activeGroup.value?.items.find(item => isActiveRoute(item.to)))
+const activeNavItem = computed(() => {
+  const matches = activeGroup.value?.items.filter(item => isActiveRoute(item.to)) ?? []
+  if (matches.length <= 1) return matches[0]
+  return matches.toSorted((a, b) => {
+    const aHasQuery = a.to.includes('?') ? 1 : 0
+    const bHasQuery = b.to.includes('?') ? 1 : 0
+    if (aHasQuery !== bHasQuery) return bHasQuery - aHasQuery
+    return b.to.length - a.to.length
+  })[0]
+})
 
 const topbarCrumbs = computed<DkBreadcrumbItem[]>(() => {
   if (route.path.startsWith('/settings')) {
@@ -270,7 +295,7 @@ const availableUpdateTag = computed(() =>
     <aside class="dk-sidebar" :aria-label="t('shell.navigation')">
       <DkNavItem
         tone="brand"
-        href="/"
+        :href="withBase('/')"
         label="nodectl Console"
         :compact="sidebarCollapsed"
         class="dk-sidebar__brand"
@@ -297,25 +322,25 @@ const availableUpdateTag = computed(() =>
         <DkNavItem
           v-if="availableUpdateTag && hasVersionsRoute"
           tone="sidebar"
-          href="/operations/versions"
+          :href="withBase('/operations/versions')"
           :label="t('shell.updateAvailableBadge', { version: availableUpdateTag })"
           icon="download"
-          :active="route.path === '/operations/versions'"
+          :current="route.path === '/operations/versions'"
           :compact="sidebarCollapsed"
           @navigate="() => router.push('/operations/versions')"
         />
         <DkNavItem
           tone="sidebar"
-          href="/settings/appearance"
+          :href="withBase('/settings/appearance')"
           :label="t('shell.settings.title')"
           icon="sliders"
-          :active="route.path.startsWith('/settings')"
+          :current="route.path.startsWith('/settings')"
           :compact="sidebarCollapsed"
           @navigate="() => router.push('/settings/appearance')"
         />
         <DkNavItem
           tone="sidebar"
-          href="/login"
+          :href="withBase('/login')"
           :label="t('auth.signOut')"
           icon="log-out"
           :compact="sidebarCollapsed"

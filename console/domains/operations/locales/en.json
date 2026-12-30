@@ -22,6 +22,8 @@
       "description": "Inspect live unit health and journalctl logs for nginx, xray, usque, nodectl-share, and companion services.",
       "groupTitle": "Managed Systemd Units",
       "unitMeta": "State: {active} ({sub}) · Boot enabled: {enabled}",
+      "unitBootMeta": "Boot enabled: {enabled}",
+      "unitSubMeta": "Sub-state: {sub} · Boot enabled: {enabled}",
       "logsAction": "Logs",
       "logsDrawerTitle": "Service Logs · {name}",
       "logsEmptyTitle": "No log lines available",

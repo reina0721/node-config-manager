@@ -57,6 +57,18 @@ function serviceStateLabel(state: string): string {
   }
 }
 
+function serviceDescription(svc: { active_state: string; sub_state?: string | null; enabled: boolean }): string {
+  const enabledText = svc.enabled ? t('operations.common.yes') : t('operations.common.no')
+  const redundantSub = !svc.sub_state
+    || (svc.active_state === 'active' && svc.sub_state === 'running')
+    || (svc.active_state === 'inactive' && svc.sub_state === 'dead')
+    || svc.sub_state === svc.active_state
+  if (redundantSub) {
+    return t('operations.services.unitBootMeta', { enabled: enabledText })
+  }
+  return t('operations.services.unitSubMeta', { sub: svc.sub_state ?? '', enabled: enabledText })
+}
+
 async function confirmRestart() {
   if (!restartTarget.value) return
   const name = restartTarget.value
@@ -101,7 +113,7 @@ async function confirmRestart() {
             v-for="svc in query.data.value"
             :key="svc.name"
             :label="svc.name"
-            :description="t('operations.services.unitMeta', { active: svc.active_state, sub: svc.sub_state, enabled: svc.enabled ? t('operations.common.yes') : t('operations.common.no') })"
+            :description="serviceDescription(svc)"
           >
             <div class="nc-row-actions">
               <DkBadge :tone="svc.active ? 'success' : svc.active_state === 'failed' ? 'danger' : 'warning'" size="sm">

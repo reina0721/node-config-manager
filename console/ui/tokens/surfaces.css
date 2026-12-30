@@ -1,18 +1,18 @@
 /* Layer 1B: Zero-Chroma Neutral Surface Ladder & OKLab Semantic Tokens (1:1 aligned with palette.ts) */
 
 :root {
-  --md-sys-color-primary: #f06e8e;
+  --md-sys-color-primary: #3b82f6;
   --md-sys-color-on-primary: #ffffff;
-  --md-sys-color-primary-container: #fff0f2;
-  --md-sys-color-on-primary-container: #d05173;
+  --md-sys-color-primary-container: #e9f2ff;
+  --md-sys-color-on-primary-container: #2169da;
   --md-sys-color-secondary: #595959;
   --md-sys-color-on-secondary: #ffffff;
   --md-sys-color-secondary-container: #f0f0f0;
   --md-sys-color-on-secondary-container: #262626;
-  --md-sys-color-tertiary: #f06e8e;
+  --md-sys-color-tertiary: #3b82f6;
   --md-sys-color-on-tertiary: #ffffff;
-  --md-sys-color-tertiary-container: #fff0f2;
-  --md-sys-color-on-tertiary-container: #d05173;
+  --md-sys-color-tertiary-container: #e9f2ff;
+  --md-sys-color-on-tertiary-container: #2169da;
   --md-sys-color-error: #dc2626;
   --md-sys-color-on-error: #ffffff;
   --md-sys-color-error-container: #fef2f2;
@@ -29,17 +29,17 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-inverse-surface: #212121;
   --md-sys-color-inverse-on-surface: #fafafa;
-  --md-sys-color-inverse-primary: #f99caf;
+  --md-sys-color-inverse-primary: #77aafc;
   --md-sys-color-surface-container-lowest: #ffffff;
   --md-sys-color-surface-container-low: #f6f6f6;
   --md-sys-color-surface-container: #f0f0f0;
   --md-sys-color-surface-container-high: #e8e8e8;
   --md-sys-color-surface-container-highest: #e0e0e0;
 
-  --dk-color-primary-hover: #f5849d;
-  --dk-color-primary-pressed: #d15f7b;
-  --dk-color-primary-strong: #d05173;
-  --dk-color-primary-soft: #fff0f2;
+  --dk-color-primary-hover: #5895f9;
+  --dk-color-primary-pressed: #3270d6;
+  --dk-color-primary-strong: #2169da;
+  --dk-color-primary-soft: #e9f2ff;
 
   /* Semantic status accents */
   --dk-security-container: #fef3c7;
@@ -97,18 +97,18 @@
 }
 
 :root[data-theme='dark'] {
-  --md-sys-color-primary: #f06e8e;
+  --md-sys-color-primary: #4d94ff;
   --md-sys-color-on-primary: #ffffff;
-  --md-sys-color-primary-container: #3c272b;
-  --md-sys-color-on-primary-container: #f896aa;
+  --md-sys-color-primary-container: #222d3e;
+  --md-sys-color-on-primary-container: #7db1ff;
   --md-sys-color-secondary: #a3a3a3;
   --md-sys-color-on-secondary: #1a1a1a;
   --md-sys-color-secondary-container: #2a2a2a;
   --md-sys-color-on-secondary-container: #e5e5e5;
-  --md-sys-color-tertiary: #f06e8e;
+  --md-sys-color-tertiary: #4d94ff;
   --md-sys-color-on-tertiary: #ffffff;
-  --md-sys-color-tertiary-container: #3c272b;
-  --md-sys-color-on-tertiary-container: #f896aa;
+  --md-sys-color-tertiary-container: #222d3e;
+  --md-sys-color-on-tertiary-container: #7db1ff;
   --md-sys-color-error: #f87171;
   --md-sys-color-on-error: #450a0a;
   --md-sys-color-error-container: #3b1418;
@@ -125,17 +125,17 @@
   --md-sys-color-scrim: #000000;
   --md-sys-color-inverse-surface: #f5f5f5;
   --md-sys-color-inverse-on-surface: #1a1a1a;
-  --md-sys-color-inverse-primary: #f06e8e;
+  --md-sys-color-inverse-primary: #3b82f6;
   --md-sys-color-surface-container-lowest: #101010;
   --md-sys-color-surface-container-low: #151515;
   --md-sys-color-surface-container: #1c1c1c;
   --md-sys-color-surface-container-high: #222222;
   --md-sys-color-surface-container-highest: #2b2b2b;
 
-  --dk-color-primary-hover: #f4819b;
-  --dk-color-primary-pressed: #ca5c77;
-  --dk-color-primary-strong: #f896aa;
-  --dk-color-primary-soft: #3c272b;
+  --dk-color-primary-hover: #64a2ff;
+  --dk-color-primary-pressed: #407cd7;
+  --dk-color-primary-strong: #7db1ff;
+  --dk-color-primary-soft: #222d3e;
 
   --dk-sidebar-surface: var(--md-sys-color-surface-container-lowest);
   --dk-sidebar-hover: rgba(255, 255, 255, 0.055);

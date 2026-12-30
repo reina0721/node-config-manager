@@ -21,13 +21,27 @@ const icons: Record<NavGroup, string> = {
   system: 'shield-check',
 }
 
-const expanded = ref<NavGroup | null>(null)
+const expandedGroups = ref<Set<NavGroup>>(new Set())
 const flyout = ref<NavGroup | null>(null)
 
-watch([() => props.activeGroup, () => props.compact], () => {
-  expanded.value = props.activeGroup ?? null
-  flyout.value = null
+watch(() => props.activeGroup, (next) => {
+  if (next && !expandedGroups.value.has(next)) {
+    const copy = new Set(expandedGroups.value)
+    copy.add(next)
+    expandedGroups.value = copy
+  }
 }, { immediate: true })
+
+watch(() => props.compact, () => {
+  flyout.value = null
+})
+
+function toggleGroup(group: NavGroup) {
+  const copy = new Set(expandedGroups.value)
+  if (copy.has(group)) copy.delete(group)
+  else copy.add(group)
+  expandedGroups.value = copy
+}
 </script>
 
 <template>
@@ -65,10 +79,10 @@ watch([() => props.activeGroup, () => props.compact], () => {
           :icon="icons[section.group]"
           :label="section.label"
           :current="activeGroup === section.group"
-          :aria-expanded="expanded === section.group"
-          @click="expanded = expanded === section.group ? null : section.group"
+          :aria-expanded="expandedGroups.has(section.group)"
+          @click="toggleGroup(section.group)"
         />
-        <div v-show="expanded === section.group" class="dk-nav-group__links">
+        <div v-show="expandedGroups.has(section.group)" class="dk-nav-group__links">
           <SidebarNavLink
             v-for="item in section.items"
             :key="item.id"

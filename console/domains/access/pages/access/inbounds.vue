@@ -79,7 +79,7 @@ const inbounds = computed(() => {
       show-progress
       @retry="query.refetch()"
     >
-      <DkGrid :columns="3" gap="md">
+      <DkGrid :cols="3" gap="md">
         <DkSettingGroup
           v-for="item in inbounds"
           :key="item.id"
@@ -97,7 +97,7 @@ const inbounds = computed(() => {
               { key: 'weight', label: t('access.inbounds.weightLabel'), value: `${item.weight}%` },
             ]"
           />
-          <DkMeter :label="t('access.inbounds.trafficShareLabel', { weight: item.weight })" :value="item.weight" :max="100" />
+          <DkMeter :label="t('access.inbounds.trafficShareLabel', { weight: item.weight })" :value="item.weight" :value-text="`${item.weight}%`" :max="100" />
         </DkSettingGroup>
       </DkGrid>
 

@@ -64,6 +64,12 @@ withDefaults(
   gap: var(--dk-space-4, 16px);
 }
 
+@media (max-width: 1099px) {
+  .dk-grid--cols-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 700px) {
   .dk-grid--cols-2,
   .dk-grid--cols-3,

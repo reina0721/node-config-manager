@@ -71,6 +71,7 @@ withDefaults(
   display: flex;
   flex-direction: column;
   gap: 4px;
+  flex: 1 1 220px;
   min-inline-size: 0;
 }
 
@@ -114,6 +115,7 @@ withDefaults(
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .dk-setting-group__body {
