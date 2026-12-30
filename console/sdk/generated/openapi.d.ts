@@ -1326,6 +1326,7 @@ export interface components {
         ConfigPresetDefaultsRequest: {
             apply?: boolean;
             confirm?: string | null;
+            expected_revision?: string | null;
             preset: string;
         };
         ConfigPresetDefaultsResponse: {

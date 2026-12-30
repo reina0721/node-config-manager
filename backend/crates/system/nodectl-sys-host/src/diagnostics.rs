@@ -67,6 +67,11 @@ fn compiled_regex_rules() -> &'static [(Regex, &'static str)] {
                 "${1}[REDACTED]",
             ),
             (
+                Regex::new(r"(?im)^(\s*x-rescue-token\s*:\s*).+$")
+                    .expect("valid rescue token header regex"),
+                "${1}[REDACTED]",
+            ),
+            (
                 Regex::new(r#"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s;,"']+"#)
                     .expect("valid inline bearer regex"),
                 "${1}[REDACTED]",
@@ -84,6 +89,11 @@ fn compiled_regex_rules() -> &'static [(Regex, &'static str)] {
             (
                 Regex::new(r#"(?i)(x-share-token\s*[:=]\s*)[^\s;,"']+"#)
                     .expect("valid inline share token regex"),
+                "${1}[REDACTED]",
+            ),
+            (
+                Regex::new(r#"(?i)(x-rescue-token\s*[:=]\s*)[^\s;,"']+"#)
+                    .expect("valid inline rescue token regex"),
                 "${1}[REDACTED]",
             ),
             (
@@ -1891,5 +1901,18 @@ MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC
         assert!(suite.ok);
         assert_eq!(suite.results.len(), 1);
         assert!(suite.results[0].stdout.contains("0.0.0.0:443"));
+    }
+
+    #[test]
+    fn redacts_x_rescue_token_header_and_inline_values() {
+        let tmp = tempfile::tempdir().unwrap();
+        let redactor = SecretRedactor::collect(tmp.path(), tmp.path());
+        let sample =
+            "X-Rescue-Token: deadbeef1234567890\nlog line x-rescue-token=cafebabe9876543210 done\n";
+        let redacted = redactor.redact(sample);
+        assert!(!redacted.contains("deadbeef1234567890"));
+        assert!(!redacted.contains("cafebabe9876543210"));
+        assert!(redacted.contains("X-Rescue-Token: [REDACTED]"));
+        assert!(redacted.contains("x-rescue-token=[REDACTED]"));
     }
 }

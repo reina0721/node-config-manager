@@ -14,16 +14,21 @@ use axum::{
     routing::{get, post},
 };
 use nodectl_assemble::Assembly;
-use nodectl_kernel::DomainError;
+use nodectl_contracts::AdminUnitSpec;
+use nodectl_kernel::{DomainError, ErrorCode, fs_atomic::atomic_write};
 use nodectl_sys_host::rescue::{
-    RescueAuthError, RescueRateLimiter, load_rescue_config, now_unix_secs, rollback_previous_binary,
+    RescueAuthError, RescueRateLimiter, load_rescue_config, normalize_exe_path, now_unix_secs,
+    parse_version_triple, resolve_installed_binary_path, rollback_previous_binary,
 };
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 use tokio::net::TcpListener;
@@ -48,6 +53,23 @@ pub struct RescueServerState {
     pub app: Arc<Assembly>,
     pub rescue_config_path: PathBuf,
     pub rate_limiter: RescueRateLimiter,
+    pub upgrade_in_flight: AtomicBool,
+}
+
+struct UpgradeInFlightGuard(Arc<RescueServerState>);
+
+impl Drop for UpgradeInFlightGuard {
+    fn drop(&mut self) {
+        self.0.upgrade_in_flight.store(false, Ordering::Release);
+    }
+}
+
+fn parse_exec_flag(exec_line: &str, flag: &str) -> Option<String> {
+    let tokens: Vec<&str> = exec_line.split_whitespace().collect();
+    tokens
+        .windows(2)
+        .find(|w| w[0] == flag)
+        .map(|w| w[1].to_owned())
 }
 
 #[derive(Deserialize)]
@@ -207,13 +229,40 @@ async fn handle_upgrade(
     if let Err(resp) = authenticate_request(&state, peer.ip(), &headers) {
         return resp;
     }
+    if state
+        .upgrade_in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return domain_error_response(&DomainError::new(
+            ErrorCode::Conflict,
+            "a rescue upgrade is already in progress",
+        ));
+    }
+    let _in_flight_guard = UpgradeInFlightGuard(Arc::clone(&state));
     let app = Arc::clone(&state.app);
     let outcome = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, DomainError> {
-        let cleared_journals = if req.clear_dirty_journals {
+        let switch_marker = app.store.state_dir.join("admin/version-switch.json");
+        if switch_marker.exists() {
+            return Err(DomainError::new(
+                ErrorCode::Conflict,
+                "another version switch is already in progress (admin/version-switch.json exists)",
+            ));
+        }
+
+        let mut cleared_journals = if req.clear_dirty_journals {
             app.deploy.recover()?.cleared_journals
         } else {
             Vec::new()
         };
+        if req.clear_dirty_journals {
+            let shared_console_marker = app.store.state_dir.join("admin/shared-console.json");
+            if shared_console_marker.exists() {
+                std::fs::remove_file(&shared_console_marker)
+                    .map_err(|e| DomainError::io("remove admin/shared-console.json", e))?;
+                cleared_journals.push("admin/shared-console.json".to_owned());
+            }
+        }
 
         let raw_ver = req.version.trim();
         if raw_ver.is_empty() {
@@ -239,11 +288,65 @@ async fn handle_upgrade(
             .swap_binary_and_record_backup(&staged, &static_root)?;
         let plan = app.admin_install_archive(&staged.archive_path, &static_root, true)?;
         if cfg!(target_os = "linux") {
+            let snapshot_dir = app.store.state_dir.join("admin/rollback-snapshots");
+            let unit_path = Path::new("/etc/systemd/system/nodectl-admin.service");
+            let existing = std::fs::read_to_string(unit_path).ok();
+            let exec_line = existing
+                .as_deref()
+                .and_then(|raw| {
+                    raw.lines()
+                        .find(|l| l.trim_start().starts_with("ExecStart="))
+                })
+                .unwrap_or_default();
+            let listen = parse_exec_flag(exec_line, "--listen")
+                .unwrap_or_else(|| "127.0.0.1:9080".to_owned());
+            let origin_arg =
+                parse_exec_flag(exec_line, "--origin").unwrap_or_else(|| "same-host".to_owned());
+            let tls_cert = parse_exec_flag(exec_line, "--tls-cert");
+            let tls_key = parse_exec_flag(exec_line, "--tls-key");
+            let notify_capable =
+                parse_version_triple(&staged.target_version).is_none_or(|v| v >= (0, 24, 0));
+
+            if let Some(prev_unit) = existing.as_deref() {
+                let _ = std::fs::create_dir_all(&snapshot_dir);
+                atomic_write(
+                    &snapshot_dir.join("nodectl-admin.service"),
+                    prev_unit.as_bytes(),
+                )?;
+            }
+            let installed_bin = normalize_exe_path(receipt.installed_binary.clone());
+            let installed_bin_str = if installed_bin.as_os_str().is_empty() {
+                resolve_installed_binary_path().display().to_string()
+            } else {
+                installed_bin.display().to_string()
+            };
+            let healed_unit = app.render_admin_service_unit_for_version(
+                &AdminUnitSpec {
+                    nodectl_binary: installed_bin_str,
+                    config_dir: app.store.config_dir.display().to_string(),
+                    state_dir: app.store.state_dir.display().to_string(),
+                    static_dir: plan.asset_prefix.clone(),
+                    listen,
+                    origin_arg,
+                    tls_cert,
+                    tls_key,
+                },
+                notify_capable,
+            );
+            if existing.as_deref() != Some(healed_unit.as_str()) {
+                app.provisioner
+                    .write_systemd_unit("nodectl-admin.service", &healed_unit)?;
+            }
+
             let shared_path = Path::new("/etc/nodectl-admin/shared.d/console.conf");
             if shared_path.is_file()
                 && let Ok((cfg, _)) = app.store.load_raw_inputs()
                 && cfg.shared_console
             {
+                if let Ok(prev_conf) = std::fs::read(shared_path) {
+                    let _ = std::fs::create_dir_all(&snapshot_dir);
+                    atomic_write(&snapshot_dir.join("console.conf"), &prev_conf)?;
+                }
                 let shared_conf = app.render_shared_nginx_conf(
                     &cfg.node.domain,
                     &plan.asset_prefix,
@@ -292,8 +395,7 @@ async fn handle_rollback_binary(
     }
     let app = Arc::clone(&state.app);
     let outcome = tokio::task::spawn_blocking(move || {
-        let dest =
-            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/local/bin/nodectl"));
+        let dest = resolve_installed_binary_path();
         let static_root = PathBuf::from(Assembly::default_admin_static_root());
         rollback_previous_binary(
             Path::new("/usr/local/lib/nodectl/versions"),
@@ -327,12 +429,16 @@ async fn handle_logs(
     }
     let app = Arc::clone(&state.app);
     let outcome = tokio::task::spawn_blocking(move || {
+        let mut units = app.managed_systemd_units.clone();
+        if !units.iter().any(|u| u == "nodectl-rescue") {
+            units.push("nodectl-rescue".to_owned());
+        }
         app.host_diagnostics_port.read_logs(
             &query.source,
             query.lines.clamp(1, 500),
             &app.store.config_dir,
             &app.store.state_dir,
-            &app.managed_systemd_units,
+            &units,
         )
     })
     .await;
@@ -392,6 +498,7 @@ pub async fn serve_rescue(app: Assembly, rescue_config_path: PathBuf) -> anyhow:
         app: Arc::new(app),
         rescue_config_path,
         rate_limiter: RescueRateLimiter::default(),
+        upgrade_in_flight: AtomicBool::new(false),
     });
     let router = build_rescue_router(Arc::clone(&state));
 
@@ -433,6 +540,7 @@ mod tests {
             app: Arc::new(app),
             rescue_config_path: rescue_cfg_path,
             rate_limiter: RescueRateLimiter::default(),
+            upgrade_in_flight: AtomicBool::new(false),
         });
         let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40000);
 
@@ -455,8 +563,44 @@ mod tests {
         // Valid token -> 200
         let mut ok_headers = HeaderMap::new();
         ok_headers.insert("x-rescue-token", HeaderValue::from_str(&token).unwrap());
-        let resp_ok = handle_status(State(Arc::clone(&state)), ConnectInfo(peer), ok_headers).await;
+        let resp_ok = handle_status(
+            State(Arc::clone(&state)),
+            ConnectInfo(peer),
+            ok_headers.clone(),
+        )
+        .await;
         assert_eq!(resp_ok.status(), StatusCode::OK);
+
+        // Concurrent upgrade lock -> 409 Conflict
+        state.upgrade_in_flight.store(true, Ordering::Release);
+        let resp_conflict = handle_upgrade(
+            State(Arc::clone(&state)),
+            ConnectInfo(peer),
+            ok_headers.clone(),
+            Json(UpgradeRequest {
+                version: "0.25.0".into(),
+                clear_dirty_journals: false,
+            }),
+        )
+        .await;
+        assert_eq!(resp_conflict.status(), StatusCode::CONFLICT);
+        state.upgrade_in_flight.store(false, Ordering::Release);
+
+        // Existing version-switch.json -> 409 Conflict
+        let switch_marker = state.app.store.state_dir.join("admin/version-switch.json");
+        std::fs::create_dir_all(switch_marker.parent().unwrap()).unwrap();
+        std::fs::write(&switch_marker, b"{}").unwrap();
+        let resp_marker_conflict = handle_upgrade(
+            State(Arc::clone(&state)),
+            ConnectInfo(peer),
+            ok_headers,
+            Json(UpgradeRequest {
+                version: "0.25.0".into(),
+                clear_dirty_journals: false,
+            }),
+        )
+        .await;
+        assert_eq!(resp_marker_conflict.status(), StatusCode::CONFLICT);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

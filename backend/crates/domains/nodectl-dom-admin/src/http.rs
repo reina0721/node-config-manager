@@ -44,7 +44,7 @@ use nodectl_http::{
     build_clear_session_cookie, build_session_cookie, error_response,
     extractors::{attach_cookie, extract_session_id, verify_origin},
     install::publish_console_from_archive,
-    json_ok, render_admin_service_unit, render_shared_nginx_conf, security_headers,
+    json_ok, render_admin_service_unit_for_version, render_shared_nginx_conf, security_headers,
 };
 use nodectl_kernel::{
     DomainError, ErrorCode,
@@ -1466,6 +1466,7 @@ fn run_self_update_pipeline(
         let plan = publish_console_from_archive(&staged.archive_path, &static_root, true)?;
 
         if cfg!(target_os = "linux") {
+            let snapshot_dir = http.store.state_dir.join("admin/rollback-snapshots");
             let unit_path = std::path::Path::new("/etc/systemd/system/nodectl-admin.service");
             let existing = std::fs::read_to_string(unit_path).ok();
             let exec_line = existing
@@ -1481,18 +1482,30 @@ fn run_self_update_pipeline(
                 parse_exec_flag(exec_line, "--origin").unwrap_or_else(|| "same-host".to_owned());
             let tls_cert = parse_exec_flag(exec_line, "--tls-cert");
             let tls_key = parse_exec_flag(exec_line, "--tls-key");
+            let notify_capable =
+                parse_semver_u32(&staged.target_version).is_none_or(|v| v >= (0, 24, 0));
 
             if let Some(prov) = &http.provisioner {
-                let healed_unit = render_admin_service_unit(&AdminUnitSpec {
-                    nodectl_binary: receipt.installed_binary.display().to_string(),
-                    config_dir: http.store.config_dir.display().to_string(),
-                    state_dir: http.store.state_dir.display().to_string(),
-                    static_dir: plan.asset_prefix.clone(),
-                    listen,
-                    origin_arg,
-                    tls_cert,
-                    tls_key,
-                });
+                if let Some(prev_unit) = existing.as_deref() {
+                    let _ = std::fs::create_dir_all(&snapshot_dir);
+                    atomic_write(
+                        &snapshot_dir.join("nodectl-admin.service"),
+                        prev_unit.as_bytes(),
+                    )?;
+                }
+                let healed_unit = render_admin_service_unit_for_version(
+                    &AdminUnitSpec {
+                        nodectl_binary: receipt.installed_binary.display().to_string(),
+                        config_dir: http.store.config_dir.display().to_string(),
+                        state_dir: http.store.state_dir.display().to_string(),
+                        static_dir: plan.asset_prefix.clone(),
+                        listen,
+                        origin_arg,
+                        tls_cert,
+                        tls_key,
+                    },
+                    notify_capable,
+                );
                 if existing.as_deref() != Some(healed_unit.as_str()) {
                     prov.write_systemd_unit("nodectl-admin.service", &healed_unit)?;
                 }
@@ -1503,6 +1516,10 @@ fn run_self_update_pipeline(
                     let shared_path =
                         std::path::Path::new("/etc/nodectl-admin/shared.d/console.conf");
                     if shared_path.is_file() {
+                        if let Ok(prev_conf) = std::fs::read(shared_path) {
+                            let _ = std::fs::create_dir_all(&snapshot_dir);
+                            atomic_write(&snapshot_dir.join("console.conf"), &prev_conf)?;
+                        }
                         let shared_conf = render_shared_nginx_conf(
                             &cfg.node.domain,
                             &plan.asset_prefix,

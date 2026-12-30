@@ -22,6 +22,15 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 
+// Compile-time GA sunset guard: enabling `pre-release-rescue` on v1.0.0+ is a hard rustc error.
+const _: () = {
+    let major = env!("CARGO_PKG_VERSION_MAJOR").as_bytes();
+    assert!(
+        major.len() == 1 && major[0] == b'0',
+        "pre-release-rescue feature must be retired before v1.0.0 GA"
+    );
+};
+
 pub const DEFAULT_RESCUE_CONFIG_PATH: &str = "/etc/nodectl/rescue.json";
 pub const DEFAULT_RESCUE_LISTEN: &str = "127.0.0.1:9089";
 pub const RESCUE_SERVICE_NAME: &str = "nodectl-rescue";
@@ -126,8 +135,13 @@ impl RescueRateLimiter {
                 }
                 !q.is_empty()
             });
-            if map.len() >= MAX_TRACKED_IPS {
-                map.clear();
+            if map.len() >= MAX_TRACKED_IPS
+                && let Some(oldest_ip) = map
+                    .iter()
+                    .min_by_key(|(_, q)| q.back().copied().unwrap_or(now))
+                    .map(|(&addr, _)| addr)
+            {
+                map.remove(&oldest_ip);
             }
         }
         let queue = map.entry(ip).or_default();
@@ -166,6 +180,78 @@ pub fn now_unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+/// Normalize an executable path by stripping any trailing Linux `/proc/self/exe`
+/// `" (deleted)"` suffix left behind after an atomic in-place binary replacement.
+pub fn normalize_exe_path(path: PathBuf) -> PathBuf {
+    match path.to_str() {
+        Some(raw) => match raw.strip_suffix(" (deleted)") {
+            Some(stripped) if !stripped.is_empty() => PathBuf::from(stripped),
+            _ => path,
+        },
+        None => path,
+    }
+}
+
+/// Resolve the installed `nodectl` binary path safely, stripping any Linux
+/// `/proc/self/exe` `" (deleted)"` suffix and falling back to `/usr/local/bin/nodectl`.
+pub fn resolve_installed_binary_path() -> PathBuf {
+    std::env::current_exe()
+        .map(normalize_exe_path)
+        .unwrap_or_else(|_| PathBuf::from("/usr/local/bin/nodectl"))
+}
+
+/// Parse an `X.Y.Z` semver triple from raw strings such as `"v0.23.5"`, `"0.24.0"`,
+/// or `"nodectl 0.23.5"`.
+pub fn parse_version_triple(raw: &str) -> Option<(u32, u32, u32)> {
+    for token in raw.split_whitespace() {
+        let trimmed = token.trim().trim_start_matches('v');
+        let core = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
+        let mut parts = core.split('.');
+        if let (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) = (
+            parts.next().map(str::parse::<u32>),
+            parts.next().map(str::parse::<u32>),
+            parts.next().map(str::parse::<u32>),
+            parts.next(),
+        ) {
+            return Some((major, minor, patch));
+        }
+    }
+    None
+}
+
+/// Downgrade a `Type=notify` `nodectl-admin.service` unit to `Type=simple` by stripping
+/// `NotifyAccess=` and `WatchdogSec=` lines. Returns `Some(rewritten)` only if modified.
+pub fn downgrade_unit_to_simple(unit_content: &str) -> Option<String> {
+    let mut changed = false;
+    let mut out = Vec::new();
+    for line in unit_content.lines() {
+        let trimmed = line.trim();
+        if trimmed == "Type=notify" {
+            out.push("Type=simple");
+            changed = true;
+        } else if trimmed.starts_with("NotifyAccess=") || trimmed.starts_with("WatchdogSec=") {
+            changed = true;
+        } else {
+            out.push(line);
+        }
+    }
+    if changed {
+        let mut rendered = out.join("\n");
+        if unit_content.ends_with('\n') {
+            rendered.push('\n');
+        }
+        Some(rendered)
+    } else {
+        None
+    }
+}
+
+fn is_regular_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| m.is_file() && !m.file_type().is_symlink())
+        .unwrap_or(false)
 }
 
 /// Initialize `/etc/nodectl/rescue.json` (`0600`) with a freshly generated 32-byte CSPRNG token.
@@ -428,21 +514,65 @@ pub fn rollback_previous_binary(
         }
     }
 
+    let snapshot_root = state_dir.join("admin/rollback-snapshots");
     let stage_root = state_dir.join("admin/update-stage");
     let mut restored_admin_unit = false;
     let mut restored_console_conf = false;
     if cfg!(target_os = "linux") {
-        if let Some(unit_bak) =
+        let admin_unit_dst = Path::new("/etc/systemd/system/nodectl-admin.service");
+        let persisted_unit = snapshot_root.join("nodectl-admin.service");
+        let unit_bak = if is_regular_non_symlink(&persisted_unit) {
+            Some(persisted_unit)
+        } else {
             find_latest_stage_file(&stage_root, "rollback-nodectl-admin.service")
-        {
-            copy_file_atomic_mode(
-                &unit_bak,
-                Path::new("/etc/systemd/system/nodectl-admin.service"),
-                0o644,
-            )?;
+        };
+        if let Some(unit_bak) = unit_bak {
+            copy_file_atomic_mode(&unit_bak, admin_unit_dst, 0o644)?;
             restored_admin_unit = true;
         }
-        if let Some(conf_bak) = find_latest_stage_file(&stage_root, "rollback-console.conf") {
+
+        // If the restored binary is pre-0.24.0 (no sd_notify READY=1 support), ensure
+        // nodectl-admin.service uses Type=simple so systemd never stalls for 90s.
+        if let Ok(ver_out) = std::process::Command::new(dest_binary)
+            .arg("--version")
+            .output()
+            && ver_out.status.success()
+        {
+            let ver_text = String::from_utf8_lossy(&ver_out.stdout);
+            if parse_version_triple(&ver_text).is_some_and(|v| v < (0, 24, 0))
+                && let Ok(current_unit) = fs::read_to_string(admin_unit_dst)
+                && let Some(rewritten) = downgrade_unit_to_simple(&current_unit)
+            {
+                let parent = admin_unit_dst
+                    .parent()
+                    .ok_or_else(|| DomainError::validation("missing admin unit parent dir"))?;
+                let mut tmp = tempfile::NamedTempFile::new_in(parent)
+                    .map_err(|e| DomainError::io("stage downgraded admin unit", e))?;
+                tmp.write_all(rewritten.as_bytes())
+                    .map_err(|e| DomainError::io("write downgraded admin unit", e))?;
+                tmp.as_file()
+                    .sync_all()
+                    .map_err(|e| DomainError::io("sync downgraded admin unit", e))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    tmp.as_file()
+                        .set_permissions(fs::Permissions::from_mode(0o644))
+                        .map_err(|e| DomainError::io("chmod downgraded admin unit", e))?;
+                }
+                tmp.persist(admin_unit_dst)
+                    .map_err(|e| DomainError::io("persist downgraded admin unit", e.error))?;
+                restored_admin_unit = true;
+            }
+        }
+
+        let persisted_conf = snapshot_root.join("console.conf");
+        let conf_bak = if is_regular_non_symlink(&persisted_conf) {
+            Some(persisted_conf)
+        } else {
+            find_latest_stage_file(&stage_root, "rollback-console.conf")
+        };
+        if let Some(conf_bak) = conf_bak {
             copy_file_atomic_mode(
                 &conf_bak,
                 Path::new("/etc/nodectl-admin/shared.d/console.conf"),
@@ -561,5 +691,62 @@ mod tests {
         assert!(unit.contains("StartLimitIntervalSec=0"));
         assert!(unit.contains("MemoryMax=64M"));
         assert!(unit.contains("rescue-serve --config /etc/nodectl/rescue.json"));
+    }
+
+    #[test]
+    fn normalize_exe_path_strips_linux_deleted_suffix() {
+        assert_eq!(
+            normalize_exe_path(PathBuf::from("/usr/local/bin/nodectl (deleted)")),
+            PathBuf::from("/usr/local/bin/nodectl")
+        );
+        assert_eq!(
+            normalize_exe_path(PathBuf::from("/usr/local/bin/nodectl")),
+            PathBuf::from("/usr/local/bin/nodectl")
+        );
+    }
+
+    #[test]
+    fn parse_version_triple_and_downgrade_unit_to_simple_handle_pre_024_binaries() {
+        assert_eq!(parse_version_triple("nodectl 0.23.5\n"), Some((0, 23, 5)));
+        assert_eq!(parse_version_triple("v0.24.0"), Some((0, 24, 0)));
+        assert_eq!(parse_version_triple("0.25.0-rc.1"), Some((0, 25, 0)));
+
+        let notify_unit = "[Unit]\nDescription=test\n\n[Service]\nType=notify\nNotifyAccess=main\nWatchdogSec=30s\nExecStart=/usr/local/bin/nodectl\n";
+        let downgraded = downgrade_unit_to_simple(notify_unit).unwrap();
+        assert!(downgraded.contains("Type=simple"));
+        assert!(!downgraded.contains("Type=notify"));
+        assert!(!downgraded.contains("NotifyAccess="));
+        assert!(!downgraded.contains("WatchdogSec="));
+        assert_eq!(downgrade_unit_to_simple(&downgraded), None);
+    }
+
+    #[test]
+    fn rate_limiter_evicts_oldest_ip_instead_of_clearing_all_buckets() {
+        let limiter = RescueRateLimiter::new(2, Duration::from_secs(60));
+        let t0 = Instant::now();
+        // Fill MAX_TRACKED_IPS distinct IPs with increasing timestamps.
+        for i in 0..MAX_TRACKED_IPS {
+            let ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32 + i as u32));
+            let ts = t0 + Duration::from_millis(i as u64);
+            limiter.record_failure(ip, ts);
+            limiter.record_failure(ip, ts);
+        }
+        let newest_ip = IpAddr::V4(Ipv4Addr::from(
+            0x0a00_0000u32 + (MAX_TRACKED_IPS - 1) as u32,
+        ));
+        let oldest_ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32));
+        let extra_ip = IpAddr::V4(Ipv4Addr::from(0x0a00_0000u32 + MAX_TRACKED_IPS as u32));
+        let t_extra = t0 + Duration::from_millis(MAX_TRACKED_IPS as u64 + 10);
+
+        // Adding a 1025th IP must evict only the oldest IP and keep newest_ip rate-limited!
+        limiter.record_failure(extra_ip, t_extra);
+        assert!(
+            !limiter.check_allowed(newest_ip, t_extra),
+            "newest attacker IP must remain rate-limited after capacity eviction"
+        );
+        assert!(
+            limiter.check_allowed(oldest_ip, t_extra),
+            "oldest IP should be the evicted entry"
+        );
     }
 }

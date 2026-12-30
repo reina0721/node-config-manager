@@ -102,6 +102,7 @@ async function onConfirmApply() {
       preset: props.presetId,
       apply: true,
       confirm: props.presetId,
+      expected_revision: preview.value.revision,
     })
     emit('update:open', false)
     toast.success(t('config.presets.applySubmitted', { preset: displayPreset.value }))

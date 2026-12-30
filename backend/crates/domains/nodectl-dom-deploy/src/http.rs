@@ -780,6 +780,13 @@ async fn handle_config_preset_defaults(
     State(state): State<DomainState<DeployDomain>>,
     Json(req): Json<ConfigPresetDefaultsRequest>,
 ) -> Response {
+    execute_preset_defaults(state, req).await
+}
+
+async fn execute_preset_defaults(
+    state: DomainState<DeployDomain>,
+    req: ConfigPresetDefaultsRequest,
+) -> Response {
     let preset_id = req.preset.trim().to_owned();
     if preset_id.is_empty() {
         return error_response(DomainError::validation("preset id must not be empty"));
@@ -793,10 +800,27 @@ async fn handle_config_preset_defaults(
     let http = Arc::clone(&state.http);
     let domain = Arc::clone(&state.domain);
     let preset_for_stage = preset_id.clone();
+    let apply = req.apply;
+    let expected_revision = req
+        .expected_revision
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let staged_res = state
         .http
         .blocking
         .run(move || {
+            let revision = http.store.fingerprint()?;
+            if apply
+                && let Some(expected) = expected_revision.as_deref()
+                && expected != revision
+            {
+                return Err(DomainError::new(
+                    ErrorCode::StaleRevision,
+                    "configuration changed since preview; re-preview before applying",
+                ));
+            }
             let (old_cfg, secrets) = http.store.load_raw_inputs()?;
             let merged = domain.merge_preset_defaults(&old_cfg, &preset_for_stage)?;
             let policy = old_cfg.effective_policy();
@@ -815,7 +839,6 @@ async fn handle_config_preset_defaults(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let revision = http.store.fingerprint()?;
             let plan_id = Uuid::new_v4().simple().to_string();
             let staged = StagedPlan {
                 id: plan_id.clone(),
@@ -2183,5 +2206,223 @@ mod tests {
         let rec = jobs.get(&job_id).unwrap();
         assert!(rec.finished.is_some());
         assert_eq!(rec.ok, Some(false));
+    }
+
+    #[tokio::test]
+    async fn preset_defaults_apply_rejects_stale_revision_with_409_when_node_toml_mutated() {
+        use axum::{body::to_bytes, http::StatusCode};
+        use nodectl_contracts::{
+            Config, PresetDescriptor, PresetProvider, PresetSeed, SafetyPolicy, Secrets,
+            config::{
+                Clients, Node, Ports, Reality, Runtime, Tls, Transport, Warp, Website, Ws, Xhttp,
+            },
+            spi::WizardDefaults,
+        };
+        use std::collections::BTreeMap;
+
+        fn build_sample_cfg(
+            domain: &str,
+            xhttp_weight: u32,
+            ws_weight: u32,
+            reality_weight: u32,
+        ) -> Config {
+            let mut fingerprint_weights = BTreeMap::new();
+            fingerprint_weights.insert("chrome".into(), 5);
+            fingerprint_weights.insert("firefox".into(), 3);
+            fingerprint_weights.insert("ios".into(), 2);
+            fingerprint_weights.insert("qq".into(), 1);
+            Config {
+                schema_version: 1,
+                node: Node {
+                    domain: domain.into(),
+                    aliases: Vec::new(),
+                    reality_domain: format!("files.{domain}"),
+                    ipv4: "203.0.113.10".into(),
+                    ipv6: String::new(),
+                },
+                ports: Ports {
+                    http: 80,
+                    https: 443,
+                    reality: 8443,
+                },
+                transport: Transport {
+                    xhttp: Xhttp {
+                        path: "/assets/modules/01/stream/".into(),
+                        mode: "stream-one".into(),
+                        socket: "/tmp/xhttp.sock".into(),
+                    },
+                    ws: Ws {
+                        path: "/api/events/02/channel".into(),
+                        socket: "/tmp/ws.sock".into(),
+                    },
+                    reality: Reality {
+                        path: "/assets/modules/03/stream/".into(),
+                        mode: "stream-one".into(),
+                    },
+                },
+                tls: Tls {
+                    protocols: vec!["TLSv1.3".into()],
+                    http2: true,
+                    http3: true,
+                    alt_svc_max_age: 86400,
+                    domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                    ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+                },
+                website: Website {
+                    root: "/var/www/html".into(),
+                    reserved_paths: vec!["/.well-known/".into()],
+                },
+                runtime: Runtime {
+                    xray_binary: "/usr/local/bin/xray".into(),
+                    nginx_binary: "/usr/sbin/nginx".into(),
+                    usque_binary: "/usr/local/bin/usque".into(),
+                    xray_user: "xray".into(),
+                    nginx_user: "www-data".into(),
+                    log_root: "/var/log".into(),
+                },
+                clients: Clients {
+                    xhttp_weight,
+                    ws_weight,
+                    reality_weight,
+                    fingerprint_weights,
+                },
+                warp: Warp {
+                    enabled: false,
+                    config_file: "/etc/usque/config.json".into(),
+                    take_over_default_route: false,
+                },
+                vless: None,
+                distribution: None,
+                cn_warp: None,
+                web_services: None,
+                management: None,
+                auth_portal: None,
+                shared_console: true,
+                preset: Some("test-preset".into()),
+                policy: Some(SafetyPolicy::standard()),
+            }
+        }
+
+        struct DummyPreset;
+        impl PresetProvider for DummyPreset {
+            fn descriptor(&self) -> PresetDescriptor {
+                PresetDescriptor {
+                    id: "test-preset".into(),
+                    display_name: "Test Preset".into(),
+                    summary: "test".into(),
+                    default_active: true,
+                    policy: self.default_safety_policy(),
+                    wizard_defaults: self.wizard_defaults(),
+                }
+            }
+            fn wizard_defaults(&self) -> WizardDefaults {
+                WizardDefaults {
+                    primary_prefix: "speedtest".into(),
+                    reality_prefix: "files".into(),
+                    http_port: 80,
+                    https_port: 443,
+                    reality_port: 8443,
+                    xhttp_weight: 70,
+                    ws_weight: 20,
+                    reality_weight: 10,
+                    enable_warp: false,
+                    enable_cn_warp: false,
+                    enable_web_services: false,
+                    enable_distribution: false,
+                    enable_vless_encryption: false,
+                    enable_shared_console: true,
+                }
+            }
+            fn default_safety_policy(&self) -> SafetyPolicy {
+                SafetyPolicy::standard()
+            }
+            fn materialize(&self, seed: &PresetSeed) -> Config {
+                build_sample_cfg(&seed.domain, 70, 20, 10)
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let initial_cfg = build_sample_cfg("node.example.com", 80, 15, 5);
+        let secrets = Secrets {
+            xhttp_uuid: Uuid::new_v4().to_string(),
+            ws_uuid: Uuid::new_v4().to_string(),
+            reality_uuid: Uuid::new_v4().to_string(),
+            reality_private_key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: BTreeMap::new(),
+        };
+        let validated = ValidatedConfig::try_new(initial_cfg.clone(), secrets.clone()).unwrap();
+        store.save_inputs(&validated).unwrap();
+
+        let preset: Arc<dyn PresetProvider> = Arc::new(DummyPreset);
+        let domain = Arc::new(DeployDomain::new(
+            store.clone(),
+            vec![preset],
+            Vec::new(),
+            Vec::new(),
+            None,
+            None,
+            None,
+            None,
+        ));
+        let http = Arc::new(HttpRuntime::new(
+            store.clone(),
+            OriginPolicy::parse("http://127.0.0.1:3100", true),
+            true,
+            Vec::new(),
+            "test-preset".into(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Arc::new(StaticManagedUnits::new(Vec::<String>::new())),
+        ));
+        let state = DomainState { http, domain };
+
+        // 1. Preview returns 200 with initial revision.
+        let preview_resp = execute_preset_defaults(
+            state.clone(),
+            ConfigPresetDefaultsRequest {
+                preset: "test-preset".into(),
+                apply: false,
+                confirm: None,
+                expected_revision: None,
+            },
+        )
+        .await;
+        assert_eq!(preview_resp.status(), StatusCode::OK);
+        let preview_bytes = to_bytes(preview_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let preview_body: ConfigPresetDefaultsResponse =
+            serde_json::from_slice(&preview_bytes).unwrap();
+        assert!(!preview_body.revision.is_empty());
+
+        // 2. Simulate concurrent mutation to node.toml between preview and apply.
+        let mut mutated_cfg = initial_cfg;
+        mutated_cfg.node.domain = "mutated.example.com".into();
+        let mutated_validated = ValidatedConfig::try_new(mutated_cfg, secrets).unwrap();
+        store.save_inputs(&mutated_validated).unwrap();
+
+        // 3. Apply with stale expected_revision must fail with 409 stale_revision!
+        let stale_resp = execute_preset_defaults(
+            state,
+            ConfigPresetDefaultsRequest {
+                preset: "test-preset".into(),
+                apply: true,
+                confirm: Some("test-preset".into()),
+                expected_revision: Some(preview_body.revision),
+            },
+        )
+        .await;
+        assert_eq!(stale_resp.status(), StatusCode::CONFLICT);
+        let stale_bytes = to_bytes(stale_resp.into_body(), 1024 * 1024).await.unwrap();
+        let stale_json: serde_json::Value = serde_json::from_slice(&stale_bytes).unwrap();
+        assert_eq!(
+            stale_json.get("error").and_then(|v| v.as_str()),
+            Some("stale_revision")
+        );
     }
 }
