@@ -1,7 +1,7 @@
 # No implicit downloads or upgrades. Cargo.lock pins all Rust dependencies.
 # check records SHA256 of installed executables. apply refuses changed files.
 [go]
-version = "1.27.2"
+version = "1.27.5"
 metadata_url = "https://go.dev/dl/?mode=json&include=all"
 
 [device-geodata]
@@ -35,6 +35,10 @@ repository = "https://github.com/Diniboy1123/usque"
 version = "5.0.0"
 ref = "v5.0.0"
 source_commit = "671805cc9fd54748ace416710c886d556fb33bd0"
+linux_amd64_url = "https://github.com/Diniboy1123/usque/releases/download/v5.0.0/usque_5.0.0_linux_amd64.zip"
+linux_amd64_archive_sha256 = "5a59df1db181e4bb3b8f362534c033d5a547477656c231b6bea906b01ce7be72"
+linux_arm64_url = "https://github.com/Diniboy1123/usque/releases/download/v5.0.0/usque_5.0.0_linux_arm64.zip"
+linux_arm64_archive_sha256 = "8139041c0eaf372c2dd5408c3be0bfee56b736d50aba4d03ef1856b135783531"
 required_mode = "nativetun"
 pin_policy = "installed-sha256-in-check-receipt"
 

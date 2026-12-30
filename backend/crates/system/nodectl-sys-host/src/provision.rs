@@ -412,6 +412,73 @@ impl HostProvisioner {
         if target_path.is_file() {
             return Ok(());
         }
+        let lock = versions_lock();
+        let arch = Self::arch_key()?;
+
+        // Prefer official SHA-256-pinned prebuilt release archive (fast, zero compiler memory pressure).
+        if let (Ok(url), Ok(expected_sha)) = (
+            lock.string_field("usque", &format!("linux_{arch}_url")),
+            lock.string_field("usque", &format!("linux_{arch}_archive_sha256")),
+        ) {
+            let tmp =
+                tempfile::tempdir().map_err(|e| DomainError::io("create usque tempdir", e))?;
+            let zip_path = tmp.path().join("usque.zip");
+            let zip_s = zip_path
+                .to_str()
+                .ok_or_else(|| DomainError::validation("non-UTF-8 usque zip path"))?;
+            let mut curl = CommandSpec::new(
+                "curl",
+                [
+                    "--disable",
+                    "--proto",
+                    "=https",
+                    "--proto-redir",
+                    "=https",
+                    "--tlsv1.2",
+                    "--fail",
+                    "--location",
+                    "--silent",
+                    "--show-error",
+                    "--connect-timeout",
+                    "20",
+                    "--max-time",
+                    "300",
+                    "-o",
+                    zip_s,
+                    url,
+                ],
+            )
+            .with_timeout(Duration::from_secs(320));
+            curl.inherit_proxy_env = true;
+            self.runner.run(&curl)?;
+
+            let archive_bytes =
+                fs::read(&zip_path).map_err(|e| DomainError::io("read usque zip", e))?;
+            if digest_bytes(&archive_bytes) != expected_sha {
+                return Err(DomainError::new(
+                    ErrorCode::PolicyViolation,
+                    "downloaded usque archive SHA-256 mismatch",
+                ));
+            }
+            if self.runner.run(&CommandSpec::new("unzip", ["-v"])).is_err() {
+                self.ensure_apt_packages(&["unzip"])?;
+            }
+            let extract_dir = tmp.path().join("usque-extract");
+            fs::create_dir_all(&extract_dir)
+                .map_err(|e| DomainError::io("create usque extract dir", e))?;
+            let extract_s = extract_dir
+                .to_str()
+                .ok_or_else(|| DomainError::validation("non-UTF-8 usque extract dir"))?;
+            self.runner.run(&CommandSpec::new(
+                "unzip",
+                ["-q", "-o", zip_s, "usque", "-d", extract_s],
+            ))?;
+            let binary = fs::read(extract_dir.join("usque"))
+                .map_err(|e| DomainError::io("read extracted usque binary", e))?;
+            artifacts::validate_service_elf(&binary, &format!("linux_{arch}"))?;
+            return self.install_host_file(target_path, &binary, 0o755);
+        }
+
         if self
             .runner
             .run(&CommandSpec::new("git", ["--version"]).with_allow_non_zero(true))
@@ -421,7 +488,6 @@ impl HostProvisioner {
             self.ensure_apt_packages(&["git", "ca-certificates", "curl"])?;
         }
         let go_bin = self.ensure_go_toolchain()?;
-        let lock = versions_lock();
         let repo = lock.string_field("usque", "repository")?;
         let git_ref = lock.string_field("usque", "ref")?;
         let commit = lock.string_field("usque", "source_commit")?;
