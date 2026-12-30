@@ -518,6 +518,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/jobs/{job}": {
         parameters: {
             query?: never;
@@ -528,6 +544,22 @@ export interface paths {
         get: operations["handle_job_status"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/lock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_lock"];
         delete?: never;
         options?: never;
         head?: never;
@@ -662,6 +694,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/overview/telemetry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_overview_telemetry"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/panel": {
         parameters: {
             query?: never;
@@ -672,6 +720,22 @@ export interface paths {
         get: operations["handle_panel"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/panel/auth-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_panel_auth_policy"];
         delete?: never;
         options?: never;
         head?: never;
@@ -896,6 +960,38 @@ export interface paths {
         get: operations["handle_session"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_sessions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/sessions/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_sessions_revoke"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1151,6 +1247,35 @@ export interface components {
         };
         AuditLogsResponse: {
             entries: components["schemas"]["AuditLogEntry"][];
+        };
+        AuthPolicy: {
+            /**
+             * Format: int64
+             * @default 604800
+             */
+            remember_idle_secs: number;
+            /**
+             * Format: int64
+             * @default 2592000
+             */
+            remember_lifetime_secs: number;
+            /**
+             * Format: int64
+             * @default 86400
+             */
+            session_idle_secs: number;
+            /**
+             * Format: int64
+             * @default 604800
+             */
+            session_lifetime_secs: number;
+            /** @default sensitive */
+            sudo_mode: components["schemas"]["SudoMode"];
+            /**
+             * Format: int64
+             * @default 1800
+             */
+            sudo_ttl_secs: number;
         };
         AuthPortal: {
             prefix: string;
@@ -1660,6 +1785,10 @@ export interface components {
             ok: boolean;
             summary: string;
         };
+        HealthResponse: {
+            ok: boolean;
+            version: string;
+        };
         Host: {
             addresses: string[];
             alpn: string[];
@@ -1731,6 +1860,7 @@ export interface components {
         Listener: "shared-https" | "dedicated" | "fallback" | "namespace";
         LoginRequest: {
             password?: string | null;
+            remember_me?: boolean | null;
             token?: string | null;
             username?: string | null;
         };
@@ -1834,7 +1964,9 @@ export interface components {
             version: string;
         };
         PanelStatusResponse: {
+            active_sessions?: number;
             administrator_configured: boolean;
+            auth_policy?: components["schemas"]["AuthPolicy"];
             browser_access: boolean;
             /** Format: int64 */
             browser_ttl: number;
@@ -1844,6 +1976,7 @@ export interface components {
             session_lifetime: number;
             subscription_access: unknown;
             subscription_enabled: boolean;
+            username?: string | null;
         };
         PeerOverviewResponse: {
             current_release?: string | null;
@@ -1950,6 +2083,13 @@ export interface components {
             url: string;
             version: string;
         };
+        RevokeSessionRequest: {
+            all_other?: boolean;
+            id_prefix?: string | null;
+        };
+        RevokeSessionResponse: {
+            revoked: number;
+        };
         RoutingMatchRequest: {
             domain?: string;
             inbound: string;
@@ -2053,15 +2193,35 @@ export interface components {
             lines: string[];
             unit: string;
         };
+        SessionInfo: {
+            /** Format: int64 */
+            born: number;
+            current: boolean;
+            id_prefix: string;
+            ip_hint?: string | null;
+            remember_me: boolean;
+            /** Format: int64 */
+            seen: number;
+            sudo_active: boolean;
+            ua_hint?: string | null;
+        };
         SessionResponse: {
             csrf: string;
             /** Format: int64 */
             expires_in: number;
             /** Format: int64 */
             idle_timeout: number;
+            remember_me?: boolean | null;
+            sudo_mode?: null | components["schemas"]["SudoMode"];
+            /** Format: int64 */
+            sudo_ttl_secs?: number | null;
             /** Format: int64 */
             unlock_expires_in?: number | null;
             unlocked: boolean;
+            username?: string | null;
+        };
+        SessionsListResponse: {
+            sessions: components["schemas"]["SessionInfo"][];
         };
         SetupClaimRequest: {
             claim: string;
@@ -2136,8 +2296,35 @@ export interface components {
         ShareStatusResponse: {
             data: components["schemas"]["ShareStatusData"];
         };
+        /** @enum {string} */
+        SudoMode: "sensitive" | "strict" | "off";
         TaskResponse: {
             job: string;
+        };
+        TelemetryHistoryResponse: {
+            /** Format: int64 */
+            interval_secs: number;
+            samples: components["schemas"]["TelemetryHistorySample"][];
+        };
+        TelemetryHistorySample: {
+            /** Format: double */
+            cpu_pct: number;
+            /** Format: double */
+            disk_pct: number;
+            /** Format: double */
+            mem_pct: number;
+            /** Format: int64 */
+            net_rx_bps: number;
+            /** Format: int64 */
+            net_tx_bps: number;
+            /** Format: double */
+            swap_pct: number;
+            /** Format: int64 */
+            tcp_conns: number;
+            /** Format: int64 */
+            ts_unix: number;
+            /** Format: int64 */
+            udp_conns: number;
         };
         TelemetrySample: {
             /** Format: double */
@@ -2310,6 +2497,7 @@ export interface components {
             configuration: unknown;
             encrypted: boolean;
             managed_routing: boolean;
+            redacted?: boolean;
             release: string;
         };
     };
@@ -3488,6 +3676,25 @@ export interface operations {
             };
         };
     };
+    handle_health: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
     handle_job_status: {
         parameters: {
             query?: never;
@@ -3509,6 +3716,33 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_lock: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                };
+            };
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3789,6 +4023,33 @@ export interface operations {
             };
         };
     };
+    handle_overview_telemetry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TelemetryHistoryResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     handle_panel: {
         parameters: {
             query?: never;
@@ -3807,6 +4068,53 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_panel_auth_policy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthPolicy"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthPolicy"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4259,6 +4567,72 @@ export interface operations {
             };
         };
     };
+    handle_sessions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionsListResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_sessions_revoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevokeSessionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RevokeSessionResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     handle_setup_claim: {
         parameters: {
             query?: never;
@@ -4352,14 +4726,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SetupStatusResponse"];
-                };
-            };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };
