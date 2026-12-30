@@ -11,8 +11,13 @@ description = "Transactional bare-metal node configuration manager (single stati
 name = "nodectl"
 path = "src/main.rs"
 
+[features]
+default = ["pre-release-rescue"]
+pre-release-rescue = ["nodectl-sys-host/pre-release-rescue", "dep:axum", "dep:serde"]
+
 [dependencies]
 anyhow.workspace = true
+axum = { workspace = true, optional = true }
 clap.workspace = true
 nodectl-assemble.workspace = true
 nodectl-contracts.workspace = true
@@ -21,8 +26,12 @@ nodectl-preset-dmit.workspace = true
 nodectl-render.workspace = true
 nodectl-sys-host.workspace = true
 schemars.workspace = true
+serde = { workspace = true, optional = true }
 serde_json.workspace = true
 tokio.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+sd-notify.workspace = true
 
 [lints]
 workspace = true

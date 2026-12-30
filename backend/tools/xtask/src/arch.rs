@@ -160,7 +160,71 @@ pub fn check_workspace_graph(root: &Path, packages: &[PackageNode]) -> Vec<Strin
         crate::ast_guards::check_ast_invariants(&crates_root, &mut violations);
     }
 
+    // GA sunset guard: if workspace version is >= 1.0.0, `pre-release-rescue` MUST NOT remain
+    // enabled in default features of `nodectl-sys-host` or `nodectl`.
+    let workspace_manifest = root.join("backend").join("Cargo.toml");
+    if let Ok(ws_raw) = fs::read_to_string(&workspace_manifest)
+        && let Ok(ws_val) = ws_raw.parse::<toml::Value>()
+        && let Some(ws_ver) = ws_val
+            .get("workspace")
+            .and_then(|w| w.get("package"))
+            .and_then(|p| p.get("version"))
+            .and_then(toml::Value::as_str)
+    {
+        let mut manifests = Vec::new();
+        for rel_manifest in [
+            "backend/crates/system/nodectl-sys-host/Cargo.toml",
+            "backend/crates/app/nodectl/Cargo.toml",
+        ] {
+            let p = root.join(rel_manifest);
+            if let Ok(raw) = fs::read_to_string(&p) {
+                manifests.push((rel_manifest.to_owned(), raw));
+            }
+        }
+        let refs: Vec<(&str, &str)> = manifests
+            .iter()
+            .map(|(r, c)| (r.as_str(), c.as_str()))
+            .collect();
+        check_ga_rescue_sunset(ws_ver, &refs, &mut violations);
+    }
+
     violations
+}
+
+/// Fail `xtask arch-check` if the workspace version has reached GA (`major >= 1`) while
+/// `pre-release-rescue` is still enabled in `[features].default` of any crate manifest.
+pub fn check_ga_rescue_sunset(
+    workspace_version: &str,
+    crate_manifests: &[(&str, &str)],
+    violations: &mut Vec<String>,
+) {
+    let major = workspace_version
+        .trim_start_matches('v')
+        .split('.')
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    if major < 1 {
+        return;
+    }
+    for (rel_manifest, raw_toml) in crate_manifests {
+        let Ok(val) = raw_toml.parse::<toml::Value>() else {
+            continue;
+        };
+        let has_default_rescue = val
+            .get("features")
+            .and_then(|f| f.get("default"))
+            .and_then(toml::Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|item| item.as_str() == Some("pre-release-rescue"))
+            });
+        if has_default_rescue {
+            violations.push(format!(
+                "GA sunset guard: workspace version `{workspace_version}` (major >= 1) still enables `pre-release-rescue` in default features of `{rel_manifest}`; remove it from default features before GA"
+            ));
+        }
+    }
 }
 
 fn scan_source_invariants(base: &Path, dir: &Path, violations: &mut Vec<String>) {
@@ -376,5 +440,80 @@ mod tests {
                 .any(|m| m.contains("duplicates versions.lock.toml"))
         );
         assert!(v.iter().any(|m| m.contains("dmit_invariant")));
+    }
+
+    /// Negative-control proof: GA version (`major >= 1`) with `pre-release-rescue` still in
+    /// default features MUST trigger a red failure in `xtask arch-check`.
+    #[test]
+    fn negative_control_rejects_pre_release_rescue_in_ga_v1() {
+        let manifest_with_rescue = r#"
+[package]
+name = "nodectl"
+version.workspace = true
+
+[features]
+default = ["pre-release-rescue"]
+pre-release-rescue = []
+"#;
+        let manifest_without_rescue = r#"
+[package]
+name = "nodectl"
+version.workspace = true
+
+[features]
+default = []
+pre-release-rescue = []
+"#;
+
+        let mut v_ga = Vec::new();
+        check_ga_rescue_sunset(
+            "1.0.0",
+            &[(
+                "backend/crates/app/nodectl/Cargo.toml",
+                manifest_with_rescue,
+            )],
+            &mut v_ga,
+        );
+        assert!(
+            v_ga.iter()
+                .any(|m| m.contains("GA sunset guard") && m.contains("pre-release-rescue")),
+            "expected GA sunset guard violation for v1.0.0, got: {v_ga:?}"
+        );
+
+        let mut v_ga_2 = Vec::new();
+        check_ga_rescue_sunset(
+            "2.1.0",
+            &[(
+                "backend/crates/system/nodectl-sys-host/Cargo.toml",
+                manifest_with_rescue,
+            )],
+            &mut v_ga_2,
+        );
+        assert!(!v_ga_2.is_empty());
+
+        let mut v_pre = Vec::new();
+        check_ga_rescue_sunset(
+            "0.23.2",
+            &[(
+                "backend/crates/app/nodectl/Cargo.toml",
+                manifest_with_rescue,
+            )],
+            &mut v_pre,
+        );
+        assert!(v_pre.is_empty(), "0.x pre-release must be allowed");
+
+        let mut v_ga_clean = Vec::new();
+        check_ga_rescue_sunset(
+            "1.0.0",
+            &[(
+                "backend/crates/app/nodectl/Cargo.toml",
+                manifest_without_rescue,
+            )],
+            &mut v_ga_clean,
+        );
+        assert!(
+            v_ga_clean.is_empty(),
+            "GA with pre-release-rescue removed from default features must pass"
+        );
     }
 }

@@ -120,7 +120,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+WatchdogSec=30s
 ExecStart={bin} --config-dir {cfg} --state-dir {state} admin serve --origin {origin} --listen {listen} --static-dir {static_dir}{tls_args}
 Restart=on-failure
 RestartSec=2
@@ -315,6 +317,9 @@ mod tests {
         assert!(!unit.contains("ProtectSystem=strict"));
         assert!(!unit.contains("PrivateTmp=true"));
         assert!(!unit.contains("NoNewPrivileges=true"));
+        assert!(unit.contains("Type=notify"));
+        assert!(unit.contains("NotifyAccess=main"));
+        assert!(unit.contains("WatchdogSec=30s"));
         assert!(unit.contains("--listen 127.0.0.1:9080"));
     }
 

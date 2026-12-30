@@ -18,7 +18,64 @@ use nodectl_render::ClientExportFormat;
 use std::{
     io::{self, BufRead, Write},
     path::PathBuf,
+    sync::{Arc, Mutex},
 };
+
+#[cfg(feature = "pre-release-rescue")]
+mod rescue_server;
+
+/// Notify systemd `READY=1` and spawn a periodic `WATCHDOG=1` pinger at `interval / 2`
+/// whenever `WATCHDOG_USEC` is enabled by the service manager.
+pub(crate) fn systemd_notify_ready_and_watchdog() -> Option<tokio::task::JoinHandle<()>> {
+    #[cfg(unix)]
+    {
+        // best-effort: no-op when not launched under systemd Type=notify.
+        let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
+        if let Some(interval) = sd_notify::watchdog_enabled() {
+            let half = (interval / 2).max(std::time::Duration::from_secs(1));
+            return Some(tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(half);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    ticker.tick().await;
+                    let _ = sd_notify::notify(&[sd_notify::NotifyState::Watchdog]);
+                }
+            }));
+        }
+    }
+    None
+}
+
+/// Abort any active watchdog pinger and notify systemd `STOPPING=1` before draining in-flight work.
+pub(crate) fn systemd_notify_stopping(watchdog: Option<tokio::task::JoinHandle<()>>) {
+    if let Some(handle) = watchdog {
+        handle.abort();
+    }
+    #[cfg(unix)]
+    {
+        // best-effort: inform systemd that graceful drain has started.
+        let _ = sd_notify::notify(&[sd_notify::NotifyState::Stopping]);
+    }
+}
+
+fn make_systemd_lifecycle_hooks() -> (
+    impl FnOnce() + Send + 'static,
+    impl FnOnce() + Send + 'static,
+) {
+    let slot: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    let ready_slot = Arc::clone(&slot);
+    let on_ready = move || {
+        let handle = systemd_notify_ready_and_watchdog();
+        if let Ok(mut guard) = ready_slot.lock() {
+            *guard = handle;
+        }
+    };
+    let on_stopping = move || {
+        let handle = slot.lock().ok().and_then(|mut g| g.take());
+        systemd_notify_stopping(handle);
+    };
+    (on_ready, on_stopping)
+}
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -262,6 +319,28 @@ enum Action {
         profile: CliDoctorProfile,
         #[arg(long)]
         json: bool,
+    },
+    /// Initialize pre-release break-glass rescue plane (`0600` hashed token + `nodectl-rescue.service`).
+    #[cfg(feature = "pre-release-rescue")]
+    RescueInit {
+        #[arg(long, default_value_t = 72)]
+        ttl_hours: u64,
+        #[arg(long, default_value = nodectl_sys_host::rescue::DEFAULT_RESCUE_LISTEN)]
+        listen: String,
+        #[arg(long, default_value = nodectl_sys_host::rescue::DEFAULT_RESCUE_CONFIG_PATH)]
+        config: PathBuf,
+    },
+    /// Disable and remove the pre-release break-glass rescue plane and its systemd unit.
+    #[cfg(feature = "pre-release-rescue")]
+    RescueDisable {
+        #[arg(long, default_value = nodectl_sys_host::rescue::DEFAULT_RESCUE_CONFIG_PATH)]
+        config: PathBuf,
+    },
+    /// Run the independent minimal pre-release rescue HTTP/1.1 server.
+    #[cfg(feature = "pre-release-rescue")]
+    RescueServe {
+        #[arg(long, default_value = nodectl_sys_host::rescue::DEFAULT_RESCUE_CONFIG_PATH)]
+        config: PathBuf,
     },
 }
 
@@ -978,13 +1057,16 @@ fn run() -> Result<()> {
                 let rt = tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
                     .build()?;
-                rt.block_on(app.serve_admin(
+                let (on_ready, on_stopping) = make_systemd_lifecycle_hooks();
+                rt.block_on(app.serve_admin_with_hooks(
                     origin,
                     development,
                     listen,
                     static_dir,
                     tls_cert,
                     tls_key,
+                    on_ready,
+                    on_stopping,
                 ))?;
             }
         },
@@ -1011,7 +1093,8 @@ fn run() -> Result<()> {
                     let rt = tokio::runtime::Builder::new_multi_thread()
                         .enable_all()
                         .build()?;
-                    rt.block_on(app.serve_share(&socket))?;
+                    let (on_ready, on_stopping) = make_systemd_lifecycle_hooks();
+                    rt.block_on(app.serve_share_with_hooks(&socket, on_ready, on_stopping))?;
                 }
                 #[cfg(not(unix))]
                 {
@@ -1117,6 +1200,64 @@ fn run() -> Result<()> {
         },
         Action::Doctor { profile, json } => {
             run_doctor(&app, profile, json)?;
+        }
+        #[cfg(feature = "pre-release-rescue")]
+        Action::RescueInit {
+            ttl_hours,
+            listen,
+            config,
+        } => {
+            let (cfg, one_time_token) =
+                nodectl_sys_host::rescue::init_rescue_config(&config, ttl_hours, &listen)?;
+            if cfg!(target_os = "linux") {
+                let exe = std::env::current_exe()
+                    .unwrap_or_else(|_| PathBuf::from("/usr/local/bin/nodectl"));
+                let unit = nodectl_sys_host::rescue::render_rescue_service_unit(
+                    &nodectl_sys_host::rescue::RescueUnitSpec {
+                        nodectl_binary: exe.display().to_string(),
+                        config_dir: app.store.config_dir.display().to_string(),
+                        state_dir: app.store.state_dir.display().to_string(),
+                        rescue_config: config.display().to_string(),
+                    },
+                );
+                app.provisioner
+                    .write_systemd_unit(nodectl_sys_host::rescue::RESCUE_UNIT_FILE, &unit)?;
+                app.systemd.daemon_reload()?;
+                app.systemd
+                    .enable(nodectl_sys_host::rescue::RESCUE_SERVICE_NAME)?;
+                app.systemd
+                    .restart(nodectl_sys_host::rescue::RESCUE_SERVICE_NAME)?;
+            }
+            println!(
+                "Rescue plane initialized (listen={}, expires_at={}).",
+                cfg.listen, cfg.expires_at
+            );
+            println!("One-time X-Rescue-Token (store securely; will not be shown again):");
+            println!("{one_time_token}");
+        }
+        #[cfg(feature = "pre-release-rescue")]
+        Action::RescueDisable { config } => {
+            if cfg!(target_os = "linux") {
+                let _ = app
+                    .systemd
+                    .stop(nodectl_sys_host::rescue::RESCUE_SERVICE_NAME);
+                let _ = app
+                    .systemd
+                    .disable(nodectl_sys_host::rescue::RESCUE_SERVICE_NAME);
+                let unit_path = std::path::Path::new("/etc/systemd/system")
+                    .join(nodectl_sys_host::rescue::RESCUE_UNIT_FILE);
+                app.provisioner.remove_host_file(&unit_path)?;
+                app.systemd.daemon_reload()?;
+            }
+            let _ = nodectl_sys_host::rescue::disable_rescue_config(&config)?;
+            println!("Rescue plane disabled and unit removed.");
+        }
+        #[cfg(feature = "pre-release-rescue")]
+        Action::RescueServe { config } => {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            rt.block_on(rescue_server::serve_rescue(app, config))?;
         }
     }
     Ok(())

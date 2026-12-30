@@ -648,6 +648,7 @@ name = "nodectl"
 version = "0.23.2"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
  "nodectl-assemble",
  "nodectl-contracts",
@@ -656,6 +657,8 @@ dependencies = [
  "nodectl-render",
  "nodectl-sys-host",
  "schemars",
+ "sd-notify",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -972,6 +975,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tempfile",
  "toml",
 ]
@@ -1251,6 +1255,15 @@ dependencies = [
  "quote",
  "serde_derive_internals",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "sd-notify"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae03f082d1a9918a0a28d0bd75295c5e0a875dc96dea7ed77e5a81ebc69a260e"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

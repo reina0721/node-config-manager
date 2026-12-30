@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 description = "Quadrant 1 host system adapter: safe subprocess/process-group execution, FD lease inheritance, systemd driver, /proc telemetry, locked artifact fetcher, and whitelisted public asset publisher"
 
+[features]
+default = ["pre-release-rescue"]
+pre-release-rescue = []
+
 [dependencies]
 base64.workspace = true
 hex.workspace = true
@@ -18,6 +22,7 @@ regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+subtle.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 
