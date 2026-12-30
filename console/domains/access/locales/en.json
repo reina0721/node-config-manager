@@ -79,6 +79,7 @@
       "deletedToast": "Host \"{remark}\" deleted",
       "deleteTitle": "Delete Host",
       "deleteDesc": "Delete Host \"{remark}\"? Xray will not restart, and this entry will be removed from client exports.",
+      "deleteBlockedRef": "Cannot delete: this Host is still referenced by {count} Group(s). Remove it from those Groups first.",
       "emptyTitle": "No matching Hosts",
       "emptyDesc": "Create a custom Host above or materialize the default preset slots.",
       "drawerCreateTitle": "New Host",
@@ -214,7 +215,7 @@
       "deleteTitle": "Delete Managed Inbound",
       "deleteDesc": "Delete Inbound \"{remark}\"? Affected proxy services will be reloaded.",
       "deleteBlockedTitle": "Inbound is still referenced",
-      "deleteBlockedDesc": "Remove references first: {hosts} Hosts, {groups} Groups, {rules} Routing Rules."
+      "deleteBlockedDesc": "Remove references first: {hosts} Hosts, {groups} Groups, {rules} Routing Rules, {fallbacks} Fallback Inbounds."
     },
     "groups": {
       "title": "Groups",

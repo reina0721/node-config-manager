@@ -176,7 +176,12 @@ const fingerprintOptions = computed<DkSelectOption[]>(() => {
 
 const alpnChoices = computed(() => props.capabilities?.alpns ?? ['h3', 'h2', 'http/1.1'])
 
-const supportsHttpTransport = computed(() => {
+const supportsHostHeader = computed(() => {
+  const tr = selectedTarget.value?.transport
+  return tr === 'xhttp' || tr === 'ws' || tr === 'httpupgrade' || tr === 'raw'
+})
+
+const supportsPath = computed(() => {
   const tr = selectedTarget.value?.transport
   return tr === 'xhttp' || tr === 'ws' || tr === 'httpupgrade' || tr === 'grpc' || tr === 'raw'
 })
@@ -298,6 +303,12 @@ watch(inbound, () => {
   }
 })
 
+watch(supportsHostHeader, (supported) => {
+  if (!supported) {
+    hostHeader.value = ''
+  }
+})
+
 watch(effectiveSecurity, (sec) => {
   if (sec === 'reality' && (fingerprint.value === 'qq' || fingerprint.value === '360')) {
     fingerprint.value = 'chrome'
@@ -333,6 +344,7 @@ function buildPayload(): Host {
   const effSec = effectiveSecurity.value
 
   return {
+    node: props.initialHost?.node ?? 'local',
     remark: remark.value.trim(),
     description: description.value.trim(),
     inbound: inbound.value,
@@ -351,8 +363,8 @@ function buildPayload(): Host {
     reality_spider_x: effSec === 'reality' && realitySpiderX.value.trim() ? realitySpiderX.value.trim() : null,
     reality_public_key: effSec === 'reality' && realityPublicKey.value.trim() ? realityPublicKey.value.trim() : null,
     reality_short_id: effSec === 'reality' && realityShortId.value.trim() ? realityShortId.value.trim() : null,
-    host_header: supportsHttpTransport.value ? hostHeader.value.trim() : '',
-    path: supportsHttpTransport.value ? path.value.trim() : '',
+    host_header: supportsHostHeader.value ? hostHeader.value.trim() : '',
+    path: supportsPath.value ? path.value.trim() : '',
     xhttp_mode: isXhttpTransport.value && xhttpMode.value ? (xhttpMode.value as XhttpMode) : null,
     mihomo_ip_version: mihomoIpVersion.value,
     mihomo_udp: mihomoUdp.value,
@@ -529,13 +541,15 @@ async function runSubmit(dryRun: boolean) {
       </DkSection>
 
       <DkSection :title="t('access.hosts.sectionTransport')">
-        <div v-if="supportsHttpTransport" class="nc-grid-2">
+        <div v-if="supportsHostHeader || supportsPath" class="nc-grid-2">
           <DkField
+            v-if="supportsHostHeader"
             v-model="hostHeader"
             :label="t('access.hosts.hostHeaderLabel')"
             :placeholder="selectedTarget?.defaultSni || ''"
           />
           <DkField
+            v-if="supportsPath"
             v-model="path"
             :label="t('access.hosts.pathLabel')"
             :placeholder="t('access.hosts.pathPlaceholder', { fallback: selectedTarget?.defaultPath || '/' })"

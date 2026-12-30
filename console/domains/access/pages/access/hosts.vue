@@ -300,6 +300,21 @@ async function onReorder(row: HostRow, delta: -1 | 1) {
   }
 }
 
+function countHostGroupRefs(hostId: string): number {
+  const groups = overview.value?.catalogue.groups
+  if (!groups) return 0
+  return Object.values(groups).filter(g => g.hosts.includes(hostId)).length
+}
+
+function requestDelete(row: HostRow) {
+  const groupRefs = countHostGroupRefs(row.id)
+  if (groupRefs > 0) {
+    toast.warning(t('access.hosts.deleteBlockedRef', { count: groupRefs }))
+    return
+  }
+  deleteTarget.value = { id: row.id, host: row.host }
+}
+
 async function onConfirmDelete() {
   if (!overview.value || !deleteTarget.value) return
   busy.value = true
@@ -511,7 +526,7 @@ function securityLabel(sec: Security): string {
               v-if="!row.implicit"
               icon="trash"
               :label="t('access.common.delete')"
-              @click.stop="deleteTarget = { id: row.id, host: row.host }"
+              @click.stop="requestDelete(row)"
             />
           </div>
         </template>

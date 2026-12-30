@@ -79,6 +79,7 @@
       "deletedToast": "已删除主机「{remark}」",
       "deleteTitle": "删除主机",
       "deleteDesc": "确定要删除主机「{remark}」吗？该操作不会重启 Xray，但会将其从后续客户端订阅中移除。",
+      "deleteBlockedRef": "无法删除：该主机仍被 {count} 个分组引用，请先从对应分组中移除。",
       "emptyTitle": "暂无匹配的主机",
       "emptyDesc": "点击「新建主机」添加自定义接入入口，或从当前预设一键生成可编辑主机。",
       "drawerCreateTitle": "新建主机",
@@ -214,7 +215,7 @@
       "deleteTitle": "删除托管入站",
       "deleteDesc": "确定要删除入站「{remark}」吗？这将重新渲染并重载关联代理服务。",
       "deleteBlockedTitle": "该入站仍被其他资源引用",
-      "deleteBlockedDesc": "删除前请先解除引用：{hosts} 个主机、{groups} 个分组、{rules} 条分流规则。"
+      "deleteBlockedDesc": "删除前请先解除引用：{hosts} 个主机、{groups} 个分组、{rules} 条分流规则、{fallbacks} 个 Fallback 子入站。"
     },
     "groups": {
       "title": "分组管理 (Groups)",

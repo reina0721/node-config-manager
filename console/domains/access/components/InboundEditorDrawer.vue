@@ -147,6 +147,17 @@ const tunnelNetworkOptions: DkSelectOption[] = [
 
 function resetForm() {
   dryRunResult.value = null
+  tunnelListen.value = '127.0.0.1'
+  tunnelNetwork.value = 'tcp'
+  tunnelTarget.value = ''
+  tunnelTargetPort.value = '443'
+  tunnelSources.value = '127.0.0.1/32'
+  tunNamespace.value = ''
+  tunInterface.value = 'tun0'
+  tunGateway.value = '10.200.0.1/24'
+  tunSources.value = '10.200.0.0/24'
+  tunDestinations.value = '0.0.0.0/0'
+
   const ib = props.initialInbound
   if (ib) {
     remark.value = ib.remark
@@ -199,12 +210,27 @@ watch(() => [props.open, props.inboundId, props.initialInbound], ([isOpen]) => {
   if (isOpen) resetForm()
 }, { immediate: true })
 
-watch(protocol, () => {
-  const stacks = stacksForProtocol.value
-  if (stacks.length > 0 && !stacks.some(s => makeStackKey(s) === stackKey.value)) {
+watch(
+  [protocol, stacksForProtocol],
+  ([, stacks]) => {
+    if (stacks.length === 0) return
+    if (stacks.some(s => makeStackKey(s) === stackKey.value)) return
+    const ib = props.initialInbound
+    if (ib && ib.protocol === protocol.value) {
+      const matched = stacks.find(
+        c => (!ib.transport || c.transport === ib.transport)
+          && (!ib.security || c.security === ib.security)
+          && (!ib.listener || c.listener === ib.listener),
+      )
+      if (matched) {
+        stackKey.value = makeStackKey(matched)
+        return
+      }
+    }
     stackKey.value = makeStackKey(stacks[0]!)
-  }
-})
+  },
+  { immediate: true },
+)
 
 function splitList(raw: string): string[] {
   return raw
@@ -228,6 +254,7 @@ function buildPayload(): Inbound {
     flow: isVless.value && flow.value ? (flow.value as VlessFlow) : null,
     vless_encryption: isVless.value ? vlessEncryption.value : null,
     enabled: enabled.value,
+    expires: props.initialInbound?.expires ?? null,
     tunnel: isTunnel.value
       ? {
           listen: tunnelListen.value.trim(),

@@ -69,7 +69,7 @@ export function fetchCatalogueOverview(): Promise<CatalogueOverviewResponse> {
 }
 
 export function commitCatalogue(req: CatalogueCommitRequest): Promise<CatalogueCommitResponse> {
-  return useApiClient().post<CatalogueCommitResponse>('/catalogue/commit', req)
+  return useApiClient().post<CatalogueCommitResponse>('/catalogue/commit', req, { injectUnlock: true })
 }
 
 export function testOutbound(req: OutboundTestRequest): Promise<TaskResponse> {

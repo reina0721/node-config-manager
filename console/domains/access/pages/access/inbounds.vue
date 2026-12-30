@@ -47,7 +47,7 @@ const editingInbound = ref<Inbound | null>(null)
 
 const shareOpen = ref(false)
 const shareInbounds = ref<string[]>([])
-const deleteTarget = ref<{ id: string; inbound: Inbound; refs: { hosts: number; groups: number; rules: number } } | null>(null)
+const deleteTarget = ref<{ id: string; inbound: Inbound } | null>(null)
 
 interface ManagedInboundRow extends Record<string, unknown> {
   id: string
@@ -58,6 +58,7 @@ interface ManagedInboundRow extends Record<string, unknown> {
   hostCount: number
   groupCount: number
   ruleCount: number
+  fallbackChildCount: number
 }
 
 const managedRows = computed<ManagedInboundRow[]>(() => {
@@ -66,9 +67,10 @@ const managedRows = computed<ManagedInboundRow[]>(() => {
   const hosts = Object.values(ov.catalogue.hosts)
   const groups = Object.values(ov.catalogue.groups)
   const rules = Object.values(ov.catalogue.rules)
+  const inboundEntries = Object.entries(ov.catalogue.inbounds)
   const caps = capabilities.value?.combinations ?? []
 
-  return Object.entries(ov.catalogue.inbounds).map(([id, ib]) => {
+  return inboundEntries.map(([id, ib]) => {
     const cap = caps.find(
       c => c.protocol === ib.protocol
         && (!ib.transport || c.transport === ib.transport)
@@ -91,6 +93,7 @@ const managedRows = computed<ManagedInboundRow[]>(() => {
       hostCount: hosts.filter(h => h.inbound === id).length,
       groupCount: groups.filter(g => g.inbounds.includes(id)).length,
       ruleCount: rules.filter(r => r.inbounds.includes(id)).length,
+      fallbackChildCount: inboundEntries.filter(([otherId, otherIb]) => otherId !== id && otherIb.fallback_parent === id).length,
     }
   })
 })
@@ -140,20 +143,25 @@ async function onToggleEnabled(row: ManagedInboundRow, nextEnabled: boolean) {
 }
 
 function requestDelete(row: ManagedInboundRow) {
+  const refs = {
+    hosts: row.hostCount,
+    groups: row.groupCount,
+    rules: row.ruleCount,
+    fallbacks: row.fallbackChildCount,
+  }
+  if (refs.hosts + refs.groups + refs.rules + refs.fallbacks > 0) {
+    toast.warning(t('access.inbounds.deleteBlockedDesc', refs))
+    return
+  }
   deleteTarget.value = {
     id: row.id,
     inbound: row.inbound,
-    refs: { hosts: row.hostCount, groups: row.groupCount, rules: row.ruleCount },
   }
 }
 
 async function onConfirmDelete() {
   if (!overview.value || !deleteTarget.value) return
   const target = deleteTarget.value
-  if (target.refs.hosts + target.refs.groups + target.refs.rules > 0) {
-    toast.warning(t('access.inbounds.deleteBlockedDesc', target.refs))
-    return
-  }
   busy.value = true
   try {
     await commitEdits(
@@ -345,12 +353,8 @@ async function onConfirmDelete() {
 
     <DkConfirmDangerDialog
       :open="Boolean(deleteTarget)"
-      :title="deleteTarget && (deleteTarget.refs.hosts + deleteTarget.refs.groups + deleteTarget.refs.rules) > 0
-        ? t('access.inbounds.deleteBlockedTitle')
-        : t('access.inbounds.deleteTitle')"
-      :description="deleteTarget && (deleteTarget.refs.hosts + deleteTarget.refs.groups + deleteTarget.refs.rules) > 0
-        ? t('access.inbounds.deleteBlockedDesc', deleteTarget.refs)
-        : t('access.inbounds.deleteDesc', { remark: deleteTarget?.inbound.remark ?? '' })"
+      :title="t('access.inbounds.deleteTitle')"
+      :description="t('access.inbounds.deleteDesc', { remark: deleteTarget?.inbound.remark ?? '' })"
       :confirm-keyword="deleteTarget?.inbound.remark ?? 'delete'"
       :require-reason="false"
       :confirm-label="t('access.common.delete')"

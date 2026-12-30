@@ -88,8 +88,21 @@ const protocolOptions = computed<DkSelectOption[]>(() =>
   SINGLE_PROTOCOLS.map(item => ({ value: item.value, label: item.label })),
 )
 
+function storedCredentialKind(proto: EgressProtocol): 'vless' | 'vmess' | 'password' | 'secret' | 'none' {
+  if (proto === 'vless') return 'vless'
+  if (proto === 'vmess') return 'vmess'
+  if (proto === 'socks5' || proto === 'socks5-tls' || proto === 'https-connect') return 'password'
+  if (proto === 'round-robin') return 'none'
+  return 'secret'
+}
+
+const credCompatibleWithInitial = computed(() => {
+  if (!props.initialValue) return false
+  return storedCredentialKind(protocol.value) === storedCredentialKind(props.initialValue.protocol)
+})
+
 const credModeOptions = computed<DkSegmentOption[]>(() => [
-  { value: 'keep', label: t('traffic.egress.drawer.credKeep') },
+  { value: 'keep', label: t('traffic.egress.drawer.credKeep'), disabled: !credCompatibleWithInitial.value },
   { value: 'set', label: t('traffic.egress.drawer.credUpdate') },
   { value: 'clear', label: t('traffic.egress.drawer.credClear') },
 ])
@@ -188,6 +201,17 @@ watch(
   },
   { immediate: true },
 )
+
+watch(protocol, (nextProto) => {
+  if (
+    isEditing.value
+    && props.initialValue
+    && credMode.value === 'keep'
+    && storedCredentialKind(nextProto) !== storedCredentialKind(props.initialValue.protocol)
+  ) {
+    credMode.value = 'set'
+  }
+})
 
 watch([mode, name, enabled, protocol, address, port, serverName, via, members, credMode, credUuid, credUsername, credPassword, credSecret], () => {
   dryRunResult.value = null
