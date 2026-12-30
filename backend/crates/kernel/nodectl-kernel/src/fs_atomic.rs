@@ -96,7 +96,12 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), DomainError> {
 pub fn replace_link(target: &Path, destination: &Path) -> Result<(), DomainError> {
     #[cfg(unix)]
     {
-        let temp = destination.with_file_name(format!(".nodectl-link-{}", uuid::Uuid::new_v4()));
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let temp =
+            destination.with_file_name(format!(".nodectl-link-{}-{nanos}", std::process::id()));
         std::os::unix::fs::symlink(target, &temp)
             .map_err(|e| DomainError::io(format!("symlink {}", temp.display()), e))?;
         if let Err(e) = fs::rename(&temp, destination) {
