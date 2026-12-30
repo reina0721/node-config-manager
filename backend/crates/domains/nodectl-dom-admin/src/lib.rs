@@ -35,6 +35,8 @@ impl DomainModule for AdminShellDomain {
                 "admin/setup-claim.json",
                 "admin/jobs.json",
                 "admin/audit.log",
+                "admin/version-switch.json",
+                "admin/update-stage",
             ],
             managed_systemd_units: &["nodectl-admin"],
             config_sections: &[],

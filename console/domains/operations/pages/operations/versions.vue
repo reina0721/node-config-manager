@@ -1,40 +1,286 @@
 <script setup lang="ts">
-import { useQuery } from '@tanstack/vue-query'
+import { useQuery, useQueryClient } from '@tanstack/vue-query'
+import { reportApiErrorToast, useJobTracker } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
   DkBadge,
+  DkBanner,
   DkButton,
+  DkCodeBlock,
+  DkConfirmDangerDialog,
   DkGrid,
   DkKeyValue,
   DkSettingGroup,
   DkTonalRow,
   DkWorkPage,
+  useToast,
 } from '~/ui'
-import { computed } from 'vue'
-import { fetchVersions } from '../../api/operationsApi.ts'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import {
+  checkVersionUpdate,
+  fetchOperationJobStatus,
+  fetchOperations,
+  fetchVersions,
+  triggerSelfUpdate,
+  type JobStatusResponse,
+  type UpdateCheckResponse,
+} from '../../api/operationsApi.ts'
 
-const { t } = useConsoleI18n()
+const { t, formatDateTime } = useConsoleI18n()
+const toast = useToast()
+const jobTracker = useJobTracker()
+const queryClient = useQueryClient()
 
 const query = useQuery({
   queryKey: ['nodectl', 'versions'],
   queryFn: fetchVersions,
 })
 
+const updateQuery = useQuery({
+  queryKey: ['nodectl', 'versions-check'],
+  queryFn: () => checkVersionUpdate(false),
+  staleTime: 10 * 60 * 1000,
+  retry: false,
+})
+
 const payload = computed(() => query.data.value?.data)
+const updateReport = computed<UpdateCheckResponse | null>(() => updateQuery.data.value ?? null)
 
 const componentsList = computed(() =>
   Object.entries(payload.value?.components ?? {}).map(([name, version]) => ({ name, version })),
 )
+
+const checkingForce = ref(false)
+const confirmOpen = ref(false)
+const upgrading = ref(false)
+const activeJob = ref<JobStatusResponse | null>(null)
+const restartingInto = ref<string | null>(null)
+const restartTimedOut = ref(false)
+
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+let unmounted = false
+
+function clearTimers() {
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer)
+    reconnectTimer = null
+  }
+}
+
+onBeforeUnmount(() => {
+  unmounted = true
+  clearTimers()
+})
+
+const STEP_LABELS: Record<string, string> = {
+  preflight: 'operations.versions.stepPreflight',
+  ensure_cosign: 'operations.versions.stepEnsureCosign',
+  verify_signature: 'operations.versions.stepVerifySignature',
+  download_archive: 'operations.versions.stepDownloadArchive',
+  verify_binary: 'operations.versions.stepVerifyBinary',
+  stage_and_publish: 'operations.versions.stepStagePublish',
+  schedule_restart: 'operations.versions.stepScheduleRestart',
+}
+
+function stepLabel(id: string): string {
+  const key = STEP_LABELS[id]
+  return key ? t(key) : id
+}
+
+function stepStatusLabel(status: string): string {
+  switch (status) {
+    case 'done':
+      return t('operations.jobs.stepDone')
+    case 'failed':
+      return t('operations.jobs.stepFailed')
+    case 'running':
+      return t('operations.jobs.stepRunning')
+    case 'skipped':
+      return t('operations.jobs.stepSkipped')
+    default:
+      return t('operations.jobs.stepPending')
+  }
+}
+
+function stepTone(status: string): 'success' | 'danger' | 'info' | 'neutral' | 'warning' {
+  if (status === 'done') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'running') return 'info'
+  if (status === 'skipped') return 'neutral'
+  return 'warning'
+}
+
+function startReconnectWatcher(targetVersion: string) {
+  restartingInto.value = targetVersion
+  restartTimedOut.value = false
+  const cleanTarget = targetVersion.replace(/^v/, '')
+  let attempts = 0
+  const maxAttempts = 30
+
+  const probe = async () => {
+    if (unmounted) return
+    attempts += 1
+    try {
+      const res = await fetchVersions()
+      if (res.data.nodectl === cleanTarget) {
+        restartingInto.value = null
+        toast.success(t('operations.versions.upgradeCompleteToast', { version: `v${cleanTarget}` }))
+        setTimeout(() => {
+          if (typeof window !== 'undefined') window.location.reload()
+        }, 900)
+        return
+      }
+    } catch {
+      // Expected transient 502 / connection reset while nodectl-admin restarts.
+    }
+    if (attempts >= maxAttempts) {
+      restartingInto.value = null
+      restartTimedOut.value = true
+      return
+    }
+    reconnectTimer = setTimeout(probe, 1500)
+  }
+
+  reconnectTimer = setTimeout(probe, 2500)
+}
+
+function scheduleJobPoll(jobId: string, expectedTarget?: string) {
+  clearTimers()
+  const poll = async () => {
+    if (unmounted) return
+    try {
+      const snap = await fetchOperationJobStatus(jobId)
+      activeJob.value = snap
+      if (snap.finished !== null && snap.finished !== undefined) {
+        if (snap.ok) {
+          const resultObj = (snap.result ?? {}) as Record<string, unknown>
+          const targetTag =
+            typeof resultObj.target_tag === 'string'
+              ? resultObj.target_tag
+              : expectedTarget || updateReport.value?.latest_tag || ''
+          if (resultObj.restart_scheduled && targetTag) {
+            startReconnectWatcher(targetTag)
+          } else {
+            await query.refetch()
+            await queryClient.invalidateQueries({ queryKey: ['nodectl', 'versions-check'] })
+          }
+        }
+        return
+      }
+      pollTimer = setTimeout(poll, 1200)
+    } catch {
+      // If the daemon already restarted mid-poll after staging, switch to reconnect watcher.
+      const staged = activeJob.value?.steps?.some(
+        s => s.id === 'stage_and_publish' && (s.status === 'done' || s.status === 'running'),
+      )
+      const target = expectedTarget || updateReport.value?.latest_tag
+      if (staged && target) {
+        startReconnectWatcher(target)
+        return
+      }
+      pollTimer = setTimeout(poll, 1800)
+    }
+  }
+  pollTimer = setTimeout(poll, 800)
+}
+
+onMounted(async () => {
+  try {
+    const ops = await fetchOperations()
+    const running = ops.data.jobs.find(j => j.kind === 'self_update' && j.finished == null)
+    if (running) {
+      activeJob.value = running
+      scheduleJobPoll(running.id)
+    }
+  } catch {
+    // Silent hydration failure on initial mount.
+  }
+})
+
+async function onForceCheck() {
+  checkingForce.value = true
+  try {
+    const fresh = await checkVersionUpdate(true)
+    queryClient.setQueryData(['nodectl', 'versions-check'], fresh)
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    checkingForce.value = false
+  }
+}
+
+async function onConfirmUpgrade() {
+  const target = updateReport.value?.latest_tag
+  if (!target) return
+  upgrading.value = true
+  try {
+    const res = await triggerSelfUpdate({ target_version: target })
+    confirmOpen.value = false
+    void jobTracker.pollJob(res.job)
+    toast.success(t('operations.versions.upgradeStartedToast', { id: res.job }))
+    const snap = await fetchOperationJobStatus(res.job)
+    activeJob.value = snap
+    scheduleJobPoll(res.job, target)
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    upgrading.value = false
+  }
+}
+
+const jobBadgeTone = computed<'info' | 'success' | 'danger'>(() => {
+  if (!activeJob.value || activeJob.value.finished == null) return 'info'
+  return activeJob.value.ok ? 'success' : 'danger'
+})
+
+const jobBadgeText = computed(() => {
+  if (!activeJob.value || activeJob.value.finished == null) return t('operations.versions.progressRunning')
+  return activeJob.value.ok ? t('operations.versions.progressDone') : t('operations.versions.progressFailed')
+})
 </script>
 
 <template>
   <DkWorkPage :title="t('operations.versions.title')" :description="t('operations.versions.description')">
     <template #actions>
+      <DkButton
+        variant="tonal"
+        icon="search"
+        :loading="checkingForce || updateQuery.isFetching.value"
+        @click="onForceCheck"
+      >
+        {{ t('operations.versions.checkNowAction') }}
+      </DkButton>
+      <DkButton
+        v-if="updateReport?.update_available"
+        variant="filled"
+        icon="download"
+        :loading="upgrading"
+        :disabled="Boolean(restartingInto)"
+        @click="confirmOpen = true"
+      >
+        {{ t('operations.versions.upgradeNowAction', { version: updateReport.latest_tag }) }}
+      </DkButton>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
         {{ t('operations.common.refresh') }}
       </DkButton>
     </template>
+
+    <DkBanner
+      v-if="restartingInto"
+      tone="info"
+      :title="t('operations.versions.restartingNotice', { version: restartingInto })"
+    />
+    <DkBanner
+      v-else-if="restartTimedOut"
+      tone="warning"
+      :title="t('operations.versions.restartTimeoutNotice')"
+    />
 
     <DkAsyncBoundary
       :loading="query.isFetching.value"
@@ -44,11 +290,103 @@ const componentsList = computed(() =>
       show-progress
       @retry="query.refetch()"
     >
+      <DkSettingGroup
+        icon="download"
+        :title="t('operations.versions.onlineUpdateTitle')"
+        :description="t('operations.versions.onlineUpdateDesc')"
+      >
+        <template #badge>
+          <DkBadge v-if="updateQuery.isFetching.value && !updateReport" tone="neutral" size="sm">
+            {{ t('operations.versions.checkingBadge') }}
+          </DkBadge>
+          <DkBadge v-else-if="updateReport?.update_available" tone="primary" size="sm">
+            {{ t('operations.versions.updateAvailableBadge', { version: updateReport.latest_tag }) }}
+          </DkBadge>
+          <DkBadge v-else-if="updateReport" tone="success" size="sm">
+            {{ t('operations.versions.upToDateBadge') }}
+          </DkBadge>
+        </template>
+
+        <DkBanner
+          v-if="updateQuery.isError.value && !updateReport"
+          tone="warning"
+          :title="t('operations.versions.checkFailedNotice')"
+        />
+
+        <DkKeyValue
+          v-else-if="updateReport"
+          :columns="2"
+          :items="[
+            { key: 'cur', label: t('operations.versions.currentVersionLabel'), value: `v${updateReport.current_version}`, mono: true },
+            { key: 'latest', label: t('operations.versions.latestVersionLabel'), value: updateReport.latest_tag, mono: true },
+            {
+              key: 'pub',
+              label: t('operations.versions.publishedAtLabel'),
+              value: updateReport.published_at ? formatDateTime(updateReport.published_at) : '—',
+              tabular: true,
+            },
+            {
+              key: 'src',
+              label: t('operations.versions.sourceLabel'),
+              value:
+                updateReport.source === 'github_api'
+                  ? t('operations.versions.sourceApi')
+                  : t('operations.versions.sourceRedirect'),
+            },
+          ]"
+        />
+
+        <div v-if="updateReport?.notes" class="nc-release-notes">
+          <div class="nc-release-notes__head">
+            <span>{{ t('operations.versions.releaseNotesTitle') }} · {{ updateReport.latest_tag }}</span>
+            <a
+              :href="updateReport.release_url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="nc-release-notes__link"
+            >
+              {{ t('operations.versions.viewReleaseLink') }} ↗
+            </a>
+          </div>
+          <DkCodeBlock :code="updateReport.notes" language="markdown" max-height="220px" />
+        </div>
+      </DkSettingGroup>
+
+      <DkSettingGroup
+        v-if="activeJob"
+        icon="activity"
+        :title="t('operations.versions.progressTitle')"
+        :description="activeJob.id"
+      >
+        <template #badge>
+          <DkBadge :tone="jobBadgeTone" size="sm">{{ jobBadgeText }}</DkBadge>
+        </template>
+
+        <DkBanner
+          v-if="activeJob.finished != null && activeJob.ok === false && activeJob.message"
+          tone="danger"
+          :title="activeJob.message"
+        />
+
+        <div class="nc-step-list">
+          <DkTonalRow
+            v-for="step in activeJob.steps ?? []"
+            :key="step.id"
+            :label="stepLabel(step.id)"
+            :description="step.detail || '—'"
+          >
+            <DkBadge :tone="stepTone(step.status)" size="sm">
+              {{ stepStatusLabel(step.status) }}
+            </DkBadge>
+          </DkTonalRow>
+        </div>
+      </DkSettingGroup>
+
       <DkSettingGroup icon="package" :title="t('operations.versions.pointerTitle')">
         <DkKeyValue
           :columns="3"
           :items="[
-            { key: 'nodectl', label: t('operations.versions.nodectlLabel'), value: payload?.nodectl || '—', mono: true },
+            { key: 'nodectl', label: t('operations.versions.nodectlLabel'), value: payload?.nodectl ? `v${payload.nodectl}` : '—', mono: true },
             { key: 'current', label: t('operations.versions.currentReleaseLabel'), value: payload?.current_release || t('operations.common.none'), mono: true },
             { key: 'previous', label: t('operations.versions.previousReleaseLabel'), value: payload?.previous_release || t('operations.common.none'), mono: true },
           ]"
@@ -72,5 +410,52 @@ const componentsList = computed(() =>
         </DkGrid>
       </DkSettingGroup>
     </DkAsyncBoundary>
+
+    <DkConfirmDangerDialog
+      :open="confirmOpen"
+      :title="t('operations.versions.confirmTitle', { version: updateReport?.latest_tag || '' })"
+      :description="t('operations.versions.confirmDesc')"
+      :confirm-keyword="updateReport?.latest_tag || 'upgrade'"
+      :require-reason="false"
+      :confirm-label="t('operations.versions.confirmAction')"
+      :cancel-label="t('operations.common.cancel')"
+      :loading="upgrading"
+      @update:open="v => { confirmOpen = v }"
+      @confirm="onConfirmUpgrade"
+    />
   </DkWorkPage>
 </template>
+
+<style scoped>
+.nc-release-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nc-release-notes__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--dk-text-xs);
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.nc-release-notes__link {
+  color: var(--md-sys-color-primary);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.nc-release-notes__link:hover {
+  text-decoration: underline;
+}
+
+.nc-step-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+</style>

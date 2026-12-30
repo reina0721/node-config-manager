@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { parseEntityQuickJump, type NavContribution, type NavGroup } from '~/sdk'
+import { useQuery } from '@tanstack/vue-query'
+import { parseEntityQuickJump, type components, type NavContribution, type NavGroup } from '~/sdk'
 import { ReauthModal, StepUpModal, useAuth } from '~/platform/auth'
-import { useFleetContext, useJobTracker } from '~/platform/data'
+import { useApiClient, useFleetContext, useJobTracker } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkBadge,
@@ -228,12 +229,27 @@ function jobKindLabel(kind: string): string {
       return t('shell.jobs.opStop')
     case 'op_render':
       return t('shell.jobs.opRender')
+    case 'self_update':
+      return t('shell.jobs.selfUpdate')
     default:
       return kind
   }
 }
 
 const latestTrackedJob = computed(() => jobTracker.jobs.value[0] ?? null)
+
+const hasVersionsRoute = computed(() => navItems.some(i => i.to === '/operations/versions'))
+const updateCheckQuery = useQuery({
+  queryKey: ['nodectl', 'versions-check'],
+  queryFn: () =>
+    useApiClient().get<components['schemas']['UpdateCheckResponse']>('/versions/check'),
+  enabled: computed(() => auth.authenticated.value && hasVersionsRoute.value),
+  staleTime: 10 * 60 * 1000,
+  retry: false,
+})
+const availableUpdateTag = computed(() =>
+  updateCheckQuery.data.value?.update_available ? updateCheckQuery.data.value.latest_tag : null,
+)
 </script>
 
 <template>
@@ -278,6 +294,16 @@ const latestTrackedJob = computed(() => jobTracker.jobs.value[0] ?? null)
       />
 
       <div class="dk-sidebar__footer">
+        <DkNavItem
+          v-if="availableUpdateTag && hasVersionsRoute"
+          tone="sidebar"
+          href="/operations/versions"
+          :label="t('shell.updateAvailableBadge', { version: availableUpdateTag })"
+          icon="download"
+          :active="route.path === '/operations/versions'"
+          :compact="sidebarCollapsed"
+          @navigate="() => router.push('/operations/versions')"
+        />
         <DkNavItem
           tone="sidebar"
           href="/settings/appearance"

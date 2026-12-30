@@ -44,8 +44,10 @@
       "opReload": "Service Reload",
       "opStart": "Service Start",
       "opStop": "Service Stop",
-      "opRender": "Render Snapshot"
+      "opRender": "Render Snapshot",
+      "selfUpdate": "Online Upgrade"
     },
+    "updateAvailableBadge": "Update {version}",
     "diagTitle": "Console Kernel Diagnostics",
     "diagDesc": "Live extension graph, slot contributions, and recent API error ring buffer.",
     "diagExtensions": "Extensions",

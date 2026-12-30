@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
-  "package_version": "0.20.3",
+  "package_version": "0.21.0",
   "node_schema_sha256": "6ac3f81f72462e21d3361101eabb09e78ba0a3880906d176cd502317beb2878e",
-  "openapi_sha256": "c49326d5fe6c22d3fd62662d7e3004c0902c228672cb6ba42cf6cced4ff74ba2",
+  "openapi_sha256": "2915e58947c11592df904fa003d6d7ccd6b574006426f50c9977184348696a18",
   "openapi_paths": [
     "/audit",
     "/backups",
@@ -61,6 +61,8 @@
     "/system/architecture",
     "/unlock",
     "/versions",
+    "/versions/check",
+    "/versions/upgrade",
     "/xray"
   ],
   "http_operations": {
@@ -94,6 +96,7 @@
     "GET /share": "e98ed4bb7f7944be",
     "GET /system/architecture": "28323c81a22087d7",
     "GET /versions": "e12290a411c1b35e",
+    "GET /versions/check": "b1587da399b382a5",
     "GET /xray": "5205ca8c38f2cff8",
     "POST /backups": "29c793081537fa05",
     "POST /backups/preview": "d422be92255edef9",
@@ -126,7 +129,8 @@
     "POST /setup/initialize": "feb1522ca120c4ea",
     "POST /share/revoke": "bcc76d036694f235",
     "POST /share/rotate": "a4956c6267f04cd9",
-    "POST /unlock": "ee83768827ae841e"
+    "POST /unlock": "ee83768827ae841e",
+    "POST /versions/upgrade": "7af9afe18a99a507"
   },
   "node_schema_properties": [
     "AuthPortal.prefix",

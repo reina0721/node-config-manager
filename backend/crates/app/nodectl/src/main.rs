@@ -192,6 +192,29 @@ enum Action {
         #[command(subcommand)]
         action: ShareAction,
     },
+    /// Check for signed GitHub releases and perform verified in-place self-updates.
+    Update {
+        #[command(subcommand)]
+        action: UpdateAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum UpdateAction {
+    /// Query GitHub Releases for newer stable versions.
+    Check {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download, Cosign-verify, validate, and apply a release update (dry-run unless --execute).
+    Apply {
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long, default_value = Assembly::default_admin_static_root())]
+        static_root: PathBuf,
+        #[arg(long)]
+        execute: bool,
+    },
 }
 
 struct StdinPromptPort;
@@ -644,6 +667,100 @@ fn run() -> Result<()> {
                     let _ = socket;
                     anyhow::bail!("Unix domain socket share server requires Linux/Unix");
                 }
+            }
+        },
+        Action::Update { action } => match action {
+            UpdateAction::Check { json } => {
+                let report = app.self_updater.check_update(true)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                } else if report.update_available {
+                    println!(
+                        "Update available: v{} -> {} ({})",
+                        report.current_version, report.latest_tag, report.release_url
+                    );
+                } else {
+                    println!(
+                        "Up to date: v{} (latest: {})",
+                        report.current_version, report.latest_tag
+                    );
+                }
+            }
+            UpdateAction::Apply {
+                version,
+                static_root,
+                execute,
+            } => {
+                let target_tag = match version {
+                    Some(v) => {
+                        if v.starts_with('v') {
+                            v
+                        } else {
+                            format!("v{v}")
+                        }
+                    }
+                    None => {
+                        let check = app.self_updater.check_update(true)?;
+                        if !check.update_available {
+                            println!("Already running latest version v{}.", check.current_version);
+                            return Ok(());
+                        }
+                        check.latest_tag
+                    }
+                };
+                if !execute {
+                    println!(
+                        "Dry-run: would verify and upgrade v{} -> {target_tag}. Re-run with --execute to apply.",
+                        env!("CARGO_PKG_VERSION")
+                    );
+                    return Ok(());
+                }
+                let observer =
+                    |step: &str, status: nodectl_contracts::JobStepStatus, detail: Option<&str>| {
+                        if let Some(d) = detail {
+                            println!("[{step}] {status:?}: {d}");
+                        } else {
+                            println!("[{step}] {status:?}");
+                        }
+                    };
+                let staged = app.self_updater.verify_and_stage_release(
+                    &target_tag,
+                    &app.store.config_dir,
+                    &app.store.state_dir,
+                    &observer,
+                )?;
+                let receipt = app
+                    .self_updater
+                    .swap_binary_and_record_backup(&staged, &static_root)?;
+                let plan = app.admin_install_archive(&staged.archive_path, &static_root, true)?;
+                if cfg!(target_os = "linux") {
+                    let shared_path =
+                        std::path::Path::new("/etc/nodectl-admin/shared.d/console.conf");
+                    if shared_path.is_file()
+                        && let Ok((cfg, _)) = app.store.load_raw_inputs()
+                        && cfg.shared_console
+                    {
+                        let shared_conf = app.render_shared_nginx_conf(
+                            &cfg.node.domain,
+                            &plan.asset_prefix,
+                            &plan.csp_script_hashes,
+                        );
+                        app.provisioner.install_host_file(
+                            shared_path,
+                            shared_conf.as_bytes(),
+                            0o644,
+                        )?;
+                    }
+                }
+                app.self_updater.schedule_restart_with_rollback(
+                    &receipt,
+                    &app.store.state_dir,
+                    &staged.stage_dir,
+                    &static_root,
+                )?;
+                println!(
+                    "Scheduled verified self-update to {target_tag}; nodectl-admin will restart momentarily."
+                );
             }
         },
     }

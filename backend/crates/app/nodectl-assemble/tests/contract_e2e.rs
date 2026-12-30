@@ -461,6 +461,19 @@ async fn day0_claim_redeem_stepwise_setup_and_replay_rejection() {
         assert_eq!(st, 200, "console endpoint {path} returned {st}");
     }
 
+    // 7b. Self-update routes enforce session auth on GET /versions/check and StepUpWrite on POST /versions/upgrade
+    let (st_unauth_check, _, _) = http_req(addr, "GET", "/nc/api/versions/check", &[], None).await;
+    assert_eq!(st_unauth_check, 401);
+    let (st_no_stepup_upgrade, _, _) = http_req(
+        addr,
+        "POST",
+        "/nc/api/versions/upgrade",
+        &[("Cookie", &cookie), ("X-Nodectl-CSRF", &csrf)],
+        Some("{}"),
+    )
+    .await;
+    assert_eq!(st_no_stepup_upgrade, 403);
+
     // 8. POST /nc/api/routing/match works with CSRF
     let match_body = serde_json::to_string(&json!({
         "inbound": "xhttp",

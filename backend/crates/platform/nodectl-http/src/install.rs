@@ -88,6 +88,20 @@ pub fn install_from_archive(
     })
 }
 
+/// Convenience wrapper using the host process runner for publishing static `/nc/` console assets.
+pub fn publish_console_from_archive(
+    archive: &Path,
+    static_root: &Path,
+    execute: bool,
+) -> Result<ConsoleInstallPlan, DomainError> {
+    install_from_archive(
+        &nodectl_sys_host::HostProcessRunner,
+        archive,
+        static_root,
+        execute,
+    )
+}
+
 /// Render systemd unit for `nodectl-admin` from a typed `AdminUnitSpec`.
 ///
 /// `nodectl-admin` is the root bare-metal host provisioner (invoking `apt-get`, `useradd`,

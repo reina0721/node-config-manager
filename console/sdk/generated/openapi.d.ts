@@ -918,6 +918,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/versions/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_versions_check"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/versions/upgrade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_versions_upgrade"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/xray": {
         parameters: {
             query?: never;
@@ -1697,6 +1729,13 @@ export interface components {
             mode: string;
             path: string;
         };
+        ReleaseSummaryDto: {
+            notes?: string | null;
+            published_at?: string | null;
+            tag: string;
+            url: string;
+            version: string;
+        };
         RoutingMatchRequest: {
             domain?: string;
             inbound: string;
@@ -1750,6 +1789,9 @@ export interface components {
         };
         /** @enum {string} */
         Security: "none" | "tls" | "reality";
+        SelfUpdateRequest: {
+            target_version?: string | null;
+        };
         ServiceInfo: {
             active: boolean;
             active_state: string;
@@ -1907,6 +1949,19 @@ export interface components {
             /** Format: int64 */
             expires_in: number;
             unlock: string;
+        };
+        UpdateCheckResponse: {
+            /** Format: int64 */
+            checked_at: number;
+            current_version: string;
+            latest_tag: string;
+            latest_version: string;
+            notes?: string | null;
+            published_at?: string | null;
+            recent_releases: components["schemas"]["ReleaseSummaryDto"][];
+            release_url: string;
+            source: string;
+            update_available: boolean;
         };
         Upstream: {
             address: string;
@@ -3860,6 +3915,83 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_versions_check: {
+        parameters: {
+            query?: {
+                /** @description Bypass 10-minute release cache */
+                force?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCheckResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_versions_upgrade: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SelfUpdateRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

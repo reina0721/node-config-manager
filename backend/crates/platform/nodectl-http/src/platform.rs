@@ -20,7 +20,7 @@ use nodectl_contracts::{
     api_dto::{ApiErrorResponse, ApiFieldError},
     ports::{
         DnsTlsProvisionPort, FleetAuthPort, FleetForwardPort, HostProvisionerPort,
-        ManagedUnitsPort, SetupPort, SystemdPort,
+        ManagedUnitsPort, SelfUpdatePort, SetupPort, SystemdPort,
     },
     spi::{HealthContributor, LifecycleContributor, RenderContributor, RuntimeAdapter},
 };
@@ -93,6 +93,7 @@ pub struct HttpRuntime {
     pub setup: Option<Arc<dyn SetupPort>>,
     pub systemd: Option<Arc<dyn SystemdPort>>,
     pub provisioner: Option<Arc<dyn HostProvisionerPort>>,
+    pub self_updater: Option<Arc<dyn SelfUpdatePort>>,
     pub dns_tls: Option<Arc<dyn DnsTlsProvisionPort>>,
     pub fleet_auth: Option<Arc<dyn FleetAuthPort>>,
     pub fleet_forward: Option<Arc<dyn FleetForwardPort>>,
@@ -143,6 +144,7 @@ impl HttpRuntime {
             setup: None,
             systemd: None,
             provisioner: None,
+            self_updater: None,
             dns_tls: None,
             fleet_auth: None,
             fleet_forward: None,
@@ -172,6 +174,11 @@ impl HttpRuntime {
 
     pub fn with_provisioner(mut self, provisioner: Option<Arc<dyn HostProvisionerPort>>) -> Self {
         self.provisioner = provisioner;
+        self
+    }
+
+    pub fn with_self_updater(mut self, self_updater: Option<Arc<dyn SelfUpdatePort>>) -> Self {
+        self.self_updater = self_updater;
         self
     }
 

@@ -359,3 +359,74 @@ pub trait SetupPort: Send + Sync {
         on_step: &StepObserver<'_>,
     ) -> Result<crate::api_dto::SetupInitResponse, DomainError>;
 }
+
+/// Summary of one published stable release discovered from GitHub Releases.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseSummary {
+    pub tag: String,
+    pub version: String,
+    pub published_at: Option<String>,
+    pub notes: Option<String>,
+    pub url: String,
+}
+
+/// Result of checking upstream GitHub Releases against the running `nodectl` version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateCheckReport {
+    pub current_version: String,
+    pub latest_version: String,
+    pub latest_tag: String,
+    pub update_available: bool,
+    pub checked_at: u64,
+    pub source: String,
+    pub release_url: String,
+    pub published_at: Option<String>,
+    pub notes: Option<String>,
+    pub recent_releases: Vec<ReleaseSummary>,
+}
+
+/// Verified and staged release archive + binary ready for atomic WebUI publish and swap.
+#[derive(Clone, Debug)]
+pub struct StagedReleaseBundle {
+    pub target_tag: String,
+    pub target_version: String,
+    pub stage_dir: PathBuf,
+    pub archive_path: PathBuf,
+    pub binary_path: PathBuf,
+    pub binary_sha256: String,
+}
+
+/// Receipt recorded after backing up the previous binary and atomically installing the new one.
+#[derive(Clone, Debug)]
+pub struct BinarySwapReceipt {
+    pub previous_binary_backup: Option<PathBuf>,
+    pub installed_binary: PathBuf,
+    pub previous_webui_target: Option<PathBuf>,
+}
+
+/// Narrow OS/supply-chain port for cryptographically verified online self-updates.
+pub trait SelfUpdatePort: Send + Sync {
+    fn check_update(&self, force: bool) -> Result<UpdateCheckReport, DomainError>;
+
+    fn verify_and_stage_release(
+        &self,
+        target_tag: &str,
+        config_dir: &std::path::Path,
+        state_dir: &std::path::Path,
+        on_step: &StepObserver<'_>,
+    ) -> Result<StagedReleaseBundle, DomainError>;
+
+    fn swap_binary_and_record_backup(
+        &self,
+        staged: &StagedReleaseBundle,
+        static_root: &std::path::Path,
+    ) -> Result<BinarySwapReceipt, DomainError>;
+
+    fn schedule_restart_with_rollback(
+        &self,
+        receipt: &BinarySwapReceipt,
+        state_dir: &std::path::Path,
+        stage_dir: &std::path::Path,
+        static_root: &std::path::Path,
+    ) -> Result<(), DomainError>;
+}

@@ -1,13 +1,19 @@
-use crate::{AdminShellDomain, dto::ArchitectureDiagnosticsResponse};
+use crate::{
+    AdminShellDomain,
+    dto::{
+        ArchitectureDiagnosticsResponse, ReleaseSummaryDto, SelfUpdateRequest, UpdateCheckQuery,
+        UpdateCheckResponse,
+    },
+};
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use nodectl_contracts::{
-    JobStepStatus, NodePhase,
+    AdminUnitSpec, JobStepStatus, NodePhase,
     api_dto::{
         ApiErrorResponse, AuditLogEntry, AuditLogsResponse, ChangePasswordRequest,
         GenericPayloadResponse, JobStatusResponse, LoginRequest, LoginResponse, OperationsListData,
@@ -18,16 +24,18 @@ use nodectl_contracts::{
     spi::HealthCheck,
 };
 use nodectl_http::{
-    AuthedRead, AuthedWrite, DomainHttpContributor, DomainState, HttpRuntime,
+    AuthedRead, AuthedWrite, DEFAULT_ADMIN_STATIC_ROOT, DomainHttpContributor, DomainState,
+    HttpRuntime, StepUpWrite,
     auth::{
         SESSION_IDLE_TIMEOUT, SESSION_LIFETIME, STEP_UP_LIFETIME, generation, has_admin_account,
         now_secs, set_admin_account, verify_admin_password_only,
     },
     build_clear_session_cookie, build_session_cookie, error_response,
     extractors::{attach_cookie, extract_session_id, verify_origin},
-    json_ok, security_headers,
+    install::publish_console_from_archive,
+    json_ok, render_admin_service_unit, render_shared_nginx_conf, security_headers,
 };
-use nodectl_kernel::{DomainError, ErrorCode};
+use nodectl_kernel::{DomainError, ErrorCode, fs_atomic::atomic_write};
 use serde_json::json;
 use std::sync::Arc;
 use utoipa::OpenApi;
@@ -795,6 +803,297 @@ async fn handle_versions_get(
     }
 }
 
+fn parse_exec_flag(exec_line: &str, flag: &str) -> Option<String> {
+    let tokens: Vec<&str> = exec_line.split_whitespace().collect();
+    tokens
+        .windows(2)
+        .find(|w| w[0] == flag)
+        .map(|w| w[1].to_owned())
+}
+
+fn run_self_update_pipeline(
+    http: &Arc<HttpRuntime>,
+    job_id: &str,
+    requested_target: Option<String>,
+) -> Result<serde_json::Value, DomainError> {
+    let Some(updater) = &http.self_updater else {
+        return Err(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "self-updater port is not configured on this host",
+        ));
+    };
+
+    let target_tag = match requested_target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => {
+            if raw.starts_with('v') {
+                raw.to_owned()
+            } else {
+                format!("v{raw}")
+            }
+        }
+        None => {
+            let check = updater.check_update(true)?;
+            if !check.update_available {
+                return Err(DomainError::validation(format!(
+                    "already running latest version v{}",
+                    check.current_version
+                )));
+            }
+            check.latest_tag
+        }
+    };
+
+    let job_ref = job_id.to_owned();
+    let http_obs = Arc::clone(http);
+    let observer = move |step: &str, status: JobStepStatus, detail: Option<&str>| {
+        if let Ok(mut jobs) = http_obs.jobs.lock() {
+            // best-effort: progress telemetry update for polling UI.
+            let _ = jobs.update_step(&job_ref, step, status, detail.map(str::to_owned));
+        }
+    };
+
+    let staged = updater.verify_and_stage_release(
+        &target_tag,
+        &http.store.config_dir,
+        &http.store.state_dir,
+        &observer,
+    )?;
+
+    observer("stage_and_publish", JobStepStatus::Running, None);
+    let static_root = std::path::PathBuf::from(DEFAULT_ADMIN_STATIC_ROOT);
+    let switch_path = http.store.state_dir.join("admin/version-switch.json");
+    let switch_payload = serde_json::to_vec_pretty(&json!({
+        "from_version": env!("CARGO_PKG_VERSION"),
+        "to_version": staged.target_version,
+        "target_tag": staged.target_tag,
+        "started_at": now_secs(),
+    }))
+    .map_err(|e| DomainError::new(ErrorCode::Internal, "encode version-switch").with_source(e))?;
+    atomic_write(&switch_path, &switch_payload)?;
+
+    let swap_res = (|| -> Result<nodectl_contracts::ports::BinarySwapReceipt, DomainError> {
+        let receipt = updater.swap_binary_and_record_backup(&staged, &static_root)?;
+        let plan = publish_console_from_archive(&staged.archive_path, &static_root, true)?;
+
+        if cfg!(target_os = "linux") {
+            let unit_path = std::path::Path::new("/etc/systemd/system/nodectl-admin.service");
+            let existing = std::fs::read_to_string(unit_path).ok();
+            let exec_line = existing
+                .as_deref()
+                .and_then(|raw| {
+                    raw.lines()
+                        .find(|l| l.trim_start().starts_with("ExecStart="))
+                })
+                .unwrap_or_default();
+            let listen = parse_exec_flag(exec_line, "--listen")
+                .unwrap_or_else(|| "127.0.0.1:9080".to_owned());
+            let origin_arg =
+                parse_exec_flag(exec_line, "--origin").unwrap_or_else(|| "same-host".to_owned());
+            let tls_cert = parse_exec_flag(exec_line, "--tls-cert");
+            let tls_key = parse_exec_flag(exec_line, "--tls-key");
+
+            if let Some(prov) = &http.provisioner {
+                let healed_unit = render_admin_service_unit(&AdminUnitSpec {
+                    nodectl_binary: receipt.installed_binary.display().to_string(),
+                    config_dir: http.store.config_dir.display().to_string(),
+                    state_dir: http.store.state_dir.display().to_string(),
+                    static_dir: plan.asset_prefix.clone(),
+                    listen,
+                    origin_arg,
+                    tls_cert,
+                    tls_key,
+                });
+                if existing.as_deref() != Some(healed_unit.as_str()) {
+                    prov.write_systemd_unit("nodectl-admin.service", &healed_unit)?;
+                }
+
+                if let Ok((cfg, _)) = http.store.load_raw_inputs()
+                    && cfg.shared_console
+                {
+                    let shared_path =
+                        std::path::Path::new("/etc/nodectl-admin/shared.d/console.conf");
+                    if shared_path.is_file() {
+                        let shared_conf = render_shared_nginx_conf(
+                            &cfg.node.domain,
+                            &plan.asset_prefix,
+                            &plan.csp_script_hashes,
+                        );
+                        prov.install_host_file(shared_path, shared_conf.as_bytes(), 0o644)?;
+                    }
+                }
+            }
+        }
+        Ok(receipt)
+    })();
+
+    let receipt = match swap_res {
+        Ok(r) => {
+            observer(
+                "stage_and_publish",
+                JobStepStatus::Done,
+                Some(&format!(
+                    "binary + static /nc/ staged for {}",
+                    staged.target_tag
+                )),
+            );
+            r
+        }
+        Err(err) => {
+            observer(
+                "stage_and_publish",
+                JobStepStatus::Failed,
+                Some(&err.detail),
+            );
+            // best-effort: clear version-switch marker when staging fails before restart.
+            let _ = std::fs::remove_file(&switch_path);
+            return Err(err);
+        }
+    };
+
+    observer("schedule_restart", JobStepStatus::Running, None);
+    if let Err(err) = updater.schedule_restart_with_rollback(
+        &receipt,
+        &http.store.state_dir,
+        &staged.stage_dir,
+        &static_root,
+    ) {
+        observer("schedule_restart", JobStepStatus::Failed, Some(&err.detail));
+        // best-effort: clear version-switch marker if handoff scheduling failed.
+        let _ = std::fs::remove_file(&switch_path);
+        return Err(err);
+    }
+    observer(
+        "schedule_restart",
+        JobStepStatus::Done,
+        Some("restarting nodectl-admin with automatic rollback guard"),
+    );
+
+    Ok(json!({
+        "from_version": env!("CARGO_PKG_VERSION"),
+        "to_version": staged.target_version,
+        "target_tag": staged.target_tag,
+        "restart_scheduled": true,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/versions/check",
+    tag = "operations",
+    security(("session" = [])),
+    params(("force" = Option<bool>, Query, description = "Bypass 10-minute release cache")),
+    responses((status = 200, body = UpdateCheckResponse), (status = 401, body = ApiErrorResponse))
+)]
+async fn handle_versions_check(
+    _auth: AuthedRead,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Query(query): Query<UpdateCheckQuery>,
+) -> Response {
+    let Some(updater) = state.http.self_updater.clone() else {
+        return error_response(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "self-updater port is unavailable",
+        ));
+    };
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            updater
+                .check_update(query.force)
+                .map(UpdateCheckResponse::from)
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/versions/upgrade",
+    tag = "operations",
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
+    request_body = SelfUpdateRequest,
+    responses(
+        (status = 200, body = TaskResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse),
+        (status = 409, body = ApiErrorResponse)
+    )
+)]
+async fn handle_versions_upgrade(
+    _auth: StepUpWrite,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Json(req): Json<SelfUpdateRequest>,
+) -> Response {
+    let http = Arc::clone(&state.http);
+    let job = {
+        let Ok(mut jobs) = http.jobs.lock() else {
+            return error_response(DomainError::new(ErrorCode::Internal, "jobs lock poisoned"));
+        };
+        if jobs
+            .recent(50)
+            .iter()
+            .any(|j| j.kind == "self_update" && j.finished.is_none())
+        {
+            return error_response(DomainError::new(
+                ErrorCode::Busy,
+                "a self-update job is already running",
+            ));
+        }
+        match jobs.start_with_steps(
+            "self_update",
+            &[
+                "preflight",
+                "ensure_cosign",
+                "verify_signature",
+                "download_archive",
+                "verify_binary",
+                "stage_and_publish",
+                "schedule_restart",
+            ],
+        ) {
+            Ok(j) => j,
+            Err(err) => return error_response(err),
+        }
+    };
+    let job_id = job.id.clone();
+    let bg_http = Arc::clone(&http);
+    let bg_job = job_id.clone();
+    if let Err(err) = http.blocking.spawn_background(move || {
+        let outcome = run_self_update_pipeline(&bg_http, &bg_job, req.target_version);
+        if let Ok(mut jobs) = bg_http.jobs.lock() {
+            match outcome {
+                Ok(val) => {
+                    // best-effort: persist terminal job outcome for polling UI.
+                    let _ = jobs.finish(&bg_job, Ok(val));
+                    // best-effort: append-only audit trail.
+                    let _ = bg_http.audit.append("admin", "self_update", true, None);
+                }
+                Err(err) => {
+                    // best-effort: persist terminal job error for polling UI.
+                    let _ = jobs.finish(&bg_job, Err(err));
+                    // best-effort: append-only audit trail.
+                    let _ = bg_http.audit.append("admin", "self_update", false, None);
+                }
+            }
+        }
+    }) {
+        if let Ok(mut jobs) = http.jobs.lock() {
+            // best-effort: mark job failed when background pool rejects admission.
+            let _ = jobs.finish(&job_id, Err(DomainError::new(err.code, err.detail.clone())));
+        }
+        return error_response(err);
+    }
+    json_ok(TaskResponse { job: job_id })
+}
+
 #[utoipa::path(
     get,
     path = "/openapi",
@@ -862,6 +1161,8 @@ async fn handle_architecture(
         handle_job_status,
         handle_audit_get,
         handle_versions_get,
+        handle_versions_check,
+        handle_versions_upgrade,
         handle_openapi,
         handle_architecture,
     ),
@@ -887,6 +1188,9 @@ async fn handle_architecture(
         AuditLogsResponse,
         VersionsData,
         VersionsResponse,
+        ReleaseSummaryDto,
+        UpdateCheckResponse,
+        SelfUpdateRequest,
         GenericPayloadResponse,
     ))
 )]
@@ -930,6 +1234,8 @@ impl DomainHttpContributor for AdminShellHttpContributor {
             .route("/jobs/{job}", get(handle_job_status))
             .route("/audit", get(handle_audit_get))
             .route("/versions", get(handle_versions_get))
+            .route("/versions/check", get(handle_versions_check))
+            .route("/versions/upgrade", post(handle_versions_upgrade))
             .route("/openapi", get(handle_openapi))
             .route("/system/architecture", get(handle_architecture))
             .with_state(state)

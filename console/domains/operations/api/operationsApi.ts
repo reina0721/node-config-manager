@@ -20,6 +20,9 @@ export type BackupSnapshotItem = ApiSchemas['BackupSnapshotItem']
 export type BackupCreateResponse = ApiSchemas['BackupCreateResponse']
 export type ConfigPreviewResponse = ApiSchemas['ConfigPreviewResponse']
 export type VersionsResponse = ApiSchemas['VersionsResponse']
+export type UpdateCheckResponse = ApiSchemas['UpdateCheckResponse']
+export type ReleaseSummaryDto = ApiSchemas['ReleaseSummaryDto']
+export type SelfUpdateRequest = ApiSchemas['SelfUpdateRequest']
 export type OperationsRequest = ApiSchemas['OperationsRequest']
 export type ConfigRollbackRequest = ApiSchemas['ConfigRollbackRequest']
 export type TaskResponse = ApiSchemas['TaskResponse']
@@ -87,4 +90,16 @@ export function probeFleetPeer(peerId: string): Promise<FleetProbeResponse> {
 
 export function fetchVersions(): Promise<VersionsResponse> {
   return useApiClient().get<VersionsResponse>('/versions')
+}
+
+export function checkVersionUpdate(force = false): Promise<UpdateCheckResponse> {
+  return useApiClient().get<UpdateCheckResponse>(force ? '/versions/check?force=true' : '/versions/check')
+}
+
+export function triggerSelfUpdate(req: SelfUpdateRequest = {}): Promise<TaskResponse> {
+  return useApiClient().post<TaskResponse>('/versions/upgrade', req, { injectUnlock: true })
+}
+
+export function fetchOperationJobStatus(jobId: string): Promise<JobStatusResponse> {
+  return useApiClient().get<JobStatusResponse>(`/jobs/${encodeURIComponent(jobId)}`)
 }

@@ -59,6 +59,8 @@ function jobKindLabel(kind: string): string {
       return t('operations.jobs.kindOpReload')
     case 'op_render':
       return t('operations.jobs.kindOpRender')
+    case 'self_update':
+      return t('operations.jobs.kindSelfUpdate')
     default:
       return kind
   }
