@@ -513,11 +513,14 @@ pub fn reconcile_host_to_release(
             }
             // best-effort: clear failed counter before reconciliation activation.
             let _ = sd.reset_failed(svc);
-            sd.enable(svc)?;
+            // best-effort: rollback/recovery continues reconciling remaining units even if one enable fails.
+            let _ = sd.enable(svc);
             if svc == "nginx" {
-                sd.reload(svc).or_else(|_| sd.restart(svc))?;
+                // best-effort: rollback/recovery attempts nginx reload/restart without aborting recovery.
+                let _ = sd.reload(svc).or_else(|_| sd.restart(svc));
             } else {
-                sd.restart(svc)?;
+                // best-effort: rollback/recovery attempts each previous unit restart even if one fails.
+                let _ = sd.restart(svc);
             }
         }
     }
@@ -590,9 +593,8 @@ impl Transaction<Prepared> {
         if let Some(prov) = provisioner
             && let Ok(rel_dir) = store.release_path(&self.release_id)
         {
-            // Ensure geodata & camouflage assets exist before testing Xray/Nginx configs.
+            // Ensure geodata exists before testing Xray config (read-only check never mutates live web bundles).
             prov.provision_cn_geodata(cfg, &rel_dir)?;
-            prov.provision_web_services(cfg, &rel_dir, &self.release_id)?;
 
             let xray_conf = rel_dir.join("xray.json");
             if xray_conf.is_file() && Path::new(&cfg.runtime.xray_binary).is_file() {
@@ -785,6 +787,15 @@ impl Transaction<Checked> {
         })?;
         atomic_write(&journal_path, &jbytes)?;
 
+        let rollback_and_clear = |ledger: &mut RollbackLedger| -> Result<(), DomainError> {
+            ledger.rollback()?;
+            if journal_path.exists() {
+                fs::remove_file(&journal_path)
+                    .map_err(|e| DomainError::io("clear transaction.json on rollback", e))?;
+            }
+            Ok(())
+        };
+
         // 3. Register LIFO rollback of inputs + release pointer BEFORE mutating them.
         if let (Some(old_toml), Some(old_secrets)) = prev_inputs {
             let cfg_dir = store.config_dir.clone();
@@ -801,7 +812,7 @@ impl Transaction<Checked> {
 
         // 4. Persist validated inputs.
         if let Err(err) = store.save_inputs(&self.validated) {
-            let _ = self.ledger.rollback();
+            let _ = rollback_and_clear(&mut self.ledger);
             return Err(err);
         }
 
@@ -830,7 +841,7 @@ impl Transaction<Checked> {
             ) {
                 Ok(plan) => plan,
                 Err(err) => {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
             };
@@ -904,7 +915,7 @@ impl Transaction<Checked> {
                         .and_then(|()| prov.provision_web_services(cfg, &rel_dir, &self.release_id))
                         .and_then(|()| prov.provision_warp_and_cn(cfg))
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
 
@@ -916,7 +927,7 @@ impl Transaction<Checked> {
                         0o600,
                     )
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
 
@@ -928,7 +939,7 @@ impl Transaction<Checked> {
                         0o644,
                     )
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
 
@@ -940,13 +951,13 @@ impl Transaction<Checked> {
                         0o644,
                     )
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 } else if impact.remove_console_conf
                     && let Err(err) =
                         prov.remove_host_file(Path::new("/etc/nodectl-admin/shared.d/console.conf"))
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
 
@@ -959,7 +970,7 @@ impl Transaction<Checked> {
                         let _ = sd.disable(orphan_svc);
                     }
                     if let Err(err) = prov.remove_systemd_unit(&format!("{orphan_svc}.service")) {
-                        let _ = self.ledger.rollback();
+                        let _ = rollback_and_clear(&mut self.ledger);
                         return Err(err);
                     }
                 }
@@ -967,7 +978,7 @@ impl Transaction<Checked> {
                 // Write added or modified `.service` files.
                 for (unit_file, content) in &impact.units_to_write {
                     if let Err(err) = prov.write_systemd_unit(unit_file, content) {
-                        let _ = self.ledger.rollback();
+                        let _ = rollback_and_clear(&mut self.ledger);
                         return Err(err);
                     }
                 }
@@ -986,7 +997,7 @@ impl Transaction<Checked> {
                 if impact.daemon_reload_needed
                     && let Err(err) = systemd.daemon_reload()
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
                 let bootstrap_holding_443 = is_bootstrap_admin_holding_443();
@@ -1010,7 +1021,7 @@ impl Transaction<Checked> {
                     // best-effort: clear stale failed state before activating unit.
                     let _ = systemd.reset_failed(svc);
                     if let Err(err) = systemd.enable(svc) {
-                        let _ = self.ledger.rollback();
+                        let _ = rollback_and_clear(&mut self.ledger);
                         return Err(err);
                     }
                     let activate_res = if is_reload_only {
@@ -1019,7 +1030,7 @@ impl Transaction<Checked> {
                         systemd.restart(svc)
                     };
                     if let Err(err) = activate_res {
-                        let _ = self.ledger.rollback();
+                        let _ = rollback_and_clear(&mut self.ledger);
                         return Err(err);
                     }
                     activated_units.push(svc.to_owned());
@@ -1031,7 +1042,7 @@ impl Transaction<Checked> {
                     && let Some(prov) = &hooks.provisioner
                     && let Err(err) = prov.initialize_web_services_post_start(cfg)
                 {
-                    let _ = self.ledger.rollback();
+                    let _ = rollback_and_clear(&mut self.ledger);
                     return Err(err);
                 }
             } else {
@@ -1049,7 +1060,7 @@ impl Transaction<Checked> {
             match contributor.post_apply_health(self.validated.config()) {
                 Ok(mut list) => health_checks.append(&mut list),
                 Err(err) => {
-                    self.ledger.rollback()?;
+                    rollback_and_clear(&mut self.ledger)?;
                     return Err(err);
                 }
             }
@@ -1058,13 +1069,13 @@ impl Transaction<Checked> {
             match contributor.check(self.validated.config()) {
                 Ok(mut list) => health_checks.append(&mut list),
                 Err(err) => {
-                    self.ledger.rollback()?;
+                    rollback_and_clear(&mut self.ledger)?;
                     return Err(err);
                 }
             }
         }
         if let Some(failed) = health_checks.iter().find(|h| !h.ok) {
-            self.ledger.rollback()?;
+            rollback_and_clear(&mut self.ledger)?;
             return Err(DomainError::new(
                 ErrorCode::RuntimeFailed,
                 format!(
@@ -1564,6 +1575,21 @@ mod tests {
         assert_eq!(backups.len(), 1);
         assert_eq!(backups[0].2, "test-apply");
 
+        // Clean LIFO rollback removes transaction.json automatically so normal mutations resume.
+        assert!(store.lock().is_ok());
+
+        // Simulate a hard crash mid-apply leaving a dirty transaction.json behind, then verify
+        // recover_interrupted clears it and unlocks normal mutations.
+        let dirty = serde_json::to_vec(&TransactionJournal {
+            release: rel2,
+            previous: Some(rel1),
+            phase: "applying".into(),
+            backup_id: Some(backups[0].0.clone()),
+            previous_console_conf: None,
+            candidate_units: Vec::new(),
+        })
+        .unwrap();
+        atomic_write(&store.state_dir.join("transaction.json"), &dirty).unwrap();
         assert!(store.lock().is_err());
         let report = recover_interrupted(&store, Some(prov.as_ref()), None).unwrap();
         assert!(report.recovered);

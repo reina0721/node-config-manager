@@ -39,6 +39,7 @@ fn ensure_system_user(runner: &dyn ProcessRunner, user: &str) -> Result<(), Doma
             "useradd",
             [
                 "--system",
+                "--user-group",
                 "--no-create-home",
                 "--shell",
                 "/usr/sbin/nologin",
@@ -347,34 +348,71 @@ pub fn initialize_web_services_post_start(
         thread::sleep(Duration::from_millis(250));
     }
 
-    // Verify LibreSpeed loopback endpoint responds.
-    runner.run(&CommandSpec::new(
-        "curl",
-        [
-            "--disable",
-            "--noproxy",
-            "*",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--max-time",
-            "5",
-            &format!(
-                "http://127.0.0.1:{}/librespeed/empty.php",
-                web.librespeed_port
-            ),
-        ],
-    ))?;
+    // Wait for LibreSpeed loopback endpoint readiness (librespeed.service uses Type=exec).
+    let ls_url = format!(
+        "http://127.0.0.1:{}/librespeed/empty.php",
+        web.librespeed_port
+    );
+    let ls_started = Instant::now();
+    loop {
+        if runner
+            .run(&CommandSpec::new(
+                "curl",
+                [
+                    "--disable",
+                    "--noproxy",
+                    "*",
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    "--max-time",
+                    "5",
+                    &ls_url,
+                ],
+            ))
+            .is_ok()
+        {
+            break;
+        }
+        if ls_started.elapsed() >= Duration::from_secs(15) {
+            return Err(DomainError::new(
+                ErrorCode::RuntimeFailed,
+                "LibreSpeed loopback backend did not become ready within 15s",
+            ));
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
 
-    // Idempotently mount Local storage for OpenList.
+    // Idempotently mount Local storage for OpenList (re-mount if data/files paths changed).
     let marker = Path::new(STORAGE_MARKER);
-    if marker.exists() {
+    if marker.exists()
+        && let Ok(raw) = fs::read_to_string(marker)
+        && let Ok(val) = serde_json::from_str::<Value>(&raw)
+        && val["data_dir"].as_str() == Some(web.openlist_data_dir.as_str())
+        && val["files_dir"].as_str() == Some(web.openlist_files_dir.as_str())
+    {
         return Ok(());
     }
-    let token_out = runner.run(&CommandSpec::new(
-        "/usr/local/bin/openlist",
-        ["admin", "token", "--data", &web.openlist_data_dir],
-    ))?;
+    let token_out = runner
+        .run(&CommandSpec::new(
+            "runuser",
+            [
+                "-u",
+                "nodectl-files",
+                "--",
+                "/usr/local/bin/openlist",
+                "admin",
+                "token",
+                "--data",
+                &web.openlist_data_dir,
+            ],
+        ))
+        .or_else(|_| {
+            runner.run(&CommandSpec::new(
+                "/usr/local/bin/openlist",
+                ["admin", "token", "--data", &web.openlist_data_dir],
+            ))
+        })?;
     let token_text = String::from_utf8_lossy(&token_out.stdout);
     let Some(token) = token_text
         .lines()

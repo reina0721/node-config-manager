@@ -97,10 +97,22 @@ impl CnRoutePolicy {
         Ok((routes, rules))
     }
 
+    fn active_families() -> &'static [&'static str] {
+        let ipv6_disabled = !Path::new("/proc/net/if_inet6").exists()
+            || fs::read_to_string("/proc/sys/net/ipv6/conf/all/disable_ipv6")
+                .map(|v| v.trim() == "1")
+                .unwrap_or(false);
+        if ipv6_disabled {
+            &["-4"]
+        } else {
+            &["-4", "-6"]
+        }
+    }
+
     fn state(&self) -> Result<(Vec<Value>, Vec<Value>), DomainError> {
         let mut routes = Vec::new();
         let mut rules = Vec::new();
-        for family in ["-4", "-6"] {
+        for family in Self::active_families() {
             let (fr, fu) = self.family_state(family)?;
             routes.extend(fr);
             rules.extend(fu);
@@ -199,7 +211,7 @@ impl CnRoutePolicy {
         let guard_priority = (self.priority + 1).to_string();
         let mark_str = format!("{}/0xffffffff", self.mark);
 
-        for family in ["-4", "-6"] {
+        for family in Self::active_families() {
             self.ip(
                 family,
                 &[
@@ -299,7 +311,7 @@ impl CnRoutePolicy {
                     })?;
                 }
 
-                for family in ["-4", "-6"] {
+                for family in Self::active_families() {
                     self.ip(
                         family,
                         &[
@@ -326,7 +338,7 @@ impl CnRoutePolicy {
                         ["link", "set", "dev", &self.interface, "down"],
                     ))?;
                 }
-                for family in ["-4", "-6"] {
+                for family in Self::active_families() {
                     let current_routes: Vec<Value> = serde_json::from_str(
                         &self.ip(family, &["-j", "route", "show", "table", &table])?,
                     )

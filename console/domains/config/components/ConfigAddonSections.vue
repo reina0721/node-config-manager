@@ -46,10 +46,8 @@ function setPolicyFlag(
       <DkSwitch v-model="draft.warp.enabled" :aria-label="t('config.node.warpEnabledLabel')" />
     </DkSettingRow>
     <DkSettingRow :title="t('config.node.field.warpConfigFile')" :description="t('config.node.immutableBoundaryDesc')">
-      <div class="nc-field-ctrl">
-        <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-        <DkField :model-value="draft.warp.config_file" readonly disabled />
-      </div>
+      <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+      <DkField :model-value="draft.warp.config_file" readonly />
     </DkSettingRow>
     <DkSettingRow :title="t('config.node.field.warpTakeOver')">
       <DkSwitch v-model="draft.warp.take_over_default_route" :aria-label="t('config.node.field.warpTakeOver')" />
@@ -65,22 +63,20 @@ function setPolicyFlag(
         @update:model-value="v => emit('toggleOptional', 'cn_warp', v)"
       />
     </DkSettingRow>
-    <template v-if="draft.cn_warp">
+    <template v-if="draft.cn_warp?.enabled">
       <DkSettingRow :title="t('config.node.field.cnWarpIface')"><DkField v-model="draft.cn_warp.interface" /></DkSettingRow>
       <DkSettingRow :title="t('config.node.field.cnWarpTable')">
-        <DkField :model-value="String(draft.cn_warp.routing_table)" type="number" @update:model-value="v => { if (draft.cn_warp) draft.cn_warp.routing_table = Number(v) || 5271 }" />
+        <DkField :model-value="String(draft.cn_warp.routing_table)" type="number" @update:model-value="v => { const n = Number(v); if (draft.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.routing_table = n }" />
       </DkSettingRow>
       <DkSettingRow :title="t('config.node.field.cnWarpPriority')">
-        <DkField :model-value="String(draft.cn_warp.rule_priority)" type="number" @update:model-value="v => { if (draft.cn_warp) draft.cn_warp.rule_priority = Number(v) || 15271 }" />
+        <DkField :model-value="String(draft.cn_warp.rule_priority)" type="number" @update:model-value="v => { const n = Number(v); if (draft.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.rule_priority = n }" />
       </DkSettingRow>
       <DkSettingRow :title="t('config.node.field.cnWarpMark')">
-        <DkField :model-value="String(draft.cn_warp.socket_mark)" type="number" @update:model-value="v => { if (draft.cn_warp) draft.cn_warp.socket_mark = Number(v) || 5271 }" />
+        <DkField :model-value="String(draft.cn_warp.socket_mark)" type="number" @update:model-value="v => { const n = Number(v); if (draft.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.socket_mark = n }" />
       </DkSettingRow>
       <DkSettingRow :title="t('config.node.field.cnWarpGeodata')" :description="t('config.node.immutableBoundaryDesc')">
-        <div class="nc-field-ctrl">
-          <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-          <DkField :model-value="draft.cn_warp.geodata_dir" readonly disabled />
-        </div>
+        <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+        <DkField :model-value="draft.cn_warp.geodata_dir" readonly />
       </DkSettingRow>
     </template>
   </DkSettingGroup>
@@ -88,16 +84,12 @@ function setPolicyFlag(
   <!-- 11. website -->
   <DkSettingGroup v-else-if="section === 'website'" icon="layout-grid" :title="t('config.node.sec.website')">
     <DkSettingRow :title="t('config.node.websiteRootLabel')" :description="t('config.node.immutableBoundaryDesc')">
-      <div class="nc-field-ctrl">
-        <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-        <DkField :model-value="draft.website.root" readonly disabled />
-      </div>
+      <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+      <DkField :model-value="draft.website.root" readonly />
     </DkSettingRow>
     <DkSettingRow :title="t('config.node.field.reservedPaths')" :description="t('config.node.immutableBoundaryDesc')">
-      <div class="nc-field-ctrl">
-        <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-        <DkField :model-value="reservedPathsText" readonly disabled />
-      </div>
+      <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+      <DkField :model-value="reservedPathsText" readonly />
     </DkSettingRow>
   </DkSettingGroup>
 
@@ -115,27 +107,23 @@ function setPolicyFlag(
         @update:model-value="v => emit('toggleOptional', 'web_services', v)"
       />
     </DkSettingRow>
-    <template v-if="draft.web_services">
+    <template v-if="draft.web_services?.enabled">
       <DkSettingRow :title="t('config.node.field.librespeedPort')" :description="t('config.node.field.librespeedPortDesc')">
-        <DkField :model-value="String(draft.web_services.librespeed_port)" type="number" @update:model-value="v => { if (draft.web_services) draft.web_services.librespeed_port = Number(v) || 8989 }" />
+        <DkField :model-value="String(draft.web_services.librespeed_port)" type="number" @update:model-value="v => { const n = Number(v); if (draft.web_services && v !== '' && Number.isFinite(n)) draft.web_services.librespeed_port = n }" />
       </DkSettingRow>
       <DkSettingRow :title="t('config.node.field.openlistPort')" :description="t('config.node.field.openlistPortDesc')">
-        <DkField :model-value="String(draft.web_services.openlist_port)" type="number" @update:model-value="v => { if (draft.web_services) draft.web_services.openlist_port = Number(v) || 5244 }" />
+        <DkField :model-value="String(draft.web_services.openlist_port)" type="number" @update:model-value="v => { const n = Number(v); if (draft.web_services && v !== '' && Number.isFinite(n)) draft.web_services.openlist_port = n }" />
       </DkSettingRow>
       <DkSettingRow :title="t('config.node.field.downloadSize')" :description="t('config.node.field.downloadSizeDesc')">
-        <DkField :model-value="String(draft.web_services.download_size_mib)" type="number" @update:model-value="v => { if (draft.web_services) draft.web_services.download_size_mib = Number(v) || 256 }" />
+        <DkField :model-value="String(draft.web_services.download_size_mib)" type="number" @update:model-value="v => { const n = Number(v); if (draft.web_services && v !== '' && Number.isFinite(n)) draft.web_services.download_size_mib = n }" />
       </DkSettingRow>
       <DkSettingRow :title="t('config.node.field.openlistDataDir')" :description="t('config.node.immutableBoundaryDesc')">
-        <div class="nc-field-ctrl">
-          <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-          <DkField :model-value="draft.web_services.openlist_data_dir" readonly disabled />
-        </div>
+        <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+        <DkField :model-value="draft.web_services.openlist_data_dir" readonly />
       </DkSettingRow>
       <DkSettingRow :title="t('config.node.field.openlistFilesDir')" :description="t('config.node.immutableBoundaryDesc')">
-        <div class="nc-field-ctrl">
-          <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-          <DkField :model-value="draft.web_services.openlist_files_dir" readonly disabled />
-        </div>
+        <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
+        <DkField :model-value="draft.web_services.openlist_files_dir" readonly />
       </DkSettingRow>
     </template>
   </DkSettingGroup>
@@ -172,11 +160,3 @@ function setPolicyFlag(
     </DkSettingRow>
   </DkSettingGroup>
 </template>
-
-<style scoped>
-.nc-field-ctrl {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-</style>

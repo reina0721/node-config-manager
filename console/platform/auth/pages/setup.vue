@@ -41,7 +41,7 @@ const adminPassword = ref('')
 const confirmPassword = ref('')
 const domain = ref('')
 const tlsMode = ref<TlsBootstrapMode>('config_only')
-const preset = ref('dmit')
+const preset = ref('')
 const ipv4 = ref('')
 const ipv6 = ref('')
 const realityDomain = ref('')
@@ -101,11 +101,23 @@ const derivedDomains = computed(() => {
   const baseRoot = labels.length === 2 ? clean : labels.slice(1).join('.')
   const firstLabel = labels[0] ?? ''
   const primaryDash = `${primaryPrefix}-`
-  const derivedReality = labels.length >= 3 && firstLabel.startsWith(primaryDash) && firstLabel.length > primaryDash.length
+  const candidate = labels.length >= 3 && firstLabel.startsWith(primaryDash) && firstLabel.length > primaryDash.length
     ? `${realityPrefix}-${firstLabel.slice(primaryDash.length)}.${baseRoot}`
     : `${realityPrefix}.${baseRoot}`
+  const derivedReality = candidate === primary ? `edge.${baseRoot}` : candidate
   const reality = realityDomain.value.trim().toLowerCase() || derivedReality
   return { primary, reality }
+})
+
+watch(
+  [preset, domain, realityDomain, tlsMode, ipv4, ipv6, enableWebServices, enableVlessEncryption, enableWarp, enableCnWarp, enableDistribution],
+  () => {
+    previewResult.value = null
+  },
+)
+
+watch([cloudflareToken, domain, realityDomain], () => {
+  tokenVerifyResult.value = null
 })
 
 async function onVerifyToken() {
@@ -368,43 +380,53 @@ async function openConsole() {
         <div class="nc-setup-stack">
           <div class="nc-setup-stack__head">
             <span class="nc-setup-stack__title">{{ t('auth.setup.stackTitle') }}</span>
-            <DkBadge tone="info" size="sm">{{ preset }}</DkBadge>
+            <DkBadge tone="info" size="sm">{{ selectedPreset?.display_name || preset }}</DkBadge>
           </div>
-          <label class="nc-setup-toggle-row">
-            <div class="nc-setup-toggle-row__text">
-              <span class="nc-setup-toggle-row__label">{{ t('auth.setup.optWebServices') }}</span>
-              <span class="nc-setup-toggle-row__desc">{{ t('auth.setup.optWebServicesDesc') }}</span>
-            </div>
-            <DkSwitch v-model="enableWebServices" :aria-label="t('auth.setup.optWebServices')" />
-          </label>
-          <label class="nc-setup-toggle-row">
-            <div class="nc-setup-toggle-row__text">
-              <span class="nc-setup-toggle-row__label">{{ t('auth.setup.optVlessEncryption') }}</span>
-              <span class="nc-setup-toggle-row__desc">{{ t('auth.setup.optVlessEncryptionDesc') }}</span>
-            </div>
-            <DkSwitch v-model="enableVlessEncryption" :aria-label="t('auth.setup.optVlessEncryption')" />
-          </label>
-          <label class="nc-setup-toggle-row">
-            <div class="nc-setup-toggle-row__text">
-              <span class="nc-setup-toggle-row__label">{{ t('auth.setup.optWarp') }}</span>
-              <span class="nc-setup-toggle-row__desc">{{ t('auth.setup.optWarpDesc') }}</span>
-            </div>
-            <DkSwitch v-model="enableWarp" :aria-label="t('auth.setup.optWarp')" />
-          </label>
-          <label class="nc-setup-toggle-row">
-            <div class="nc-setup-toggle-row__text">
-              <span class="nc-setup-toggle-row__label">{{ t('auth.setup.optCnWarp') }}</span>
-              <span class="nc-setup-toggle-row__desc">{{ t('auth.setup.optCnWarpDesc') }}</span>
-            </div>
-            <DkSwitch v-model="enableCnWarp" :aria-label="t('auth.setup.optCnWarp')" />
-          </label>
-          <label class="nc-setup-toggle-row">
-            <div class="nc-setup-toggle-row__text">
-              <span class="nc-setup-toggle-row__label">{{ t('auth.setup.optDistribution') }}</span>
-              <span class="nc-setup-toggle-row__desc">{{ t('auth.setup.optDistributionDesc') }}</span>
-            </div>
-            <DkSwitch v-model="enableDistribution" :aria-label="t('auth.setup.optDistribution')" />
-          </label>
+          <div class="nc-setup-toggle-row">
+            <DkSwitch
+              v-model="enableWebServices"
+              justify="between"
+              :disabled="loadingStatus"
+              :label="t('auth.setup.optWebServices')"
+              :description="t('auth.setup.optWebServicesDesc')"
+            />
+          </div>
+          <div class="nc-setup-toggle-row">
+            <DkSwitch
+              v-model="enableVlessEncryption"
+              justify="between"
+              :disabled="loadingStatus"
+              :label="t('auth.setup.optVlessEncryption')"
+              :description="t('auth.setup.optVlessEncryptionDesc')"
+            />
+          </div>
+          <div class="nc-setup-toggle-row">
+            <DkSwitch
+              v-model="enableWarp"
+              justify="between"
+              :disabled="loadingStatus"
+              :label="t('auth.setup.optWarp')"
+              :description="t('auth.setup.optWarpDesc')"
+            />
+          </div>
+          <div class="nc-setup-toggle-row">
+            <DkSwitch
+              v-model="enableCnWarp"
+              justify="between"
+              :disabled="loadingStatus"
+              :label="t('auth.setup.optCnWarp')"
+              :description="t('auth.setup.optCnWarpDesc')"
+            />
+          </div>
+          <div class="nc-setup-toggle-row">
+            <DkSwitch
+              v-model="enableDistribution"
+              justify="between"
+              :disabled="loadingStatus"
+              :label="t('auth.setup.optDistribution')"
+              :description="t('auth.setup.optDistributionDesc')"
+            />
+          </div>
         </div>
 
         <div class="nc-setup-optional-toggle">

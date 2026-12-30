@@ -72,9 +72,9 @@ const ALL_SECTIONS: ReadonlyArray<{ id: SectionId; category: string; icon: strin
   { id: 'distribution', category: 'clients', icon: 'download', fields: ['distribution.enabled'] },
   { id: 'auth_portal', category: 'clients', icon: 'key', fields: ['auth_portal.root_domain', 'auth_portal.prefix'] },
   { id: 'warp', category: 'addons', icon: 'shield', fields: ['warp.enabled', 'warp.config_file', 'warp.take_over_default_route'] },
-  { id: 'cn_warp', category: 'addons', icon: 'network', fields: ['cn_warp.enabled', 'cn_warp.interface', 'cn_warp.routing_table', 'cn_warp.rule_priority', 'cn_warp.socket_mark', 'cn_warp.geodata_dir'] },
+  { id: 'cn_warp', category: 'addons', icon: 'network', fields: ['cn_warp.enabled', 'cn_warp.interface', 'cn_warp.config_file', 'cn_warp.routing_table', 'cn_warp.rule_priority', 'cn_warp.socket_mark', 'cn_warp.geodata_dir'] },
   { id: 'website', category: 'addons', icon: 'layout-grid', fields: ['website.root', 'website.reserved_paths'] },
-  { id: 'web_services', category: 'addons', icon: 'layers', fields: ['web_services.enabled', 'web_services.librespeed_port', 'web_services.openlist_port', 'web_services.download_size_mib'] },
+  { id: 'web_services', category: 'addons', icon: 'layers', fields: ['web_services.enabled', 'web_services.librespeed_port', 'web_services.openlist_port', 'web_services.download_size_mib', 'web_services.openlist_data_dir', 'web_services.openlist_files_dir'] },
   { id: 'policy', category: 'addons', icon: 'lock', fields: ['policy.protect_default_route', 'policy.require_tls13', 'policy.require_http2', 'policy.require_http3'] },
 ]
 
@@ -191,16 +191,21 @@ const isDirty = computed(() => {
   return JSON.stringify(draft.value) !== JSON.stringify(baseline.value)
 })
 
+const loadedRevision = ref<string | null>(null)
+
 watch(
   () => query.data.value,
   (val) => {
     if (!val) return
     if (draft.value && isDirty.value) {
-      staleOnDisk.value = true
+      if (loadedRevision.value && val.revision !== loadedRevision.value) {
+        staleOnDisk.value = true
+      }
       return
     }
     draft.value = deepClone(val.config)
     baseline.value = deepClone(val.config)
+    loadedRevision.value = val.revision
     rawJsonText.value = JSON.stringify(val.config, null, 2)
     staleOnDisk.value = false
     previewResult.value = null
@@ -287,6 +292,7 @@ function resetDraft() {
   if (!query.data.value) return
   draft.value = deepClone(query.data.value.config)
   baseline.value = deepClone(query.data.value.config)
+  loadedRevision.value = query.data.value.revision
   rawJsonText.value = JSON.stringify(query.data.value.config, null, 2)
   staleOnDisk.value = false
   previewResult.value = null
@@ -314,6 +320,43 @@ const weightTotal = computed(() => {
 
 function toggleOptionalBlock(block: 'vless' | 'cn_warp' | 'web_services' | 'distribution' | 'auth_portal', enable: boolean) {
   if (!draft.value) return
+  if (block === 'cn_warp') {
+    const existing = draft.value.cn_warp ?? (baseline.value?.cn_warp ? deepClone(baseline.value.cn_warp) : null)
+    if (existing) {
+      draft.value.cn_warp = { ...existing, enabled: enable }
+    } else if (enable) {
+      draft.value.cn_warp = {
+        enabled: true,
+        interface: 'warp-cn',
+        config_file: '/etc/usque-cn/config.json',
+        routing_table: 5271,
+        rule_priority: 15271,
+        socket_mark: 5271,
+        geodata_dir: '/var/lib/nodectl-geodata/202612290344',
+      }
+    } else {
+      draft.value.cn_warp = null
+    }
+    return
+  }
+  if (block === 'web_services') {
+    const existing = draft.value.web_services ?? (baseline.value?.web_services ? deepClone(baseline.value.web_services) : null)
+    if (existing) {
+      draft.value.web_services = { ...existing, enabled: enable }
+    } else if (enable) {
+      draft.value.web_services = {
+        enabled: true,
+        librespeed_port: 8989,
+        openlist_port: 5244,
+        openlist_data_dir: '/var/lib/nodectl-openlist',
+        openlist_files_dir: '/var/lib/nodectl-openlist-files',
+        download_size_mib: 256,
+      }
+    } else {
+      draft.value.web_services = null
+    }
+    return
+  }
   if (!enable) {
     draft.value[block] = null
     return
@@ -321,27 +364,6 @@ function toggleOptionalBlock(block: 'vless' | 'cn_warp' | 'web_services' | 'dist
   if (block === 'vless') draft.value.vless = { encryption: true }
   else if (block === 'distribution') draft.value.distribution = { enabled: true }
   else if (block === 'auth_portal') draft.value.auth_portal = { root_domain: draft.value.node.domain, prefix: 'auth' }
-  else if (block === 'cn_warp') {
-    const existingGeodata = baseline.value?.cn_warp?.geodata_dir
-    draft.value.cn_warp = {
-      enabled: true,
-      interface: baseline.value?.cn_warp?.interface || 'warp-cn',
-      config_file: baseline.value?.cn_warp?.config_file || '/etc/usque-cn/config.json',
-      routing_table: baseline.value?.cn_warp?.routing_table ?? 5271,
-      rule_priority: baseline.value?.cn_warp?.rule_priority ?? 15271,
-      socket_mark: baseline.value?.cn_warp?.socket_mark ?? 5271,
-      geodata_dir: existingGeodata || '/var/lib/nodectl-cn-assets/current',
-    }
-  } else if (block === 'web_services') {
-    draft.value.web_services = {
-      enabled: true,
-      librespeed_port: baseline.value?.web_services?.librespeed_port ?? 8989,
-      openlist_port: baseline.value?.web_services?.openlist_port ?? 5244,
-      openlist_data_dir: baseline.value?.web_services?.openlist_data_dir || '/var/lib/nodectl-openlist',
-      openlist_files_dir: baseline.value?.web_services?.openlist_files_dir || '/var/lib/nodectl-openlist-files',
-      download_size_mib: baseline.value?.web_services?.download_size_mib ?? 256,
-    }
-  }
 }
 
 function ensurePolicyBlock() {
@@ -385,6 +407,7 @@ async function onPreflightCheck() {
 
 async function onConfirmApply() {
   if (!previewResult.value) return
+  const appliedSnapshot = draft.value ? deepClone(draft.value) : null
   busy.value = true
   try {
     const task = await applyNodeConfig({
@@ -401,14 +424,16 @@ async function onConfirmApply() {
           t('config.node.applyFailedTitle'),
           failedStep || status.message || status.error || undefined,
         )
-      } else if (status.ok === true) {
-        baseline.value = draft.value ? deepClone(draft.value) : null
+      } else if (status.ok === true && appliedSnapshot) {
+        baseline.value = appliedSnapshot
       }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['nodectl', 'config'] }),
         queryClient.invalidateQueries({ queryKey: ['nodectl', 'config-revisions'] }),
         queryClient.invalidateQueries({ queryKey: ['nodectl', 'overview'] }),
       ])
+    }).catch((err: unknown) => {
+      reportApiErrorToast(err)
     })
   } catch (err) {
     reportApiErrorToast(err)

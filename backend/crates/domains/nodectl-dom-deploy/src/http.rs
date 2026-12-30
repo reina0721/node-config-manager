@@ -1872,6 +1872,24 @@ async fn handle_dns_provision(
     json_ok(TaskResponse { job: job_id })
 }
 
+#[utoipa::path(
+    post,
+    path = "/recovery",
+    tag = "operations",
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
+    responses((status = 200, body = GenericPayloadResponse), (status = 401, body = ApiErrorResponse), (status = 403, body = ApiErrorResponse))
+)]
+async fn handle_recovery(
+    _auth: StepUpWrite,
+    State(state): State<DomainState<DeployDomain>>,
+) -> Response {
+    let domain = Arc::clone(&state.domain);
+    match state.http.blocking.run(move || domain.recover()).await {
+        Ok(report) => json_ok(json!({ "ok": true, "data": report })),
+        Err(err) => error_response(err),
+    }
+}
+
 #[derive(OpenApi)]
 #[openapi(
     paths(
@@ -1885,6 +1903,7 @@ async fn handle_dns_provision(
         handle_config_apply,
         handle_config_revisions,
         handle_config_rollback,
+        handle_recovery,
         handle_backups_list,
         handle_backups_create,
         handle_backups_preview,
@@ -1973,6 +1992,7 @@ impl DomainHttpContributor for DeployHttpContributor {
             .route("/config/apply", post(handle_config_apply))
             .route("/config/revisions", get(handle_config_revisions))
             .route("/config/rollback", post(handle_config_rollback))
+            .route("/recovery", post(handle_recovery))
             .route(
                 "/backups",
                 get(handle_backups_list).post(handle_backups_create),

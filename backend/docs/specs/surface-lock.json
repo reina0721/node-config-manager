@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
-  "package_version": "0.23.1",
+  "package_version": "0.23.2",
   "node_schema_sha256": "6ac3f81f72462e21d3361101eabb09e78ba0a3880906d176cd502317beb2878e",
-  "openapi_sha256": "c0238c94bb9cc6bb5356e886d14c2382818bbc914575f8a2002d11d9d6a51231",
+  "openapi_sha256": "b6c08af4475197c17abac96c7f753bc362a4cade618c620c016d8f685f1b3816",
   "preset_defaults_sha256": "a19a6092eb3bb13f095f7f494f5e9f5fad71f13b8bcbc7f0260571421504c7d7",
   "openapi_paths": [
     "/audit",
@@ -55,6 +55,7 @@
     "/proxy-access/client-links/{id}",
     "/proxy-access/export",
     "/proxy-access/profile/{id}/{format}",
+    "/recovery",
     "/routing/match",
     "/services",
     "/services/{unit}/logs",
@@ -139,6 +140,7 @@
     "POST /panel/password": "4367ad949b53a7f7",
     "POST /peer/operations": "3a3b45c9854c11a8",
     "POST /proxy-access": "3d3a21e2482a7b09",
+    "POST /recovery": "53e9055c1478b70c",
     "POST /routing/match": "7ec9cd7fe437c49b",
     "POST /setup/claim": "2f621f5910f3918a",
     "POST /setup/initialize": "0e55b969c17b5f73",

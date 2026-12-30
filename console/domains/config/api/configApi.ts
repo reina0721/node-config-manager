@@ -19,7 +19,7 @@ export function fetchNodeConfig(): Promise<ConfigResponse> {
 }
 
 export function previewNodeConfig(req: ConfigPreviewRequest): Promise<ConfigPreviewResponse> {
-  return useApiClient().post<ConfigPreviewResponse>('/config/preview', req)
+  return useApiClient().post<ConfigPreviewResponse>('/config/preview', req, { injectUnlock: true })
 }
 
 export function checkNodeConfig(req: ConfigCheckRequest): Promise<TaskResponse> {
