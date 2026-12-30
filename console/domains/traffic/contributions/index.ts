@@ -43,4 +43,11 @@ export const trafficCommandContributions: readonly CommandContribution[] = [
     to: '/traffic/routing',
     keywords: ['routing', 'match', 'outbound', 'rules', 'warp', 'cn-warp'],
   },
+  {
+    id: 'traffic.cmd.egress',
+    titleKey: 'traffic.nav.egress',
+    icon: 'shield',
+    to: '/traffic/egress',
+    keywords: ['egress', 'upstream', 'outbound', 'socks5', 'vless', 'round-robin', 'warp'],
+  },
 ]

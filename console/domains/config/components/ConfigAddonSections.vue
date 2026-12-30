@@ -45,13 +45,20 @@ function setPolicyFlag(
     <DkSettingRow :title="t('config.node.warpEnabledLabel')" :description="t('config.node.warpEnabledDesc')">
       <DkSwitch v-model="draft.warp.enabled" :aria-label="t('config.node.warpEnabledLabel')" />
     </DkSettingRow>
-    <DkSettingRow :title="t('config.node.field.warpConfigFile')" :description="t('config.node.immutableBoundaryDesc')">
-      <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
-      <DkField :model-value="draft.warp.config_file" readonly />
-    </DkSettingRow>
     <DkSettingRow :title="t('config.node.field.warpTakeOver')">
       <DkSwitch v-model="draft.warp.take_over_default_route" :aria-label="t('config.node.field.warpTakeOver')" />
     </DkSettingRow>
+    <details class="nc-boundary-details">
+      <summary class="nc-boundary-details__summary">
+        {{ t('config.node.showHostBoundaryPaths') }}
+        <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+      </summary>
+      <div class="nc-boundary-details__body">
+        <DkSettingRow :title="t('config.node.field.warpConfigFile')" :description="t('config.node.immutableBoundaryDesc')">
+          <DkField :model-value="draft.warp.config_file" readonly disabled />
+        </DkSettingRow>
+      </div>
+    </details>
   </DkSettingGroup>
 
   <!-- 10. cn_warp -->
@@ -74,23 +81,36 @@ function setPolicyFlag(
       <DkSettingRow :title="t('config.node.field.cnWarpMark')">
         <DkField :model-value="String(draft.cn_warp.socket_mark)" type="number" @update:model-value="v => { const n = Number(v); if (draft.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.socket_mark = n }" />
       </DkSettingRow>
-      <DkSettingRow :title="t('config.node.field.cnWarpGeodata')" :description="t('config.node.immutableBoundaryDesc')">
-        <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
-        <DkField :model-value="draft.cn_warp.geodata_dir" readonly />
-      </DkSettingRow>
+      <details class="nc-boundary-details">
+        <summary class="nc-boundary-details__summary">
+          {{ t('config.node.showHostBoundaryPaths') }}
+          <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+        </summary>
+        <div class="nc-boundary-details__body">
+          <DkSettingRow :title="t('config.node.field.cnWarpGeodata')" :description="t('config.node.immutableBoundaryDesc')">
+            <DkField :model-value="draft.cn_warp.geodata_dir" readonly disabled />
+          </DkSettingRow>
+        </div>
+      </details>
     </template>
   </DkSettingGroup>
 
   <!-- 11. website -->
   <DkSettingGroup v-else-if="section === 'website'" icon="layout-grid" :title="t('config.node.sec.website')">
-    <DkSettingRow :title="t('config.node.websiteRootLabel')" :description="t('config.node.immutableBoundaryDesc')">
-      <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
-      <DkField :model-value="draft.website.root" readonly />
-    </DkSettingRow>
-    <DkSettingRow :title="t('config.node.field.reservedPaths')" :description="t('config.node.immutableBoundaryDesc')">
-      <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
-      <DkField :model-value="reservedPathsText" readonly />
-    </DkSettingRow>
+    <details class="nc-boundary-details" open>
+      <summary class="nc-boundary-details__summary">
+        {{ t('config.node.showHostBoundaryPaths') }}
+        <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+      </summary>
+      <div class="nc-boundary-details__body">
+        <DkSettingRow :title="t('config.node.websiteRootLabel')" :description="t('config.node.immutableBoundaryDesc')">
+          <DkField :model-value="draft.website.root" readonly disabled />
+        </DkSettingRow>
+        <DkSettingRow :title="t('config.node.field.reservedPaths')" :description="t('config.node.immutableBoundaryDesc')">
+          <DkField :model-value="reservedPathsText" readonly disabled />
+        </DkSettingRow>
+      </div>
+    </details>
   </DkSettingGroup>
 
   <!-- 12. web_services -->
@@ -117,14 +137,20 @@ function setPolicyFlag(
       <DkSettingRow :title="t('config.node.field.downloadSize')" :description="t('config.node.field.downloadSizeDesc')">
         <DkField :model-value="String(draft.web_services.download_size_mib)" type="number" @update:model-value="v => { const n = Number(v); if (draft.web_services && v !== '' && Number.isFinite(n)) draft.web_services.download_size_mib = n }" />
       </DkSettingRow>
-      <DkSettingRow :title="t('config.node.field.openlistDataDir')" :description="t('config.node.immutableBoundaryDesc')">
-        <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
-        <DkField :model-value="draft.web_services.openlist_data_dir" readonly />
-      </DkSettingRow>
-      <DkSettingRow :title="t('config.node.field.openlistFilesDir')" :description="t('config.node.immutableBoundaryDesc')">
-        <template #badges><DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge></template>
-        <DkField :model-value="draft.web_services.openlist_files_dir" readonly />
-      </DkSettingRow>
+      <details class="nc-boundary-details">
+        <summary class="nc-boundary-details__summary">
+          {{ t('config.node.showHostBoundaryPaths') }}
+          <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+        </summary>
+        <div class="nc-boundary-details__body">
+          <DkSettingRow :title="t('config.node.field.openlistDataDir')" :description="t('config.node.immutableBoundaryDesc')">
+            <DkField :model-value="draft.web_services.openlist_data_dir" readonly disabled />
+          </DkSettingRow>
+          <DkSettingRow :title="t('config.node.field.openlistFilesDir')" :description="t('config.node.immutableBoundaryDesc')">
+            <DkField :model-value="draft.web_services.openlist_files_dir" readonly disabled />
+          </DkSettingRow>
+        </div>
+      </details>
     </template>
   </DkSettingGroup>
 
@@ -160,3 +186,30 @@ function setPolicyFlag(
     </DkSettingRow>
   </DkSettingGroup>
 </template>
+
+<style scoped>
+.nc-boundary-details {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--dk-radius-sm);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px dashed var(--md-sys-color-outline-variant);
+}
+.nc-boundary-details__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--dk-text-xs);
+  font-weight: 500;
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+  user-select: none;
+}
+.nc-boundary-details__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+</style>

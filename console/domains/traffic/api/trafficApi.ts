@@ -14,6 +14,19 @@ export type TaskResponse = ApiSchemas['TaskResponse']
 export type JobStatusResponse = ApiSchemas['JobStatusResponse']
 export type RoutingMatchRequest = ApiSchemas['RoutingMatchRequest']
 export type RoutingMatchResponse = ApiSchemas['RoutingMatchResponse']
+export type CatalogueOverviewResponse = ApiSchemas['CatalogueOverviewResponse']
+export type CatalogueCommitRequest = ApiSchemas['CatalogueCommitRequest']
+export type CatalogueCommitResponse = ApiSchemas['CatalogueCommitResponse']
+export type CatalogueEdit = ApiSchemas['CatalogueEdit']
+export type Upstream = ApiSchemas['Upstream']
+export type Rule = ApiSchemas['Rule']
+export type EgressProtocol = ApiSchemas['EgressProtocol']
+export type Network = ApiSchemas['Network']
+export type OutboundTestRequest = ApiSchemas['OutboundTestRequest']
+export type OutboundProbeResult = ApiSchemas['OutboundProbeResult']
+export type BuiltinInboundView = ApiSchemas['BuiltinInboundView']
+export type BuiltinOutboundView = ApiSchemas['BuiltinOutboundView']
+export type Inbound = ApiSchemas['Inbound']
 
 export function fetchNodes(): Promise<NodesResponse> {
   return useApiClient().get<NodesResponse>('/nodes')
@@ -49,4 +62,16 @@ export function fetchRecentDnsJobs(): Promise<{ data?: { jobs?: JobStatusRespons
 
 export function matchRoute(req: RoutingMatchRequest): Promise<RoutingMatchResponse> {
   return useApiClient().post<RoutingMatchResponse>('/routing/match', req)
+}
+
+export function fetchCatalogueOverview(): Promise<CatalogueOverviewResponse> {
+  return useApiClient().get<CatalogueOverviewResponse>('/catalogue/overview')
+}
+
+export function commitCatalogue(req: CatalogueCommitRequest): Promise<CatalogueCommitResponse> {
+  return useApiClient().post<CatalogueCommitResponse>('/catalogue/commit', req)
+}
+
+export function testOutbound(req: OutboundTestRequest): Promise<TaskResponse> {
+  return useApiClient().post<TaskResponse>('/outbounds/test', req)
 }

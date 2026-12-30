@@ -2,37 +2,234 @@
 import { reportApiErrorToast } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
+  DkAsyncBoundary,
   DkBadge,
   DkButton,
+  DkConfirmDangerDialog,
+  DkDataTable,
   DkField,
   DkGrid,
+  DkIconButton,
   DkKeyValue,
   DkSegmentedControl,
+  DkSelect,
   DkSettingGroup,
+  DkSwitch,
+  DkText,
   DkWorkPage,
+  type DkSelectOption,
+  type DkTableColumn,
 } from '~/ui'
-import { ref } from 'vue'
-import { matchRoute, type RoutingMatchResponse } from '../../api/trafficApi.ts'
+import { computed, ref } from 'vue'
+import {
+  matchRoute,
+  type Network,
+  type RoutingMatchResponse,
+  type Rule,
+} from '../../api/trafficApi.ts'
+import RuleEditorDrawer from '../../components/RuleEditorDrawer.vue'
+import {
+  resolveOutboundName,
+  useTrafficCatalogue,
+} from '../../composables/useTrafficCatalogue.ts'
+
+type RuleRow = {
+  id: string
+  rule: Rule
+  index: number
+}
+
+const CUSTOM_INBOUND_SENTINEL = '__custom__'
 
 const { t } = useConsoleI18n()
-const inbound = ref('vless-xhttp')
+const { overviewQuery, overview, committing, runDryRun, commitEdits } = useTrafficCatalogue()
+
+const rulesMap = computed(() => overview.value?.catalogue.rules ?? {})
+const upstreamsMap = computed(() => overview.value?.catalogue.upstreams ?? {})
+const builtinInbounds = computed(() => overview.value?.builtin_inbounds ?? [])
+const managedInbounds = computed(() => overview.value?.catalogue.inbounds ?? {})
+const builtinOutbounds = computed(() => overview.value?.builtin_outbounds ?? [])
+
+const cnWarpEnabled = computed(() =>
+  builtinOutbounds.value.some(b => b.tag === 'cn-warp' && b.enabled),
+)
+
+const orderedRules = computed<RuleRow[]>(() =>
+  Object.entries(rulesMap.value)
+    .toSorted(([, a], [, b]) => a.order - b.order)
+    .map(([id, rule], index) => ({ id, rule, index })),
+)
+
+const nextRuleOrder = computed(() => {
+  if (orderedRules.value.length === 0) return 10
+  const maxOrder = orderedRules.value[orderedRules.value.length - 1]!.rule.order
+  return Math.min(65535, maxOrder + 10)
+})
+
+function resolveInboundLabel(target: string): string {
+  const builtin = builtinInbounds.value.find(b => b.id === target)
+  if (builtin) return builtin.remark || builtin.id
+  const managed = managedInbounds.value[target]
+  if (managed) return managed.remark || target.slice(0, 8)
+  return target
+}
+
+function summarizeMatchers(rule: Rule): string[] {
+  const chips: string[] = []
+  if (rule.inbounds.length > 0) {
+    const names = rule.inbounds.map(resolveInboundLabel)
+    chips.push(`${t('traffic.routing.chipInbound')}: ${names.slice(0, 2).join(', ')}${names.length > 2 ? ` +${names.length - 2}` : ''}`)
+  }
+  if (rule.domains.length > 0) {
+    chips.push(`${t('traffic.routing.chipDomain')}: ${rule.domains.slice(0, 2).join(', ')}${rule.domains.length > 2 ? ` +${rule.domains.length - 2}` : ''}`)
+  }
+  if (rule.ips.length > 0) {
+    chips.push(`IP: ${rule.ips.slice(0, 2).join(', ')}${rule.ips.length > 2 ? ` +${rule.ips.length - 2}` : ''}`)
+  }
+  if (rule.port_min != null || rule.port_max != null) {
+    const min = rule.port_min ?? 1
+    const max = rule.port_max ?? 65535
+    chips.push(`${t('traffic.routing.chipPort')}: ${min === max ? min : `${min}-${max}`}`)
+  }
+  if (rule.network) {
+    chips.push(rule.network.toUpperCase())
+  }
+  if (chips.length === 0) {
+    chips.push(t('traffic.routing.chipMatchAll'))
+  }
+  return chips
+}
+
+const columns = computed<DkTableColumn<RuleRow>[]>(() => [
+  { key: 'order', label: t('traffic.routing.colOrder'), width: '124px' },
+  { key: 'name', label: t('traffic.routing.colName'), minWidth: '170px' },
+  { key: 'matchers', label: t('traffic.routing.colMatchers'), minWidth: '240px' },
+  { key: 'outbound', label: t('traffic.routing.colOutbound'), width: '160px' },
+  { key: 'enabled', label: t('traffic.routing.colEnabled'), width: '88px' },
+  { key: 'actions', label: t('traffic.routing.colActions'), width: '132px', align: 'right' },
+])
+
+// Drawer state
+const drawerOpen = ref(false)
+const editingId = ref<string | null>(null)
+const editingRule = computed(() => (editingId.value ? rulesMap.value[editingId.value] ?? null : null))
+
+function openCreate() {
+  editingId.value = null
+  drawerOpen.value = true
+}
+
+function openEdit(row: RuleRow) {
+  editingId.value = row.id
+  drawerOpen.value = true
+}
+
+// Reorder adjacent rules atomically in one commit
+async function moveRule(row: RuleRow, delta: -1 | 1) {
+  const neighbor = orderedRules.value[row.index + delta]
+  if (!neighbor) return
+  const orderA = row.rule.order
+  const orderB = neighbor.rule.order
+  await commitEdits([
+    {
+      kind: 'rule',
+      id: row.id,
+      value: { ...row.rule, order: orderB },
+    },
+    {
+      kind: 'rule',
+      id: neighbor.id,
+      value: { ...neighbor.rule, order: orderA },
+    },
+  ])
+}
+
+async function toggleEnabled(row: RuleRow, nextEnabled: boolean) {
+  await commitEdits([
+    {
+      kind: 'rule',
+      id: row.id,
+      value: { ...row.rule, enabled: nextEnabled },
+    },
+  ])
+}
+
+// Delete confirmation
+const deleteTarget = ref<RuleRow | null>(null)
+
+async function confirmDelete() {
+  if (!deleteTarget.value) return
+  const id = deleteTarget.value.id
+  const res = await commitEdits([
+    {
+      kind: 'rule',
+      id,
+      value: null,
+    },
+  ])
+  if (res) {
+    deleteTarget.value = null
+  }
+}
+
+// Route simulator state
+const selectedInbound = ref('xhttp')
+const customInbound = ref('')
 const domain = ref('example.com')
 const ip = ref('')
 const port = ref('443')
-const network = ref<'tcp' | 'udp'>('tcp')
-const busy = ref(false)
+const network = ref<Network>('tcp')
+const simBusy = ref(false)
 const result = ref<RoutingMatchResponse | null>(null)
+
+const simulatorInboundOptions = computed<DkSelectOption[]>(() => {
+  const opts: DkSelectOption[] = []
+  for (const b of builtinInbounds.value) {
+    opts.push({
+      value: b.id,
+      label: `${b.remark || b.id} (${b.id} · :${b.port})`,
+    })
+  }
+  if (opts.length === 0) {
+    opts.push(
+      { value: 'xhttp', label: 'xhttp' },
+      { value: 'ws', label: 'ws' },
+      { value: 'reality', label: 'reality' },
+    )
+  }
+  for (const [id, ib] of Object.entries(managedInbounds.value)) {
+    opts.push({
+      value: id,
+      label: `${ib.remark || id.slice(0, 8)} (${ib.protocol})`,
+    })
+  }
+  opts.push({
+    value: CUSTOM_INBOUND_SENTINEL,
+    label: t('traffic.routing.customInboundOption'),
+  })
+  return opts
+})
 
 const networkOptions = [
   { value: 'tcp', label: 'TCP' },
   { value: 'udp', label: 'UDP' },
 ]
 
+const resolvedSimInbound = computed(() =>
+  selectedInbound.value === CUSTOM_INBOUND_SENTINEL
+    ? customInbound.value.trim()
+    : selectedInbound.value,
+)
+
+const resolvedResultOutbound = computed(() =>
+  result.value ? resolveOutboundName(result.value.outbound, upstreamsMap.value) : null,
+)
+
 async function simulate() {
-  busy.value = true
+  simBusy.value = true
   try {
     result.value = await matchRoute({
-      inbound: inbound.value.trim(),
+      inbound: resolvedSimInbound.value || 'xhttp',
       domain: domain.value.trim(),
       ip: ip.value.trim(),
       port: Number.parseInt(port.value, 10) || 443,
@@ -41,59 +238,366 @@ async function simulate() {
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
-    busy.value = false
+    simBusy.value = false
   }
+}
+
+async function simulateFromRule(row: RuleRow) {
+  const r = row.rule
+  if (r.inbounds.length > 0) {
+    const first = r.inbounds[0]!
+    const hasOption = simulatorInboundOptions.value.some(o => o.value === first)
+    if (hasOption) {
+      selectedInbound.value = first
+    } else {
+      selectedInbound.value = CUSTOM_INBOUND_SENTINEL
+      customInbound.value = first
+    }
+  }
+  if (r.domains.length > 0) {
+    domain.value = r.domains[0]!.replace(/^(geosite|domain|full):/, '')
+  }
+  if (r.ips.length > 0) {
+    ip.value = r.ips[0]!.split('/')[0] ?? ''
+  } else {
+    ip.value = ''
+  }
+  port.value = String(r.port_min ?? 443)
+  network.value = r.network ?? 'tcp'
+  await simulate()
 }
 </script>
 
 <template>
-  <DkWorkPage :title="t('traffic.routing.title')" :description="t('traffic.routing.description')">
-    <DkSettingGroup
-      icon="git-branch"
-      :title="t('traffic.routing.inputTitle')"
-      :description="t('traffic.routing.inputDesc')"
-    >
-      <DkGrid :cols="2" gap="md">
-        <DkField v-model="inbound" :label="t('traffic.routing.inbound')" />
-        <DkField v-model="domain" :label="t('traffic.routing.domain')" />
-        <DkField v-model="ip" :label="t('traffic.routing.ip')" />
-        <DkField v-model="port" type="number" :label="t('traffic.routing.port')" />
-      </DkGrid>
-      <div class="nc-route-actions">
-        <DkSegmentedControl
-          :model-value="network"
-          :options="networkOptions"
-          @update:model-value="v => { network = v as 'tcp' | 'udp' }"
-        />
-        <DkButton variant="filled" icon="play" :loading="busy" @click="simulate">
-          {{ t('traffic.routing.simulate') }}
-        </DkButton>
-      </div>
-    </DkSettingGroup>
+  <DkWorkPage wide :title="t('traffic.routing.title')" :description="t('traffic.routing.description')">
+    <template #actions>
+      <DkButton variant="filled" icon="plus" @click="openCreate">
+        {{ t('traffic.routing.addRule') }}
+      </DkButton>
+      <DkButton
+        variant="tonal"
+        icon="refresh-cw"
+        :loading="overviewQuery.isFetching.value"
+        @click="overviewQuery.refetch()"
+      >
+        {{ t('traffic.common.refresh') }}
+      </DkButton>
+    </template>
 
-    <DkSettingGroup
-      v-if="result"
-      icon="check-circle"
-      :title="t('traffic.routing.resultTitle')"
+    <DkAsyncBoundary
+      :loading="overviewQuery.isFetching.value"
+      :has-data="Boolean(overviewQuery.data.value)"
+      :resolved="overviewQuery.isSuccess.value"
+      :error="overviewQuery.error.value"
+      show-progress
+      @retry="overviewQuery.refetch()"
     >
-      <template #badge>
-        <DkBadge :tone="result.outbound === 'block' ? 'danger' : 'success'" size="sm">
-          {{ result.outbound }}
-        </DkBadge>
-      </template>
-      <DkKeyValue
-        :columns="2"
-        :items="[
-          { key: 'outbound', label: t('traffic.routing.outbound'), value: result.outbound, mono: true },
-          { key: 'rule', label: t('traffic.routing.rule'), value: result.rule_name || t('traffic.routing.defaultRule') },
-          ...(result.matched_rule ? [{ key: 'rule_id', label: t('traffic.routing.ruleId'), value: result.matched_rule, mono: true }] : []),
-        ]"
-      />
-    </DkSettingGroup>
+      <!-- 1. ORDERED ROUTING RULES TABLE -->
+      <DkSettingGroup
+        icon="list-ordered"
+        :title="t('traffic.routing.rulesTitle')"
+        :description="t('traffic.routing.rulesDesc')"
+      >
+        <template #actions>
+          <DkButton variant="filled" size="sm" icon="plus" @click="openCreate">
+            {{ t('traffic.routing.addRule') }}
+          </DkButton>
+        </template>
+
+        <DkDataTable
+          :rows="orderedRules"
+          :columns="columns"
+          row-key="id"
+          :loading="overviewQuery.isFetching.value"
+          :empty-title="t('traffic.routing.emptyTitle')"
+          :empty-description="t('traffic.routing.emptyDesc')"
+        >
+          <template #cell-order="{ row }">
+            <div class="nc-order-cell">
+              <DkText as="code" variant="mono">#{{ row.rule.order }}</DkText>
+              <div class="nc-order-btns">
+                <DkIconButton
+                  icon="chevron-up"
+                  size="sm"
+                  :disabled="committing || row.index === 0"
+                  :label="t('traffic.routing.moveUp')"
+                  @click="moveRule(row, -1)"
+                />
+                <DkIconButton
+                  icon="chevron-down"
+                  size="sm"
+                  :disabled="committing || row.index === orderedRules.length - 1"
+                  :label="t('traffic.routing.moveDown')"
+                  @click="moveRule(row, 1)"
+                />
+              </div>
+            </div>
+          </template>
+
+          <template #cell-name="{ row }">
+            <div class="nc-rule-name" :class="{ 'nc-rule-name--matched': result?.matched_rule === row.id }">
+              <strong>{{ row.rule.name }}</strong>
+              <DkBadge v-if="result?.matched_rule === row.id" tone="success" size="sm">
+                {{ t('traffic.routing.matchedBadge') }}
+              </DkBadge>
+            </div>
+          </template>
+
+          <template #cell-matchers="{ row }">
+            <div class="nc-matcher-chips">
+              <DkBadge
+                v-for="chip in summarizeMatchers(row.rule)"
+                :key="chip"
+                tone="neutral"
+                size="sm"
+              >
+                {{ chip }}
+              </DkBadge>
+            </div>
+          </template>
+
+          <template #cell-outbound="{ row }">
+            <DkBadge
+              :tone="resolveOutboundName(row.rule.outbound, upstreamsMap).tone"
+              size="sm"
+            >
+              {{ resolveOutboundName(row.rule.outbound, upstreamsMap).label }}
+            </DkBadge>
+          </template>
+
+          <template #cell-enabled="{ row }">
+            <DkSwitch
+              :model-value="row.rule.enabled"
+              :disabled="committing"
+              :aria-label="row.rule.name"
+              @update:model-value="v => toggleEnabled(row, Boolean(v))"
+            />
+          </template>
+
+          <template #cell-actions="{ row }">
+            <div class="nc-row-actions">
+              <DkIconButton
+                icon="play"
+                size="sm"
+                :label="t('traffic.routing.simulateThisRule')"
+                @click="simulateFromRule(row)"
+              />
+              <DkIconButton
+                icon="pencil"
+                size="sm"
+                :label="t('traffic.common.edit')"
+                @click="openEdit(row)"
+              />
+              <DkIconButton
+                icon="trash-2"
+                size="sm"
+                :label="t('traffic.common.delete')"
+                @click="deleteTarget = row"
+              />
+            </div>
+          </template>
+        </DkDataTable>
+
+        <!-- READ-ONLY SYSTEM FALLBACK FOOTER ROWS -->
+        <div class="nc-fallback-strip">
+          <DkText variant="caption" tone="muted">{{ t('traffic.routing.systemFallbacksTitle') }}</DkText>
+          <div
+            v-if="cnWarpEnabled"
+            class="nc-fallback-row"
+            :class="{ 'nc-fallback-row--matched': result && !result.matched_rule && result.rule_name === 'cn-warp-geosite' }"
+          >
+            <div class="nc-fallback-row__left">
+              <DkBadge tone="neutral" size="sm">{{ t('traffic.routing.fallbackBadge') }}</DkBadge>
+              <strong>cn-warp-geosite</strong>
+              <DkText as="span" variant="caption" tone="muted">{{ t('traffic.routing.fallbackCnWarpDesc') }}</DkText>
+            </div>
+            <div class="nc-fallback-row__right">
+              <DkBadge v-if="result && !result.matched_rule && result.rule_name === 'cn-warp-geosite'" tone="success" size="sm">
+                {{ t('traffic.routing.matchedBadge') }}
+              </DkBadge>
+              <DkBadge tone="info" size="sm">cn-warp</DkBadge>
+            </div>
+          </div>
+
+          <div
+            class="nc-fallback-row"
+            :class="{ 'nc-fallback-row--matched': result && !result.matched_rule && result.rule_name === 'direct-default' }"
+          >
+            <div class="nc-fallback-row__left">
+              <DkBadge tone="neutral" size="sm">{{ t('traffic.routing.fallbackBadge') }}</DkBadge>
+              <strong>direct-default</strong>
+              <DkText as="span" variant="caption" tone="muted">{{ t('traffic.routing.fallbackDirectDesc') }}</DkText>
+            </div>
+            <div class="nc-fallback-row__right">
+              <DkBadge v-if="result && !result.matched_rule && result.rule_name === 'direct-default'" tone="success" size="sm">
+                {{ t('traffic.routing.matchedBadge') }}
+              </DkBadge>
+              <DkBadge tone="success" size="sm">direct</DkBadge>
+            </div>
+          </div>
+        </div>
+      </DkSettingGroup>
+
+      <!-- 2. ROUTE DECISION SIMULATOR -->
+      <DkSettingGroup
+        icon="git-branch"
+        :title="t('traffic.routing.inputTitle')"
+        :description="t('traffic.routing.inputDesc')"
+      >
+        <DkGrid :cols="2" gap="md">
+          <DkSelect
+            v-model="selectedInbound"
+            :label="t('traffic.routing.inbound')"
+            :options="simulatorInboundOptions"
+          />
+          <DkField
+            v-if="selectedInbound === CUSTOM_INBOUND_SENTINEL"
+            v-model="customInbound"
+            :label="t('traffic.routing.customInboundLabel')"
+            placeholder="xhttp"
+          />
+          <DkField v-model="domain" :label="t('traffic.routing.domain')" />
+          <DkField v-model="ip" :label="t('traffic.routing.ip')" />
+          <DkField v-model="port" type="number" :label="t('traffic.routing.port')" />
+        </DkGrid>
+        <div class="nc-route-actions">
+          <DkSegmentedControl
+            :model-value="network"
+            name="route-sim-network"
+            :options="networkOptions"
+            @update:model-value="v => { network = v as Network }"
+          />
+          <DkButton variant="filled" icon="play" :loading="simBusy" @click="simulate">
+            {{ t('traffic.routing.simulate') }}
+          </DkButton>
+        </div>
+      </DkSettingGroup>
+
+      <DkSettingGroup
+        v-if="result && resolvedResultOutbound"
+        icon="check-circle"
+        :title="t('traffic.routing.resultTitle')"
+      >
+        <template #badge>
+          <DkBadge :tone="resolvedResultOutbound.tone" size="sm">
+            {{ resolvedResultOutbound.label }}
+          </DkBadge>
+        </template>
+        <DkKeyValue
+          :columns="2"
+          :items="[
+            { key: 'outbound', label: t('traffic.routing.outbound'), value: `${resolvedResultOutbound.label}${resolvedResultOutbound.label !== result.outbound ? ` (${result.outbound})` : ''}`, mono: true },
+            { key: 'rule', label: t('traffic.routing.rule'), value: result.rule_name || t('traffic.routing.defaultRule') },
+            ...(result.matched_rule ? [{ key: 'rule_id', label: t('traffic.routing.ruleId'), value: result.matched_rule, mono: true }] : []),
+          ]"
+        />
+      </DkSettingGroup>
+    </DkAsyncBoundary>
+
+    <RuleEditorDrawer
+      v-model:open="drawerOpen"
+      :editing-id="editingId"
+      :initial-value="editingRule"
+      :next-order="nextRuleOrder"
+      :builtin-inbounds="builtinInbounds"
+      :managed-inbounds="managedInbounds"
+      :builtin-outbounds="builtinOutbounds"
+      :upstreams="upstreamsMap"
+      :busy="committing"
+      :on-dry-run="runDryRun"
+      :on-commit="commitEdits"
+    />
+
+    <DkConfirmDangerDialog
+      :open="Boolean(deleteTarget)"
+      :title="t('traffic.routing.deleteTitle')"
+      :description="t('traffic.routing.deleteDesc', { name: deleteTarget?.rule.name ?? '' })"
+      :require-reason="false"
+      :confirm-label="t('traffic.common.delete')"
+      :cancel-label="t('traffic.common.cancel')"
+      :loading="committing"
+      @update:open="v => { if (!v) deleteTarget = null }"
+      @confirm="confirmDelete"
+    />
   </DkWorkPage>
 </template>
 
 <style scoped>
+.nc-order-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nc-order-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.nc-rule-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.nc-rule-name--matched {
+  color: var(--dk-color-success);
+}
+
+.nc-matcher-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.nc-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.nc-fallback-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--md-sys-color-outline-variant);
+}
+
+.nc-fallback-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: var(--dk-radius-sm);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid transparent;
+}
+
+.nc-fallback-row--matched {
+  border-color: var(--dk-color-success);
+  background: var(--dk-color-success-container);
+}
+
+.nc-fallback-row__left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.nc-fallback-row__right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .nc-route-actions {
   display: flex;
   flex-wrap: wrap;

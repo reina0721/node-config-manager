@@ -31,7 +31,7 @@ import {
   type DkVerticalTabItem,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import {
   applyNodeConfig,
   checkNodeConfig,
@@ -63,20 +63,22 @@ type SectionId =
   | 'auth_portal'
   | 'policy'
 
-const ALL_SECTIONS: ReadonlyArray<{ id: SectionId; category: string; icon: string; fields: string[] }> = [
-  { id: 'node', category: 'core', icon: 'globe', fields: ['node.domain', 'node.reality_domain', 'node.aliases', 'node.ipv4', 'node.ipv6', 'shared_console'] },
-  { id: 'ports', category: 'network', icon: 'sliders', fields: ['ports.http', 'ports.https', 'ports.reality'] },
-  { id: 'transport', category: 'network', icon: 'radio', fields: ['transport.xhttp.path', 'transport.xhttp.mode', 'transport.xhttp.socket', 'transport.ws.path', 'transport.ws.socket', 'transport.reality.path', 'transport.reality.mode'] },
-  { id: 'tls', category: 'network', icon: 'lock', fields: ['tls.http2', 'tls.http3', 'tls.alt_svc_max_age', 'tls.domain_cert_dir', 'tls.ip_cert_dir'] },
-  { id: 'clients', category: 'clients', icon: 'git-branch', fields: ['clients.xhttp_weight', 'clients.ws_weight', 'clients.reality_weight', 'clients.fingerprint_weights'] },
-  { id: 'vless', category: 'clients', icon: 'shield-check', fields: ['vless.encryption'] },
-  { id: 'distribution', category: 'clients', icon: 'download', fields: ['distribution.enabled'] },
-  { id: 'auth_portal', category: 'clients', icon: 'key', fields: ['auth_portal.root_domain', 'auth_portal.prefix'] },
-  { id: 'warp', category: 'addons', icon: 'shield', fields: ['warp.enabled', 'warp.config_file', 'warp.take_over_default_route'] },
-  { id: 'cn_warp', category: 'addons', icon: 'network', fields: ['cn_warp.enabled', 'cn_warp.interface', 'cn_warp.config_file', 'cn_warp.routing_table', 'cn_warp.rule_priority', 'cn_warp.socket_mark', 'cn_warp.geodata_dir'] },
-  { id: 'website', category: 'addons', icon: 'layout-grid', fields: ['website.root', 'website.reserved_paths'] },
-  { id: 'web_services', category: 'addons', icon: 'layers', fields: ['web_services.enabled', 'web_services.librespeed_port', 'web_services.openlist_port', 'web_services.download_size_mib', 'web_services.openlist_data_dir', 'web_services.openlist_files_dir'] },
-  { id: 'policy', category: 'addons', icon: 'lock', fields: ['policy.protect_default_route', 'policy.require_tls13', 'policy.require_http2', 'policy.require_http3'] },
+type SectionTier = 'common' | 'advanced'
+
+const ALL_SECTIONS: ReadonlyArray<{ id: SectionId; category: string; tier: SectionTier; icon: string; fields: string[] }> = [
+  { id: 'node', category: 'core', tier: 'common', icon: 'globe', fields: ['node.domain', 'node.reality_domain', 'node.aliases', 'node.ipv4', 'node.ipv6', 'shared_console'] },
+  { id: 'tls', category: 'network', tier: 'common', icon: 'lock', fields: ['tls.http2', 'tls.http3', 'tls.alt_svc_max_age', 'tls.domain_cert_dir', 'tls.ip_cert_dir'] },
+  { id: 'warp', category: 'addons', tier: 'common', icon: 'shield', fields: ['warp.enabled', 'warp.config_file', 'warp.take_over_default_route'] },
+  { id: 'cn_warp', category: 'addons', tier: 'common', icon: 'network', fields: ['cn_warp.enabled', 'cn_warp.interface', 'cn_warp.config_file', 'cn_warp.routing_table', 'cn_warp.rule_priority', 'cn_warp.socket_mark', 'cn_warp.geodata_dir'] },
+  { id: 'web_services', category: 'addons', tier: 'common', icon: 'layers', fields: ['web_services.enabled', 'web_services.librespeed_port', 'web_services.openlist_port', 'web_services.download_size_mib', 'web_services.openlist_data_dir', 'web_services.openlist_files_dir'] },
+  { id: 'distribution', category: 'clients', tier: 'common', icon: 'download', fields: ['distribution.enabled'] },
+  { id: 'ports', category: 'network', tier: 'advanced', icon: 'sliders', fields: ['ports.http', 'ports.https', 'ports.reality'] },
+  { id: 'transport', category: 'network', tier: 'advanced', icon: 'radio', fields: ['transport.xhttp.path', 'transport.xhttp.mode', 'transport.xhttp.socket', 'transport.ws.path', 'transport.ws.socket', 'transport.reality.path', 'transport.reality.mode'] },
+  { id: 'clients', category: 'clients', tier: 'advanced', icon: 'git-branch', fields: ['clients.xhttp_weight', 'clients.ws_weight', 'clients.reality_weight', 'clients.fingerprint_weights'] },
+  { id: 'vless', category: 'clients', tier: 'advanced', icon: 'shield-check', fields: ['vless.encryption'] },
+  { id: 'auth_portal', category: 'clients', tier: 'advanced', icon: 'key', fields: ['auth_portal.root_domain', 'auth_portal.prefix'] },
+  { id: 'website', category: 'addons', tier: 'advanced', icon: 'layout-grid', fields: ['website.root', 'website.reserved_paths'] },
+  { id: 'policy', category: 'addons', tier: 'advanced', icon: 'lock', fields: ['policy.protect_default_route', 'policy.require_tls13', 'policy.require_http2', 'policy.require_http3'] },
 ]
 
 type CoreSectionId = 'node' | 'ports' | 'transport' | 'tls'
@@ -87,9 +89,11 @@ const CORE_SECTIONS = new Set<SectionId>(['node', 'ports', 'transport', 'tls'])
 const CLIENT_SECTIONS = new Set<SectionId>(['clients', 'vless', 'distribution', 'auth_portal'])
 
 const { t } = useConsoleI18n()
+const router = useRouter()
 const toast = useToast()
 const queryClient = useQueryClient()
 const jobTracker = useJobTracker()
+const guideBannerDismissed = ref(false)
 
 const query = useScopedQuery({
   queryKey: ['nodectl', 'config'],
@@ -267,10 +271,11 @@ function sectionDirtyCount(secId: SectionId): number {
   return sec.fields.filter(f => JSON.stringify(getByPath(draft.value, f)) !== JSON.stringify(getByPath(baseline.value, f))).length
 }
 
-const navItems = computed<DkVerticalTabItem[]>(() => {
+function buildNavItems(tier: SectionTier): DkVerticalTabItem[] {
   const q = searchQuery.value.trim().toLowerCase()
   return ALL_SECTIONS
     .filter((sec) => {
+      if (sec.tier !== tier) return false
       if (categoryFilter.value !== 'all' && sec.category !== categoryFilter.value) return false
       if (!q) return true
       const label = t(`config.node.sec.${sec.id}`).toLowerCase()
@@ -285,7 +290,10 @@ const navItems = computed<DkVerticalTabItem[]>(() => {
         badge: dirtyCount > 0 ? String(dirtyCount) : undefined,
       }
     })
-})
+}
+
+const commonNavItems = computed<DkVerticalTabItem[]>(() => buildNavItems('common'))
+const advancedNavItems = computed<DkVerticalTabItem[]>(() => buildNavItems('advanced'))
 
 function isFieldProtected(path: string): boolean {
   const safeSet = new Set(query.data.value?.policy.safe_editable_fields ?? [])
@@ -541,6 +549,33 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
         <HighSecSessionBanner />
 
         <DkBanner
+          v-if="!guideBannerDismissed"
+          tone="info"
+          :title="t('config.node.guideTitle')"
+          :description="t('config.node.guideDesc')"
+        >
+          <template #actions>
+            <div class="nc-guide-actions">
+              <DkButton variant="tonal" size="sm" icon="server" @click="router.push('/access/hosts')">
+                {{ t('config.node.guideHosts') }}
+              </DkButton>
+              <DkButton variant="tonal" size="sm" icon="cable" @click="router.push('/access/inbounds')">
+                {{ t('config.node.guideInbounds') }}
+              </DkButton>
+              <DkButton variant="tonal" size="sm" icon="shield" @click="router.push('/traffic/egress')">
+                {{ t('config.node.guideEgress') }}
+              </DkButton>
+              <DkButton variant="tonal" size="sm" icon="git-branch" @click="router.push('/traffic/routing')">
+                {{ t('config.node.guideRouting') }}
+              </DkButton>
+              <DkButton variant="text" size="sm" @click="guideBannerDismissed = true">
+                {{ t('config.node.guideDismiss') }}
+              </DkButton>
+            </div>
+          </template>
+        </DkBanner>
+
+        <DkBanner
           v-if="staleOnDisk"
           tone="warning"
           :title="t('config.node.revision')"
@@ -609,12 +644,30 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
             </template>
 
             <template #master>
-              <DkVerticalTabs
-                :model-value="activeSection"
-                :items="navItems"
-                :label="t('config.node.masterGroup')"
-                @update:model-value="(val: string) => { activeSection = val as SectionId }"
-              />
+              <div class="nc-nav-groups">
+                <div v-if="commonNavItems.length > 0" class="nc-nav-group">
+                  <div class="nc-nav-group__header">
+                    {{ t('config.node.navGroupCommon') }}
+                  </div>
+                  <DkVerticalTabs
+                    :model-value="activeSection"
+                    :items="commonNavItems"
+                    :label="t('config.node.navGroupCommon')"
+                    @update:model-value="(val: string) => { activeSection = val as SectionId }"
+                  />
+                </div>
+                <div v-if="advancedNavItems.length > 0" class="nc-nav-group">
+                  <div class="nc-nav-group__header">
+                    {{ t('config.node.navGroupAdvanced') }}
+                  </div>
+                  <DkVerticalTabs
+                    :model-value="activeSection"
+                    :items="advancedNavItems"
+                    :label="t('config.node.navGroupAdvanced')"
+                    @update:model-value="(val: string) => { activeSection = val as SectionId }"
+                  />
+                </div>
+              </div>
             </template>
 
             <template #detail>
@@ -838,5 +891,29 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
   display: flex;
   justify-content: flex-end;
   margin-top: 10px;
+}
+.nc-guide-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.nc-nav-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.nc-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.nc-nav-group__header {
+  padding: 2px 10px;
+  font-size: var(--dk-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--md-sys-color-on-surface-variant);
+  text-transform: uppercase;
 }
 </style>
