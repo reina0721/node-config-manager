@@ -103,6 +103,54 @@ fn is_retryable_idempotent(method: &str, status: u16) -> bool {
     matches!(method, "GET" | "PUT") && (status == 429 || (500..=599).contains(&status))
 }
 
+fn validate_dns_query_host(raw: &str) -> Result<String, DomainError> {
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(DomainError::validation(format!(
+            "invalid Cloudflare DNS hostname `{raw}`"
+        )));
+    }
+    let normalized = raw.trim_end_matches('.').to_ascii_lowercase();
+    if normalized.is_empty()
+        || normalized.len() > 253
+        || normalized.starts_with('.')
+        || normalized.contains("..")
+        || !normalized
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    {
+        return Err(DomainError::validation(format!(
+            "invalid Cloudflare DNS hostname `{raw}`"
+        )));
+    }
+    Ok(normalized)
+}
+
+fn validate_cf_id<'a>(id: &'a str, label: &str) -> Result<&'a str, DomainError> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(DomainError::validation(format!(
+            "invalid Cloudflare {label} identifier"
+        )));
+    }
+    Ok(id)
+}
+
+fn validate_dns_record_type(record_type: &str) -> Result<&str, DomainError> {
+    if record_type.is_empty()
+        || record_type.len() > 16
+        || !record_type.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(DomainError::validation(format!(
+            "invalid Cloudflare DNS record type `{record_type}`"
+        )));
+    }
+    Ok(record_type)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DnsRecordSpec {
     pub name: String,
@@ -178,15 +226,14 @@ impl CloudflareClient {
         method: &str,
         url: &str,
         body: Option<&Value>,
-    ) -> Result<(u16, Option<u64>, Value), DomainError> {
+    ) -> Result<(u16, Option<u64>, Vec<u8>), DomainError> {
         let payload_bytes = match body {
             Some(payload) => Some(serde_json::to_vec(payload).map_err(|e| {
                 DomainError::new(ErrorCode::Internal, "encode CF body").with_source(e)
             })?),
             None => None,
         };
-        let (status, retry_after_secs, resp_bytes) = self
-            .http
+        self.http
             .send(
                 method,
                 url,
@@ -202,15 +249,7 @@ impl CloudflareClient {
                         self.sanitize(&err.detail)
                     ),
                 )
-            })?;
-        let parsed: Value = serde_json::from_slice(&resp_bytes).map_err(|e| {
-            DomainError::new(
-                ErrorCode::RuntimeFailed,
-                format!("invalid Cloudflare JSON response (HTTP {status})"),
-            )
-            .with_source(e)
-        })?;
-        Ok((status, retry_after_secs, parsed))
+            })
     }
 
     fn request_raw(
@@ -226,7 +265,7 @@ impl CloudflareClient {
         };
         let mut attempt = 0u32;
         loop {
-            let (status, retry_after, parsed) = self.request_once(method, url, body)?;
+            let (status, retry_after, resp_bytes) = self.request_once(method, url, body)?;
             if attempt + 1 < max_attempts && is_retryable_idempotent(method, status) {
                 let delay = compute_full_jitter_backoff(
                     attempt,
@@ -239,6 +278,13 @@ impl CloudflareClient {
                 attempt += 1;
                 continue;
             }
+            let parsed: Value = serde_json::from_slice(&resp_bytes).map_err(|e| {
+                DomainError::new(
+                    ErrorCode::RuntimeFailed,
+                    format!("invalid Cloudflare JSON response (HTTP {status})"),
+                )
+                .with_source(e)
+            })?;
             return Ok((status, parsed));
         }
     }
@@ -331,8 +377,23 @@ impl CloudflareClient {
             for host in unique_domains {
                 match self.discover_zone(&host) {
                     Ok(zone_id) => {
+                        let safe_host = match validate_dns_query_host(&host) {
+                            Ok(h) => h,
+                            Err(err) => {
+                                all_domains_ok = false;
+                                domain_checks.push(DnsDomainZoneCheck {
+                                    hostname: host,
+                                    zone_id: Some(zone_id),
+                                    accessible: false,
+                                    detail: Some(err.detail),
+                                    current_a_records: Vec::new(),
+                                    current_aaaa_records: Vec::new(),
+                                });
+                                continue;
+                            }
+                        };
                         let probe_url = format!(
-                            "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records?name={host}&per_page=20"
+                            "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records?name={safe_host}&per_page=20"
                         );
                         match self.request("GET", &probe_url, None) {
                             Ok(records_res) => {
@@ -407,7 +468,7 @@ impl CloudflareClient {
     /// Discover the active Cloudflare Zone ID governing `hostname`, consulting and populating
     /// the request-scoped `HashMap<String, String>` Zone ID cache across all suffix candidates.
     pub fn discover_zone(&self, hostname: &str) -> Result<String, DomainError> {
-        let normalized = hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+        let normalized = validate_dns_query_host(hostname)?;
         let labels: Vec<&str> = normalized.split('.').collect();
         let candidates: Vec<String> = (0..labels.len().saturating_sub(1))
             .map(|start| labels[start..].join("."))
@@ -431,7 +492,7 @@ impl CloudflareClient {
                 .and_then(|arr| arr.first())
                 .and_then(|z| z["id"].as_str())
             {
-                let zone_id = id.to_owned();
+                let zone_id = validate_cf_id(id, "zone")?.to_owned();
                 if let Ok(mut cache) = self.zone_cache.lock() {
                     cache.insert(candidate.clone(), zone_id.clone());
                     cache.insert(normalized, zone_id.clone());
@@ -450,21 +511,31 @@ impl CloudflareClient {
         zone_id: &str,
         spec: &DnsRecordSpec,
     ) -> Result<DnsChange, DomainError> {
+        let zone_id = validate_cf_id(zone_id, "zone")?;
+        let safe_name = validate_dns_query_host(&spec.name)?;
+        let safe_type = validate_dns_record_type(&spec.record_type)?;
         let query_url = format!(
-            "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records?type={}&name={}",
-            spec.record_type, spec.name
+            "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records?type={safe_type}&name={safe_name}"
         );
         let existing = self.request("GET", &query_url, None)?;
         let first = existing["result"].as_array().and_then(|a| a.first());
         let body = json!({
-            "type": spec.record_type,
-            "name": spec.name,
+            "type": safe_type,
+            "name": safe_name,
             "content": spec.content,
             "proxied": false,
             "ttl": 1
         });
         if let Some(record) = first {
-            let record_id = record["id"].as_str().unwrap_or_default().to_owned();
+            let record_id = record["id"]
+                .as_str()
+                .ok_or_else(|| {
+                    DomainError::new(
+                        ErrorCode::RuntimeFailed,
+                        "Cloudflare DNS record response missing `id`",
+                    )
+                })
+                .and_then(|id| validate_cf_id(id, "record").map(str::to_owned))?;
             let prev = record["content"].as_str().map(str::to_owned);
             if prev.as_deref() != Some(spec.content.as_str()) {
                 let put_url = format!(
@@ -684,5 +755,96 @@ mod tests {
             .unwrap_err();
         assert_eq!(post_err.code, ErrorCode::RuntimeFailed);
         assert_eq!(sleeps.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn malicious_query_injection_hostname_and_invalid_ids_are_rejected_before_http_send() {
+        let http = MockTransport::new(vec![]);
+        let client = CloudflareClient::with_transport(http.clone(), "tok".into()).unwrap();
+
+        for bad_host in [
+            "evil.com?status=pending",
+            "evil.com&per_page=100",
+            "evil.com#fragment",
+            "evil.com/zones",
+            "evil .com",
+            "evil.com\nX-Injected: 1",
+            "",
+        ] {
+            let err = client.discover_zone(bad_host).unwrap_err();
+            assert_eq!(
+                err.code,
+                ErrorCode::ValidationFailed,
+                "expected ValidationFailed for `{bad_host}`"
+            );
+            let upsert_err = client
+                .upsert_record(
+                    "zone-1",
+                    &DnsRecordSpec {
+                        name: bad_host.into(),
+                        record_type: "A".into(),
+                        content: "203.0.113.1".into(),
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(upsert_err.code, ErrorCode::ValidationFailed);
+        }
+
+        let bad_zone_err = client
+            .upsert_record(
+                "../evil?x=1",
+                &DnsRecordSpec {
+                    name: "node.example.com".into(),
+                    record_type: "A".into(),
+                    content: "203.0.113.1".into(),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(bad_zone_err.code, ErrorCode::ValidationFailed);
+
+        // Zero HTTP requests must have been dispatched for any rejected input.
+        assert!(http.calls.lock().unwrap().is_empty());
+
+        // Missing or invalid `id` in existing record response must fail closed before PUT.
+        let http_bad_rec = MockTransport::new(vec![http_out(
+            200,
+            r#"{"success":true,"result":[{"id":"","content":"198.51.100.1"}]}"#,
+        )]);
+        let client_bad_rec =
+            CloudflareClient::with_transport(http_bad_rec.clone(), "tok".into()).unwrap();
+        let bad_rec_err = client_bad_rec
+            .upsert_record(
+                "zone-1",
+                &DnsRecordSpec {
+                    name: "node.example.com".into(),
+                    record_type: "A".into(),
+                    content: "203.0.113.1".into(),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(bad_rec_err.code, ErrorCode::ValidationFailed);
+        assert_eq!(http_bad_rec.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn html_502_bad_gateway_on_get_triggers_retry_and_succeeds_on_second_attempt() {
+        let sleeps: Arc<Mutex<Vec<Duration>>> = Arc::new(Mutex::new(Vec::new()));
+        let sleeps_rec = Arc::clone(&sleeps);
+
+        let http = MockTransport::new(vec![
+            http_out(
+                502,
+                "<html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1><center>cloudflare</center></body></html>",
+            ),
+            http_out(200, r#"{"success":true,"result":[{"id":"zone-502-ok"}]}"#),
+        ]);
+        let client = CloudflareClient::with_transport(http.clone(), "tok".into())
+            .unwrap()
+            .with_sleeper(move |d| sleeps_rec.lock().unwrap().push(d));
+
+        let zone_id = client.discover_zone("example.com").unwrap();
+        assert_eq!(zone_id, "zone-502-ok");
+        assert_eq!(http.calls.lock().unwrap().len(), 2);
+        assert_eq!(sleeps.lock().unwrap().len(), 1);
     }
 }

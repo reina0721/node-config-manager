@@ -11,10 +11,11 @@ use nodectl_kernel::{
 };
 use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
-    io::Write,
+    io::{self, BufReader, Read, Write},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::Mutex,
@@ -355,7 +356,7 @@ pub struct RescueUnitSpec {
 }
 
 /// Render `nodectl-rescue.service` with `Type=notify`, `WatchdogSec=30s`,
-/// `Restart=always`, `StartLimitIntervalSec=0`, and `MemoryMax=64M`.
+/// `Restart=always`, `StartLimitIntervalSec=0`, `MemoryHigh=192M`, and `MemoryMax=320M`.
 pub fn render_rescue_service_unit(spec: &RescueUnitSpec) -> String {
     format!(
         r#"[Unit]
@@ -371,7 +372,8 @@ WatchdogSec=30s
 ExecStart={bin} --config-dir {cfg} --state-dir {state} rescue-serve --config {rescue_cfg}
 Restart=always
 RestartSec=2
-MemoryMax=64M
+MemoryHigh=192M
+MemoryMax=320M
 
 [Install]
 WantedBy=multi-user.target
@@ -409,16 +411,59 @@ fn find_latest_stage_file(stage_root: &Path, file_name: &str) -> Option<PathBuf>
     candidates.pop().map(|(_, p)| p)
 }
 
+fn sha256_file(path: &Path) -> Result<String, DomainError> {
+    let mut file = fs::File::open(path).map_err(|e| DomainError::io("open file for sha256", e))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| DomainError::io("read file for sha256", e))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn host_linux_elf_asset() -> Result<&'static str, DomainError> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok("linux_amd64"),
+        "aarch64" => Ok("linux_arm64"),
+        _ => Err(DomainError::new(
+            ErrorCode::RuntimeFailed,
+            "unsupported CPU architecture for binary rollback",
+        )),
+    }
+}
+
+fn read_elf_header_64(path: &Path) -> Result<([u8; 64], usize), DomainError> {
+    let mut file = fs::File::open(path).map_err(|e| DomainError::io("open backup binary", e))?;
+    let mut buf = [0u8; 64];
+    let mut total = 0usize;
+    while total < buf.len() {
+        let n = file
+            .read(&mut buf[total..])
+            .map_err(|e| DomainError::io("read backup binary header", e))?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok((buf, total))
+}
+
 fn copy_file_atomic_mode(src: &Path, dst: &Path, mode: u32) -> Result<(), DomainError> {
     let parent = dst
         .parent()
         .ok_or_else(|| DomainError::validation("missing destination parent dir"))?;
     fs::create_dir_all(parent).map_err(|e| DomainError::io("create rollback parent dir", e))?;
-    let bytes = fs::read(src).map_err(|e| DomainError::io("read rollback source", e))?;
+    let src_file = fs::File::open(src).map_err(|e| DomainError::io("open rollback source", e))?;
+    let mut reader = BufReader::with_capacity(64 * 1024, src_file);
     let mut tmp = tempfile::NamedTempFile::new_in(parent)
         .map_err(|e| DomainError::io("stage rollback file", e))?;
-    tmp.write_all(&bytes)
-        .map_err(|e| DomainError::io("write rollback file", e))?;
+    io::copy(&mut reader, &mut tmp).map_err(|e| DomainError::io("write rollback file", e))?;
     tmp.as_file()
         .sync_all()
         .map_err(|e| DomainError::io("sync rollback file", e))?;
@@ -446,7 +491,7 @@ pub fn rollback_previous_binary(
     state_dir: &Path,
     systemd: Option<&dyn SystemdPort>,
 ) -> Result<BinaryRollbackReport, DomainError> {
-    let current_sha = fs::read(dest_binary).ok().map(|bytes| digest_bytes(&bytes));
+    let current_sha = sha256_file(dest_binary).ok();
 
     let entries = fs::read_dir(versions_dir)
         .map_err(|e| DomainError::io("read nodectl backup versions dir", e))?;
@@ -473,20 +518,10 @@ pub fn rollback_previous_binary(
         )
     })?;
 
-    let backup_bytes =
-        fs::read(&backup_path).map_err(|e| DomainError::io("read backup binary", e))?;
     if cfg!(target_os = "linux") {
-        let elf_arch = match std::env::consts::ARCH {
-            "x86_64" => "amd64",
-            "aarch64" => "arm64",
-            _ => {
-                return Err(DomainError::new(
-                    ErrorCode::RuntimeFailed,
-                    "unsupported CPU architecture for binary rollback",
-                ));
-            }
-        };
-        validate_service_elf(&backup_bytes, elf_arch)?;
+        let elf_arch = host_linux_elf_asset()?;
+        let (header, len) = read_elf_header_64(&backup_path)?;
+        validate_service_elf(&header[..len], elf_arch)?;
     }
 
     copy_file_atomic_mode(&backup_path, dest_binary, 0o755)?;
@@ -689,8 +724,66 @@ mod tests {
         assert!(unit.contains("WatchdogSec=30s"));
         assert!(unit.contains("Restart=always"));
         assert!(unit.contains("StartLimitIntervalSec=0"));
-        assert!(unit.contains("MemoryMax=64M"));
+        assert!(unit.contains("MemoryHigh=192M"));
+        assert!(unit.contains("MemoryMax=320M"));
         assert!(unit.contains("rescue-serve --config /etc/nodectl/rescue.json"));
+    }
+
+    #[test]
+    fn rollback_previous_binary_validates_host_elf_header_and_streams_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let versions_dir = tmp.path().join("versions");
+        let static_root = tmp.path().join("webui");
+        let state_dir = tmp.path().join("state");
+        fs::create_dir_all(&versions_dir).unwrap();
+        fs::create_dir_all(&static_root).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+
+        let dest_binary = tmp.path().join("nodectl");
+        let current_bytes = b"current-nodectl-binary-payload";
+        fs::write(&dest_binary, current_bytes).unwrap();
+        let current_sha = sha256_file(&dest_binary).unwrap();
+        assert_eq!(current_sha, digest_bytes(current_bytes));
+
+        // Put a copy named after current_sha so rollback skips it.
+        fs::write(versions_dir.join(&current_sha), current_bytes).unwrap();
+
+        // Build a valid 64-byte ELF header matching the host architecture.
+        let machine: u16 = match std::env::consts::ARCH {
+            "x86_64" => 62,
+            "aarch64" => 183,
+            other => panic!("unsupported test arch: {other}"),
+        };
+        let mut backup_bytes = vec![0u8; 128];
+        backup_bytes[0..4].copy_from_slice(b"\x7fELF");
+        backup_bytes[4] = 2; // 64-bit
+        backup_bytes[5] = 1; // little-endian
+        backup_bytes[6] = 1; // ELF version 1
+        backup_bytes[18..20].copy_from_slice(&machine.to_le_bytes());
+        backup_bytes[64..].fill(0xAB);
+
+        let backup_sha = digest_bytes(&backup_bytes);
+        let backup_path = versions_dir.join(&backup_sha);
+        fs::write(&backup_path, &backup_bytes).unwrap();
+
+        // Direct ELF validation must accept `linux_amd64` / `linux_arm64` and reject bare `amd64`.
+        let elf_asset = host_linux_elf_asset().unwrap();
+        let (header, len) = read_elf_header_64(&backup_path).unwrap();
+        assert_eq!(len, 64);
+        assert!(validate_service_elf(&header[..len], elf_asset).is_ok());
+        assert_eq!(
+            validate_service_elf(&header[..len], "amd64")
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidInput
+        );
+
+        let report =
+            rollback_previous_binary(&versions_dir, &dest_binary, &static_root, &state_dir, None)
+                .unwrap();
+        assert_eq!(report.restored_binary, backup_path.display().to_string());
+        assert_eq!(fs::read(&dest_binary).unwrap(), backup_bytes);
+        assert_eq!(sha256_file(&dest_binary).unwrap(), backup_sha);
     }
 
     #[test]

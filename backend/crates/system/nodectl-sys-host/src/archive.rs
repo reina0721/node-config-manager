@@ -13,6 +13,59 @@ use std::{
 
 const MAX_PREALLOC_BYTES: u64 = 1024 * 1024;
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const DEFAULT_TARGZ_STREAM_CAP_BYTES: u64 = 256 * 1024 * 1024;
+const STREAM_CAP_ERR_MSG: &str = "decompressed archive stream exceeds safety cap";
+
+struct BoundedReader<R: Read> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: Read> BoundedReader<R> {
+    fn new(inner: R, max_bytes: u64) -> Self {
+        Self {
+            inner,
+            remaining: max_bytes,
+        }
+    }
+}
+
+impl<R: Read> Read for BoundedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            let mut probe = [0u8; 1];
+            let n = self.inner.read(&mut probe)?;
+            if n == 0 {
+                return Ok(0);
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                STREAM_CAP_ERR_MSG,
+            ));
+        }
+        let max_read = (buf.len() as u64).min(self.remaining) as usize;
+        let n = self.inner.read(&mut buf[..max_read])?;
+        self.remaining = self.remaining.saturating_sub(n as u64);
+        Ok(n)
+    }
+}
+
+fn map_tar_io_err(context: impl Into<String>, err: std::io::Error) -> DomainError {
+    if err.kind() == std::io::ErrorKind::InvalidData && err.to_string().contains(STREAM_CAP_ERR_MSG)
+    {
+        return DomainError::new(ErrorCode::PolicyViolation, STREAM_CAP_ERR_MSG);
+    }
+    DomainError::io(context, err)
+}
+
+fn member_stream_cap(max_bytes: u64) -> u64 {
+    max_bytes
+        .saturating_mul(2)
+        .max(DEFAULT_TARGZ_STREAM_CAP_BYTES)
+}
 
 /// Normalize a relative archive member path (stripping leading `./` prefixes) and reject
 /// empty paths, absolute paths, Windows drive/prefix paths, backslashes, NUL bytes, and
@@ -83,7 +136,7 @@ fn read_bounded<R: Read>(
     reader
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut out)
-        .map_err(|e| DomainError::io(format!("read archive member `{label}`"), e))?;
+        .map_err(|e| map_tar_io_err(format!("read archive member `{label}`"), e))?;
     if out.len() as u64 > max_bytes {
         return Err(DomainError::new(
             ErrorCode::PolicyViolation,
@@ -164,17 +217,23 @@ pub fn extract_targz_member(
     let file = File::open(archive_path).map_err(|e| {
         DomainError::io(format!("open tar.gz archive {}", archive_path.display()), e)
     })?;
-    let gz = GzDecoder::new(BufReader::new(file));
+    let gz = BoundedReader::new(
+        GzDecoder::new(BufReader::new(file)),
+        member_stream_cap(max_bytes),
+    );
     let mut archive = tar::Archive::new(gz);
     let entries = archive
         .entries()
-        .map_err(|e| DomainError::io("read tar.gz entries", e))?;
+        .map_err(|e| map_tar_io_err("read tar.gz entries", e))?;
 
     for entry_res in entries {
-        let entry = entry_res.map_err(|e| DomainError::io("read tar.gz entry", e))?;
+        let entry = entry_res.map_err(|e| map_tar_io_err("read tar.gz entry", e))?;
+        if entry.header().entry_type() == tar::EntryType::XGlobalHeader {
+            continue;
+        }
         let raw_path = entry
             .path()
-            .map_err(|e| DomainError::io("read tar.gz entry path", e))?;
+            .map_err(|e| map_tar_io_err("read tar.gz entry path", e))?;
         let raw_str = raw_path
             .to_str()
             .ok_or_else(|| DomainError::new(ErrorCode::PolicyViolation, "non-UTF-8 tar.gz path"))?;
@@ -220,17 +279,23 @@ pub fn extract_targz_member_to_file(
     let file = File::open(archive_path).map_err(|e| {
         DomainError::io(format!("open tar.gz archive {}", archive_path.display()), e)
     })?;
-    let gz = GzDecoder::new(BufReader::new(file));
+    let gz = BoundedReader::new(
+        GzDecoder::new(BufReader::new(file)),
+        member_stream_cap(max_bytes),
+    );
     let mut archive = tar::Archive::new(gz);
     let entries = archive
         .entries()
-        .map_err(|e| DomainError::io("read tar.gz entries", e))?;
+        .map_err(|e| map_tar_io_err("read tar.gz entries", e))?;
 
     for entry_res in entries {
-        let mut entry = entry_res.map_err(|e| DomainError::io("read tar.gz entry", e))?;
+        let mut entry = entry_res.map_err(|e| map_tar_io_err("read tar.gz entry", e))?;
+        if entry.header().entry_type() == tar::EntryType::XGlobalHeader {
+            continue;
+        }
         let raw_path = entry
             .path()
-            .map_err(|e| DomainError::io("read tar.gz entry path", e))?;
+            .map_err(|e| map_tar_io_err("read tar.gz entry path", e))?;
         let raw_str = raw_path
             .to_str()
             .ok_or_else(|| DomainError::new(ErrorCode::PolicyViolation, "non-UTF-8 tar.gz path"))?;
@@ -262,7 +327,7 @@ pub fn extract_targz_member_to_file(
         loop {
             let n = entry
                 .read(&mut buf)
-                .map_err(|e| DomainError::io(format!("stream tar.gz member `{member}`"), e))?;
+                .map_err(|e| map_tar_io_err(format!("stream tar.gz member `{member}`"), e))?;
             if n == 0 {
                 break;
             }
@@ -316,20 +381,26 @@ pub fn extract_targz_members_map(
     let file = File::open(archive_path).map_err(|e| {
         DomainError::io(format!("open tar.gz archive {}", archive_path.display()), e)
     })?;
-    let gz = GzDecoder::new(BufReader::new(file));
+    let gz = BoundedReader::new(
+        GzDecoder::new(BufReader::new(file)),
+        member_stream_cap(max_total_bytes),
+    );
     let mut archive = tar::Archive::new(gz);
     let entries = archive
         .entries()
-        .map_err(|e| DomainError::io("read tar.gz entries", e))?;
+        .map_err(|e| map_tar_io_err("read tar.gz entries", e))?;
 
     let mut extracted: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut total_bytes: u64 = 0;
 
     for entry_res in entries {
-        let entry = entry_res.map_err(|e| DomainError::io("read tar.gz entry", e))?;
+        let entry = entry_res.map_err(|e| map_tar_io_err("read tar.gz entry", e))?;
+        if entry.header().entry_type() == tar::EntryType::XGlobalHeader {
+            continue;
+        }
         let raw_path = entry
             .path()
-            .map_err(|e| DomainError::io("read tar.gz entry path", e))?;
+            .map_err(|e| map_tar_io_err("read tar.gz entry path", e))?;
         let raw_str = raw_path
             .to_str()
             .ok_or_else(|| DomainError::new(ErrorCode::PolicyViolation, "non-UTF-8 tar.gz path"))?;
@@ -393,23 +464,29 @@ pub fn extract_targz_dir_bounded(
     let file = File::open(archive_path).map_err(|e| {
         DomainError::io(format!("open tar.gz archive {}", archive_path.display()), e)
     })?;
-    let gz = GzDecoder::new(BufReader::new(file));
+    let stream_cap = max_total_bytes
+        .saturating_add((max_files as u64).saturating_mul(4096))
+        .saturating_add(64 * 1024);
+    let gz = BoundedReader::new(GzDecoder::new(BufReader::new(file)), stream_cap);
     let mut archive = tar::Archive::new(gz);
     let entries = archive
         .entries()
-        .map_err(|e| DomainError::io("read tar.gz entries", e))?;
+        .map_err(|e| map_tar_io_err("read tar.gz entries", e))?;
 
     let mut file_count: usize = 0;
     let mut total_bytes: u64 = 0;
     let mut buf = [0u8; STREAM_CHUNK_BYTES];
 
     for entry_res in entries {
-        let mut entry = entry_res.map_err(|e| DomainError::io("read tar.gz entry", e))?;
+        let mut entry = entry_res.map_err(|e| map_tar_io_err("read tar.gz entry", e))?;
         let etype = entry.header().entry_type();
+        if etype == tar::EntryType::XGlobalHeader {
+            continue;
+        }
         let raw_str = {
             let raw_path = entry
                 .path()
-                .map_err(|e| DomainError::io("read tar.gz entry path", e))?;
+                .map_err(|e| map_tar_io_err("read tar.gz entry path", e))?;
             raw_path
                 .to_str()
                 .ok_or_else(|| {
@@ -425,7 +502,15 @@ pub fn extract_targz_dir_bounded(
         let target = dest_dir.join(&norm);
 
         match etype {
+            tar::EntryType::XGlobalHeader => continue,
             tar::EntryType::Directory => {
+                file_count = file_count.saturating_add(1);
+                if file_count > max_files {
+                    return Err(DomainError::new(
+                        ErrorCode::PolicyViolation,
+                        format!("tar.gz file count exceeds cap ({max_files})"),
+                    ));
+                }
                 fs::create_dir_all(&target)
                     .map_err(|e| DomainError::io(format!("create dir {}", target.display()), e))?;
             }
@@ -445,9 +530,9 @@ pub fn extract_targz_dir_bounded(
                 let mut out = File::create(&target)
                     .map_err(|e| DomainError::io(format!("create file {}", target.display()), e))?;
                 loop {
-                    let n = entry.read(&mut buf).map_err(|e| {
-                        DomainError::io(format!("read tar.gz entry `{raw_str}`"), e)
-                    })?;
+                    let n = entry
+                        .read(&mut buf)
+                        .map_err(|e| map_tar_io_err(format!("read tar.gz entry `{raw_str}`"), e))?;
                     if n == 0 {
                         break;
                     }
@@ -661,5 +746,95 @@ mod tests {
             extract_targz_dir_bounded(&sym_tgz, &tmp.path().join("sym-out"), 1024 * 1024, 16)
                 .unwrap_err();
         assert_eq!(sym_err.code, ErrorCode::PolicyViolation);
+    }
+
+    #[test]
+    fn extract_targz_dir_bounded_ignores_pax_global_header_and_counts_directories_and_stops_stream_bomb()
+     {
+        let tmp = tempfile::tempdir().unwrap();
+
+        // 1. Archive with `XGlobalHeader` (`pax_global_header`) + regular file succeeds.
+        let pax_tgz = tmp.path().join("git-archive.tar.gz");
+        {
+            let file = File::create(&pax_tgz).unwrap();
+            let enc = GzEncoder::new(file, Compression::default());
+            let mut builder = tar::Builder::new(enc);
+
+            let pax_payload = b"52 comment=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n";
+            let mut pax_hdr = tar::Header::new_ustar();
+            pax_hdr.set_entry_type(tar::EntryType::XGlobalHeader);
+            pax_hdr.set_size(pax_payload.len() as u64);
+            pax_hdr.set_mode(0o644);
+            pax_hdr.set_cksum();
+            builder
+                .append_data(&mut pax_hdr, "pax_global_header", &pax_payload[..])
+                .unwrap();
+
+            let script = b"#!/bin/sh\necho acme\n";
+            let mut file_hdr = tar::Header::new_ustar();
+            file_hdr.set_entry_type(tar::EntryType::Regular);
+            file_hdr.set_size(script.len() as u64);
+            file_hdr.set_mode(0o755);
+            file_hdr.set_cksum();
+            builder
+                .append_data(&mut file_hdr, "acme.sh-3.1.8/acme.sh", &script[..])
+                .unwrap();
+
+            let enc = builder.into_inner().unwrap();
+            enc.finish().unwrap();
+        }
+        let pax_out = tmp.path().join("pax-out");
+        extract_targz_dir_bounded(&pax_tgz, &pax_out, 1024 * 1024, 16).unwrap();
+        assert_eq!(
+            fs::read(pax_out.join("acme.sh-3.1.8/acme.sh")).unwrap(),
+            b"#!/bin/sh\necho acme\n"
+        );
+
+        // 2. Directory entries count against `max_files` to prevent inode exhaustion.
+        let dir_tgz = tmp.path().join("dirs.tar.gz");
+        {
+            let file = File::create(&dir_tgz).unwrap();
+            let enc = GzEncoder::new(file, Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            for idx in 0..4 {
+                let mut dir_hdr = tar::Header::new_gnu();
+                dir_hdr.set_entry_type(tar::EntryType::Directory);
+                dir_hdr.set_size(0);
+                dir_hdr.set_mode(0o755);
+                dir_hdr.set_cksum();
+                builder
+                    .append_data(&mut dir_hdr, format!("d{idx}"), std::io::empty())
+                    .unwrap();
+            }
+            let enc = builder.into_inner().unwrap();
+            enc.finish().unwrap();
+        }
+        let dir_err =
+            extract_targz_dir_bounded(&dir_tgz, &tmp.path().join("dirs-out"), 1024 * 1024, 3)
+                .unwrap_err();
+        assert_eq!(dir_err.code, ErrorCode::PolicyViolation);
+
+        // 3. `BoundedReader` stops a decompressed stream-cap bomb (even inside skipped XGlobalHeader).
+        let bomb_tgz = tmp.path().join("stream-bomb.tar.gz");
+        {
+            let file = File::create(&bomb_tgz).unwrap();
+            let enc = GzEncoder::new(file, Compression::fast());
+            let mut builder = tar::Builder::new(enc);
+            let big_pax = vec![b'0'; 256 * 1024];
+            let mut pax_hdr = tar::Header::new_ustar();
+            pax_hdr.set_entry_type(tar::EntryType::XGlobalHeader);
+            pax_hdr.set_size(big_pax.len() as u64);
+            pax_hdr.set_mode(0o644);
+            pax_hdr.set_cksum();
+            builder
+                .append_data(&mut pax_hdr, "pax_global_header", &big_pax[..])
+                .unwrap();
+            let enc = builder.into_inner().unwrap();
+            enc.finish().unwrap();
+        }
+        let bomb_err = extract_targz_dir_bounded(&bomb_tgz, &tmp.path().join("bomb-out"), 4096, 4)
+            .unwrap_err();
+        assert_eq!(bomb_err.code, ErrorCode::PolicyViolation);
+        assert!(bomb_err.detail.contains(STREAM_CAP_ERR_MSG));
     }
 }

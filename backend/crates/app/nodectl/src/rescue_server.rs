@@ -8,7 +8,7 @@
 
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, Query, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -16,9 +16,12 @@ use axum::{
 use nodectl_assemble::Assembly;
 use nodectl_contracts::AdminUnitSpec;
 use nodectl_kernel::{DomainError, ErrorCode, fs_atomic::atomic_write};
-use nodectl_sys_host::rescue::{
-    RescueAuthError, RescueRateLimiter, load_rescue_config, normalize_exe_path, now_unix_secs,
-    parse_version_triple, resolve_installed_binary_path, rollback_previous_binary,
+use nodectl_sys_host::{
+    rescue::{
+        RescueAuthError, RescueRateLimiter, load_rescue_config, normalize_exe_path, now_unix_secs,
+        parse_version_triple, resolve_installed_binary_path, rollback_previous_binary,
+    },
+    self_update::validate_release_tag,
 };
 use serde::Deserialize;
 use std::{
@@ -53,14 +56,30 @@ pub struct RescueServerState {
     pub app: Arc<Assembly>,
     pub rescue_config_path: PathBuf,
     pub rate_limiter: RescueRateLimiter,
-    pub upgrade_in_flight: AtomicBool,
+    pub mutation_in_flight: AtomicBool,
 }
 
-struct UpgradeInFlightGuard(Arc<RescueServerState>);
+struct MutationInFlightGuard(Arc<RescueServerState>);
 
-impl Drop for UpgradeInFlightGuard {
+impl Drop for MutationInFlightGuard {
     fn drop(&mut self) {
-        self.0.upgrade_in_flight.store(false, Ordering::Release);
+        self.0.mutation_in_flight.store(false, Ordering::Release);
+    }
+}
+
+impl RescueServerState {
+    fn try_acquire_mutation_guard(self: &Arc<Self>) -> Result<MutationInFlightGuard, DomainError> {
+        if self
+            .mutation_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(DomainError::new(
+                ErrorCode::Conflict,
+                "another rescue mutation is already in progress",
+            ));
+        }
+        Ok(MutationInFlightGuard(Arc::clone(self)))
     }
 }
 
@@ -133,6 +152,10 @@ fn authenticate_request(
     peer_ip: std::net::IpAddr,
     headers: &HeaderMap,
 ) -> Result<(), Response> {
+    let now = Instant::now();
+    if !state.rate_limiter.check_allowed(peer_ip, now) {
+        return Err(auth_error_response(RescueAuthError::RateLimited));
+    }
     let cfg = match load_rescue_config(&state.rescue_config_path) {
         Ok(cfg) => cfg,
         Err(_) => {
@@ -149,7 +172,7 @@ fn authenticate_request(
     let provided = headers.get("x-rescue-token").and_then(|v| v.to_str().ok());
     state
         .rate_limiter
-        .authenticate(peer_ip, Instant::now(), &cfg, provided, now_unix_secs())
+        .authenticate(peer_ip, now, &cfg, provided, now_unix_secs())
         .map_err(auth_error_response)
 }
 
@@ -208,8 +231,17 @@ async fn handle_recover(
     if let Err(resp) = authenticate_request(&state, peer.ip(), &headers) {
         return resp;
     }
+    let guard = match state.try_acquire_mutation_guard() {
+        Ok(g) => g,
+        Err(err) => return domain_error_response(&err),
+    };
     let app = Arc::clone(&state.app);
-    match tokio::task::spawn_blocking(move || app.deploy.recover()).await {
+    match tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        app.deploy.recover()
+    })
+    .await
+    {
         Ok(Ok(report)) => (StatusCode::OK, Json(report)).into_response(),
         Ok(Err(err)) => domain_error_response(&err),
         Err(_) => (
@@ -229,19 +261,13 @@ async fn handle_upgrade(
     if let Err(resp) = authenticate_request(&state, peer.ip(), &headers) {
         return resp;
     }
-    if state
-        .upgrade_in_flight
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return domain_error_response(&DomainError::new(
-            ErrorCode::Conflict,
-            "a rescue upgrade is already in progress",
-        ));
-    }
-    let _in_flight_guard = UpgradeInFlightGuard(Arc::clone(&state));
+    let guard = match state.try_acquire_mutation_guard() {
+        Ok(g) => g,
+        Err(err) => return domain_error_response(&err),
+    };
     let app = Arc::clone(&state.app);
     let outcome = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, DomainError> {
+        let _guard = guard;
         let switch_marker = app.store.state_dir.join("admin/version-switch.json");
         if switch_marker.exists() {
             return Err(DomainError::new(
@@ -249,6 +275,17 @@ async fn handle_upgrade(
                 "another version switch is already in progress (admin/version-switch.json exists)",
             ));
         }
+
+        let raw_ver = req.version.trim();
+        if raw_ver.is_empty() {
+            return Err(DomainError::validation("upgrade version is required"));
+        }
+        let target_tag = if raw_ver.starts_with('v') {
+            raw_ver.to_owned()
+        } else {
+            format!("v{raw_ver}")
+        };
+        validate_release_tag(&target_tag)?;
 
         let mut cleared_journals = if req.clear_dirty_journals {
             app.deploy.recover()?.cleared_journals
@@ -263,16 +300,6 @@ async fn handle_upgrade(
                 cleared_journals.push("admin/shared-console.json".to_owned());
             }
         }
-
-        let raw_ver = req.version.trim();
-        if raw_ver.is_empty() {
-            return Err(DomainError::validation("upgrade version is required"));
-        }
-        let target_tag = if raw_ver.starts_with('v') {
-            raw_ver.to_owned()
-        } else {
-            format!("v{raw_ver}")
-        };
         let static_root = PathBuf::from(Assembly::default_admin_static_root());
         let noop_observer =
             |_step: &str, _status: nodectl_contracts::JobStepStatus, _detail: Option<&str>| {};
@@ -393,8 +420,20 @@ async fn handle_rollback_binary(
     if let Err(resp) = authenticate_request(&state, peer.ip(), &headers) {
         return resp;
     }
+    let guard = match state.try_acquire_mutation_guard() {
+        Ok(g) => g,
+        Err(err) => return domain_error_response(&err),
+    };
     let app = Arc::clone(&state.app);
     let outcome = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let switch_marker = app.store.state_dir.join("admin/version-switch.json");
+        if switch_marker.exists() {
+            return Err(DomainError::new(
+                ErrorCode::Conflict,
+                "another version switch is already in progress (admin/version-switch.json exists)",
+            ));
+        }
         let dest = resolve_installed_binary_path();
         let static_root = PathBuf::from(Assembly::default_admin_static_root());
         rollback_previous_binary(
@@ -461,6 +500,7 @@ pub fn build_rescue_router(state: Arc<RescueServerState>) -> Router {
         .route("/rescue/upgrade", post(handle_upgrade))
         .route("/rescue/rollback-binary", post(handle_rollback_binary))
         .route("/rescue/logs", get(handle_logs))
+        .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(state)
 }
 
@@ -498,20 +538,44 @@ pub async fn serve_rescue(app: Assembly, rescue_config_path: PathBuf) -> anyhow:
         app: Arc::new(app),
         rescue_config_path,
         rate_limiter: RescueRateLimiter::default(),
-        upgrade_in_flight: AtomicBool::new(false),
+        mutation_in_flight: AtomicBool::new(false),
     });
     let router = build_rescue_router(Arc::clone(&state));
 
-    let watchdog = crate::systemd_notify_ready_and_watchdog();
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let (drain_tx, drain_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
         shutdown_signal().await;
-        crate::systemd_notify_stopping(watchdog);
-    })
-    .await?;
+        let _ = shutdown_tx.send(());
+        let _ = drain_tx.send(());
+    });
+
+    let watchdog = crate::systemd_notify_ready_and_watchdog();
+    let server = std::future::IntoFuture::into_future(
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = shutdown_rx.await;
+            crate::systemd_notify_stopping(watchdog);
+        }),
+    );
+
+    tokio::pin!(server);
+    tokio::select! {
+        res = &mut server => {
+            res?;
+        }
+        _ = drain_rx => {
+            match tokio::time::timeout(std::time::Duration::from_secs(10), server).await {
+                Ok(res) => res?,
+                Err(_) => {
+                    // Bounded graceful drain elapsed; proceed directly to kernel host teardown.
+                }
+            }
+        }
+    }
 
     let _ = state
         .app
@@ -538,9 +602,9 @@ mod tests {
         let app = Assembly::build(tmp.join("cfg"), tmp.join("state")).unwrap();
         let state = Arc::new(RescueServerState {
             app: Arc::new(app),
-            rescue_config_path: rescue_cfg_path,
+            rescue_config_path: rescue_cfg_path.clone(),
             rate_limiter: RescueRateLimiter::default(),
-            upgrade_in_flight: AtomicBool::new(false),
+            mutation_in_flight: AtomicBool::new(false),
         });
         let peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40000);
 
@@ -571,8 +635,8 @@ mod tests {
         .await;
         assert_eq!(resp_ok.status(), StatusCode::OK);
 
-        // Concurrent upgrade lock -> 409 Conflict
-        state.upgrade_in_flight.store(true, Ordering::Release);
+        // Shared mutation_in_flight lock -> 409 Conflict across upgrade, rollback-binary, and recover
+        state.mutation_in_flight.store(true, Ordering::Release);
         let resp_conflict = handle_upgrade(
             State(Arc::clone(&state)),
             ConnectInfo(peer),
@@ -584,16 +648,50 @@ mod tests {
         )
         .await;
         assert_eq!(resp_conflict.status(), StatusCode::CONFLICT);
-        state.upgrade_in_flight.store(false, Ordering::Release);
+        let resp_rb_conflict = handle_rollback_binary(
+            State(Arc::clone(&state)),
+            ConnectInfo(peer),
+            ok_headers.clone(),
+        )
+        .await;
+        assert_eq!(resp_rb_conflict.status(), StatusCode::CONFLICT);
+        let resp_rec_conflict = handle_recover(
+            State(Arc::clone(&state)),
+            ConnectInfo(peer),
+            ok_headers.clone(),
+        )
+        .await;
+        assert_eq!(resp_rec_conflict.status(), StatusCode::CONFLICT);
+        state.mutation_in_flight.store(false, Ordering::Release);
 
-        // Existing version-switch.json -> 409 Conflict
+        // Invalid version must fail BEFORE clearing dirty journals or shared-console.json!
+        let shared_console_marker = state.app.store.state_dir.join("admin/shared-console.json");
+        std::fs::create_dir_all(shared_console_marker.parent().unwrap()).unwrap();
+        std::fs::write(&shared_console_marker, b"{}").unwrap();
+        let resp_bad_ver = handle_upgrade(
+            State(Arc::clone(&state)),
+            ConnectInfo(peer),
+            ok_headers.clone(),
+            Json(UpgradeRequest {
+                version: "not-a-semver".into(),
+                clear_dirty_journals: true,
+            }),
+        )
+        .await;
+        assert_eq!(resp_bad_ver.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            shared_console_marker.exists(),
+            "invalid upgrade version must not clear admin/shared-console.json"
+        );
+
+        // Existing version-switch.json -> 409 Conflict on both upgrade and rollback-binary
         let switch_marker = state.app.store.state_dir.join("admin/version-switch.json");
         std::fs::create_dir_all(switch_marker.parent().unwrap()).unwrap();
         std::fs::write(&switch_marker, b"{}").unwrap();
         let resp_marker_conflict = handle_upgrade(
             State(Arc::clone(&state)),
             ConnectInfo(peer),
-            ok_headers,
+            ok_headers.clone(),
             Json(UpgradeRequest {
                 version: "0.25.0".into(),
                 clear_dirty_journals: false,
@@ -601,6 +699,28 @@ mod tests {
         )
         .await;
         assert_eq!(resp_marker_conflict.status(), StatusCode::CONFLICT);
+        let resp_rb_marker_conflict = handle_rollback_binary(
+            State(Arc::clone(&state)),
+            ConnectInfo(peer),
+            ok_headers.clone(),
+        )
+        .await;
+        assert_eq!(resp_rb_marker_conflict.status(), StatusCode::CONFLICT);
+
+        // Rate-limiter check runs BEFORE reading rescue.json from disk.
+        let throttled_peer = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 99)), 40001);
+        let now = Instant::now();
+        for _ in 0..nodectl_sys_host::rescue::RESCUE_MAX_ATTEMPTS_PER_MIN {
+            state.rate_limiter.record_failure(throttled_peer.ip(), now);
+        }
+        std::fs::remove_file(&rescue_cfg_path).unwrap();
+        let resp_rate_limited = handle_status(
+            State(Arc::clone(&state)),
+            ConnectInfo(throttled_peer),
+            ok_headers,
+        )
+        .await;
+        assert_eq!(resp_rate_limited.status(), StatusCode::TOO_MANY_REQUESTS);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
