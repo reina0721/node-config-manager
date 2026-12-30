@@ -20,7 +20,7 @@ use nodectl_http::{
 };
 use nodectl_kernel::{DomainError, ErrorCode};
 use nodectl_render::{
-    json_to_yaml, mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles, render_qr_svg,
+    json_to_yaml, mihomo_proxies_doc, mihomo_weighted_doc, render_profiles, render_qr_svg,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -205,12 +205,7 @@ async fn handle_clients_export(
                     val
                 }
                 "mihomo" => {
-                    let bytes = mihomo_proxies_yaml(c, s)?;
-                    let mut val: serde_json::Value =
-                        serde_json::from_slice(&bytes).map_err(|e| {
-                            DomainError::new(ErrorCode::Internal, "decode mihomo YAML")
-                                .with_source(e)
-                        })?;
+                    let mut val = mihomo_proxies_doc(c, s)?;
                     let yaml = json_to_yaml(&val);
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert("yaml".into(), json!(yaml));
@@ -223,12 +218,7 @@ async fn handle_clients_export(
                     val
                 }
                 "mihomo-weighted" => {
-                    let bytes = mihomo_weighted_yaml(c, s, None)?;
-                    let mut val: serde_json::Value =
-                        serde_json::from_slice(&bytes).map_err(|e| {
-                            DomainError::new(ErrorCode::Internal, "decode mihomo weighted YAML")
-                                .with_source(e)
-                        })?;
+                    let mut val = mihomo_weighted_doc(c, s, None)?;
                     let yaml = json_to_yaml(&val);
                     if let Some(obj) = val.as_object_mut() {
                         obj.insert("yaml".into(), json!(yaml));

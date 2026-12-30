@@ -8,8 +8,11 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    cell::Cell,
+    collections::{BTreeMap, VecDeque},
     fs,
+    future::Future,
+    net::{IpAddr, Ipv4Addr},
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -19,9 +22,62 @@ pub const SESSION_LIFETIME: u64 = 28_800;
 pub const SESSION_IDLE_TIMEOUT: u64 = 900;
 pub const STEP_UP_LIFETIME: u64 = 300;
 pub const SETUP_CLAIM_TTL: u64 = 1800;
+pub const LOGIN_BUCKET_LRU_CAPACITY: usize = 64;
 const PBKDF2_ITERATIONS: u32 = 120_000;
 const MAX_SESSIONS: usize = 5;
 const MAX_ATTEMPTS_PER_MINUTE: usize = 10;
+const LOGIN_BUCKET_CAPACITY: f64 = MAX_ATTEMPTS_PER_MINUTE as f64;
+const LOGIN_REFILL_PER_MS: f64 = LOGIN_BUCKET_CAPACITY / 60_000.0;
+
+tokio::task_local! {
+    static TASK_CLIENT_IP: Option<IpAddr>;
+}
+
+thread_local! {
+    static BLOCKING_CLIENT_IP: Cell<Option<IpAddr>> = const { Cell::new(None) };
+}
+
+/// Bind `client_ip` into Tokio task-local context for the duration of an incoming HTTP request.
+pub async fn with_task_client_ip<F: Future>(client_ip: Option<IpAddr>, fut: F) -> F::Output {
+    TASK_CLIENT_IP.scope(client_ip, fut).await
+}
+
+/// Read the active Tokio task-local client IP if present.
+pub fn current_task_client_ip() -> Option<IpAddr> {
+    TASK_CLIENT_IP.try_with(|ip| *ip).ok().flatten()
+}
+
+/// RAII thread-local guard propagating the request's client IP onto a `spawn_blocking` worker thread.
+pub struct ScopedBlockingClientIp {
+    previous: Option<IpAddr>,
+}
+
+impl ScopedBlockingClientIp {
+    pub fn enter(client_ip: Option<IpAddr>) -> Self {
+        let previous = BLOCKING_CLIENT_IP.with(|c| c.replace(client_ip));
+        Self { previous }
+    }
+}
+
+impl Drop for ScopedBlockingClientIp {
+    fn drop(&mut self) {
+        BLOCKING_CLIENT_IP.with(|c| c.set(self.previous));
+    }
+}
+
+fn effective_request_ip() -> IpAddr {
+    BLOCKING_CLIENT_IP
+        .with(Cell::get)
+        .or_else(current_task_client_ip)
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+}
+
+pub fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
 
 pub fn now_secs() -> u64 {
     SystemTime::now()
@@ -330,24 +386,101 @@ pub struct Session {
     pub step_up_attempts: Vec<u64>,
 }
 
+#[derive(Clone, Debug)]
+struct IpTokenBucket {
+    tokens: f64,
+    last_refill_ms: u64,
+}
+
+/// Bounded 64-entry per-IP LRU token bucket rate limiter for unauthenticated login/claim endpoints.
+///
+/// Completely isolated from authenticated `Session::step_up_attempts`, ensuring brute-force
+/// login traffic from external IPs can never starve an authenticated operator's Step-Up unlock
+/// or exhaust server memory under IP-spoofed floods.
+#[derive(Clone, Debug)]
+pub struct IpLoginRateLimiter {
+    capacity: usize,
+    lru: VecDeque<(IpAddr, IpTokenBucket)>,
+}
+
+impl Default for IpLoginRateLimiter {
+    fn default() -> Self {
+        Self::new(LOGIN_BUCKET_LRU_CAPACITY)
+    }
+}
+
+impl IpLoginRateLimiter {
+    pub fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            capacity: cap,
+            lru: VecDeque::with_capacity(cap),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.lru.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.lru.is_empty()
+    }
+
+    pub fn contains_ip(&self, ip: &IpAddr) -> bool {
+        self.lru.iter().any(|(k, _)| k == ip)
+    }
+
+    pub fn consume_at(&mut self, client_ip: IpAddr, now_ms: u64) -> Result<(), DomainError> {
+        if let Some(pos) = self.lru.iter().position(|(ip, _)| *ip == client_ip)
+            && let Some((ip, mut bucket)) = self.lru.remove(pos)
+        {
+            let elapsed_ms = now_ms.saturating_sub(bucket.last_refill_ms);
+            bucket.tokens = (bucket.tokens + (elapsed_ms as f64) * LOGIN_REFILL_PER_MS)
+                .min(LOGIN_BUCKET_CAPACITY);
+            bucket.last_refill_ms = now_ms;
+            if bucket.tokens < 1.0 {
+                self.lru.push_back((ip, bucket));
+                return Err(DomainError::new(
+                    ErrorCode::RateLimited,
+                    "too many authentication attempts",
+                ));
+            }
+            bucket.tokens -= 1.0;
+            self.lru.push_back((ip, bucket));
+            return Ok(());
+        }
+
+        while self.lru.len() >= self.capacity {
+            self.lru.pop_front();
+        }
+        self.lru.push_back((
+            client_ip,
+            IpTokenBucket {
+                tokens: (LOGIN_BUCKET_CAPACITY - 1.0).max(0.0),
+                last_refill_ms: now_ms,
+            },
+        ));
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub struct AdminAuth {
     sessions: BTreeMap<String, Session>,
-    attempts: Vec<u64>,
+    login_limiter: IpLoginRateLimiter,
 }
 
 impl AdminAuth {
+    pub fn record_attempt_for_ip(&mut self, client_ip: IpAddr) -> Result<(), DomainError> {
+        self.login_limiter.consume_at(client_ip, now_millis())
+    }
+
     pub fn record_attempt(&mut self) -> Result<(), DomainError> {
-        let now = now_secs();
-        self.attempts.retain(|t| now.saturating_sub(*t) < 60);
-        if self.attempts.len() >= MAX_ATTEMPTS_PER_MINUTE {
-            return Err(DomainError::new(
-                ErrorCode::RateLimited,
-                "too many authentication attempts",
-            ));
-        }
-        self.attempts.push(now);
-        Ok(())
+        self.record_attempt_for_ip(effective_request_ip())
+    }
+
+    pub fn login_limiter(&self) -> &IpLoginRateLimiter {
+        &self.login_limiter
     }
 
     pub fn login(
@@ -355,7 +488,16 @@ impl AdminAuth {
         store: &ReleaseStore,
         token: &str,
     ) -> Result<(String, String), DomainError> {
-        self.record_attempt()?;
+        self.login_from_ip(store, effective_request_ip(), token)
+    }
+
+    pub fn login_from_ip(
+        &mut self,
+        store: &ReleaseStore,
+        client_ip: IpAddr,
+        token: &str,
+    ) -> Result<(String, String), DomainError> {
+        self.record_attempt_for_ip(client_ip)?;
         if !verify_token(store, token) {
             return Err(DomainError::new(
                 ErrorCode::Unauthorized,
@@ -372,7 +514,24 @@ impl AdminAuth {
         password: Option<&str>,
         token: Option<&str>,
     ) -> Result<(String, String), DomainError> {
-        self.record_attempt()?;
+        self.login_with_credentials_from_ip(
+            store,
+            effective_request_ip(),
+            username,
+            password,
+            token,
+        )
+    }
+
+    pub fn login_with_credentials_from_ip(
+        &mut self,
+        store: &ReleaseStore,
+        client_ip: IpAddr,
+        username: Option<&str>,
+        password: Option<&str>,
+        token: Option<&str>,
+    ) -> Result<(String, String), DomainError> {
+        self.record_attempt_for_ip(client_ip)?;
         if let (Some(u), Some(p)) = (username, password) {
             if verify_password(store, u, p) {
                 return self.create_session(store);
@@ -409,7 +568,16 @@ impl AdminAuth {
         store: &ReleaseStore,
         claim: &str,
     ) -> Result<(String, String), DomainError> {
-        self.record_attempt()?;
+        self.redeem_claim_from_ip(store, effective_request_ip(), claim)
+    }
+
+    pub fn redeem_claim_from_ip(
+        &mut self,
+        store: &ReleaseStore,
+        client_ip: IpAddr,
+        claim: &str,
+    ) -> Result<(String, String), DomainError> {
+        self.record_attempt_for_ip(client_ip)?;
         consume_setup_claim(store, claim)?;
         let _ = reset_token(store, false)?;
         self.create_session(store)
@@ -632,5 +800,110 @@ mod tests {
         let (sid, csrf) = auth.redeem_claim(&store, &claim).unwrap();
         assert!(auth.validate_session(&store, &sid, Some(&csrf)).is_ok());
         assert!(auth.redeem_claim(&store, &claim).is_err());
+    }
+
+    #[test]
+    fn fifty_invalid_logins_from_external_ip_have_zero_impact_on_authenticated_step_up_or_other_ips() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        set_admin_account(&store, "admin", "OperatorPass123!").unwrap();
+
+        let operator_ip: IpAddr = "203.0.113.10".parse().unwrap();
+        let attacker_ip: IpAddr = "198.51.100.99".parse().unwrap();
+        let second_operator_ip: IpAddr = "203.0.113.20".parse().unwrap();
+
+        let mut auth = AdminAuth::default();
+        let (sid, csrf) = auth
+            .login_with_credentials_from_ip(
+                &store,
+                operator_ip,
+                Some("admin"),
+                Some("OperatorPass123!"),
+                None,
+            )
+            .unwrap();
+
+        // Attacker floods 50 invalid login attempts from `198.51.100.99`.
+        let mut rate_limited_count = 0usize;
+        for _ in 0..50 {
+            let err = auth
+                .login_with_credentials_from_ip(
+                    &store,
+                    attacker_ip,
+                    Some("admin"),
+                    Some("WrongBruteForce!"),
+                    None,
+                )
+                .unwrap_err();
+            if err.code == ErrorCode::RateLimited {
+                rate_limited_count += 1;
+            }
+        }
+        // Note: 10 unoptimized debug-mode PBKDF2 (120k iter) hashes take ~6-12s, refilling 1-2
+        // continuous tokens during the burst; >= 35 of the 50 flood attempts are rejected with 429.
+        assert!(
+            rate_limited_count >= 35,
+            "attacker IP must be rate-limited after initial token bucket burst, got {rate_limited_count}"
+        );
+
+        // 1. Authenticated session's Step-Up unlock succeeds with ZERO impact!
+        let ticket = auth
+            .issue_step_up_with_credentials(
+                &store,
+                &sid,
+                &csrf,
+                Some("OperatorPass123!"),
+                None,
+            )
+            .expect("external login flood must have 0 impact on authenticated Step-Up unlock");
+        assert!(
+            auth.verify_step_up(&store, &sid, &csrf, Some(&ticket))
+                .unwrap()
+        );
+
+        // 2. Another legitimate IP (`203.0.113.20`) also logs in cleanly with ZERO impact!
+        let (sid2, csrf2) = auth
+            .login_with_credentials_from_ip(
+                &store,
+                second_operator_ip,
+                Some("admin"),
+                Some("OperatorPass123!"),
+                None,
+            )
+            .expect("external IP flood must not block unrelated client IPs");
+        assert!(auth.validate_session(&store, &sid2, Some(&csrf2)).is_ok());
+    }
+
+    #[test]
+    fn per_ip_login_limiter_enforces_64_entry_lru_bound_and_refills_tokens() {
+        let mut limiter = IpLoginRateLimiter::new(LOGIN_BUCKET_LRU_CAPACITY);
+        let t0 = 1_000_000u64;
+
+        for i in 1..=64u8 {
+            let ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, i));
+            limiter.consume_at(ip, t0).unwrap();
+        }
+        assert_eq!(limiter.len(), 64);
+
+        // Touch `198.51.100.1` so it becomes MRU; `198.51.100.2` becomes LRU and is evicted next.
+        let ip1 = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
+        let ip2 = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 2));
+        limiter.consume_at(ip1, t0 + 10).unwrap();
+
+        let ip65 = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 65));
+        limiter.consume_at(ip65, t0 + 20).unwrap();
+        assert_eq!(limiter.len(), 64);
+        assert!(limiter.contains_ip(&ip1));
+        assert!(!limiter.contains_ip(&ip2));
+
+        // Exhaust `ip65` (remaining 9 tokens) -> 11th attempt fails -> after 6s (+1 token) succeeds!
+        for _ in 0..9 {
+            limiter.consume_at(ip65, t0 + 20).unwrap();
+        }
+        assert_eq!(
+            limiter.consume_at(ip65, t0 + 20).unwrap_err().code,
+            ErrorCode::RateLimited
+        );
+        limiter.consume_at(ip65, t0 + 6_050).unwrap();
     }
 }

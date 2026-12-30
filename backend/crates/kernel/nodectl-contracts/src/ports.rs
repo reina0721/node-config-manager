@@ -237,6 +237,21 @@ pub trait HostProvisionerPort: Send + Sync {
 
     fn write_systemd_unit(&self, unit_name: &str, content: &str) -> Result<(), DomainError>;
 
+    /// Remove an orphan managed systemd unit file (`/etc/systemd/system/<unit_name>`) cleanly.
+    fn remove_systemd_unit(&self, _unit_name: &str) -> Result<(), DomainError> {
+        Ok(())
+    }
+
+    /// Read an installed host file if present (enabling unified host reconciliation across OS and test fakes).
+    fn read_host_file(&self, path: &std::path::Path) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+
+    /// Remove a stale managed host configuration file if present.
+    fn remove_host_file(&self, _path: &std::path::Path) -> Result<(), DomainError> {
+        Ok(())
+    }
+
     /// Ensure host runtime user (`xray_user`), group (`nginx_user`), log/web/config directories,
     /// and default landing page exist with required ownership and permissions.
     fn ensure_runtime_prerequisites(&self, _config: &Config) -> Result<(), DomainError> {

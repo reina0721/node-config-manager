@@ -5,7 +5,65 @@ use nodectl_contracts::{
 use nodectl_kernel::{DomainError, ErrorCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub const MAX_IDEMPOTENT_ATTEMPTS: u32 = 4;
+pub const BACKOFF_BASE_MS: u64 = 200;
+pub const BACKOFF_CAP_MS: u64 = 4_000;
+pub const MAX_RETRY_AFTER_MS: u64 = 10_000;
+
+static JITTER_STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+
+fn next_jitter_u64() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    // SplitMix64 mixing monotonic counter + subsecond entropy (zero external crate needed).
+    let mut z = JITTER_STATE
+        .fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed)
+        .wrapping_add(nanos);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Compute AWS-style Full-Jitter exponential backoff bounded by `cap_ms`, honoring upstream
+/// `Retry-After` seconds (clamped to `MAX_RETRY_AFTER_MS` so untrusted headers cannot stall workers).
+pub fn compute_full_jitter_backoff(
+    attempt: u32,
+    retry_after_secs: Option<u64>,
+    base_ms: u64,
+    cap_ms: u64,
+    random_u64: u64,
+) -> Duration {
+    let exp_ceiling = cap_ms.min(base_ms.saturating_mul(1u64 << attempt.min(10)));
+    let jittered_ms = if exp_ceiling == 0 {
+        0
+    } else {
+        random_u64 % (exp_ceiling + 1)
+    };
+    let effective_ms = match retry_after_secs {
+        Some(secs) => secs
+            .saturating_mul(1000)
+            .min(MAX_RETRY_AFTER_MS)
+            .max(jittered_ms),
+        None => jittered_ms,
+    };
+    Duration::from_millis(effective_ms)
+}
+
+fn is_retryable_idempotent(method: &str, status: u16) -> bool {
+    matches!(method, "GET" | "PUT") && (status == 429 || (500..=599).contains(&status))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DnsRecordSpec {
@@ -22,11 +80,16 @@ pub struct DnsChange {
     pub previous_content: Option<String>,
 }
 
+type SleepFn = Arc<dyn Fn(Duration) + Send + Sync>;
+
 /// Pure Cloudflare v4 DNS client passing tokens strictly via `curl --config -` stdin
-/// (never via CLI flags or direct TTY prompts).
+/// (never via CLI flags or direct TTY prompts), with a request-scoped Zone ID cache
+/// and Full-Jitter + `Retry-After` bounded exponential backoff for idempotent `GET`/`PUT` calls.
 pub struct CloudflareClient<'a> {
     runner: &'a dyn ProcessRunner,
     token: String,
+    zone_cache: Mutex<HashMap<String, String>>,
+    sleeper: SleepFn,
 }
 
 impl<'a> CloudflareClient<'a> {
@@ -38,7 +101,17 @@ impl<'a> CloudflareClient<'a> {
         Ok(Self {
             runner,
             token: trimmed.to_owned(),
+            zone_cache: Mutex::new(HashMap::new()),
+            sleeper: Arc::new(thread::sleep),
         })
+    }
+
+    pub fn with_sleeper<F>(mut self, f: F) -> Self
+    where
+        F: Fn(Duration) + Send + Sync + 'static,
+    {
+        self.sleeper = Arc::new(f);
+        self
     }
 
     fn sanitize(&self, raw: &str) -> String {
@@ -55,12 +128,12 @@ impl<'a> CloudflareClient<'a> {
         out
     }
 
-    fn request_raw(
+    fn request_once(
         &self,
         method: &str,
         url: &str,
         body: Option<&Value>,
-    ) -> Result<(u16, Value), DomainError> {
+    ) -> Result<(u16, Option<u64>, Value), DomainError> {
         let mut cfg = format!(
             "header = \"Authorization: Bearer {}\"\nheader = \"Content-Type: application/json\"\n",
             self.token
@@ -88,7 +161,7 @@ impl<'a> CloudflareClient<'a> {
                 "--max-time",
                 "30",
                 "-w",
-                "\n%{http_code}",
+                "\nRETRY_AFTER:%header{retry-after}\n%{http_code}",
                 "-X",
                 method,
                 "--config",
@@ -117,10 +190,18 @@ impl<'a> CloudflareClient<'a> {
             ));
         }
         let stdout = String::from_utf8_lossy(&out.stdout);
-        let (body_part, status_part) = stdout
+        let (rest_part, status_part) = stdout
             .rsplit_once('\n')
             .map(|(b, s)| (b.trim(), s.trim()))
             .unwrap_or((stdout.trim(), "0"));
+        let (body_part, retry_after_secs) =
+            if let Some((b, ra)) = rest_part.rsplit_once("\nRETRY_AFTER:") {
+                (b.trim(), ra.trim().parse::<u64>().ok())
+            } else if let Some( stripped) = rest_part.strip_prefix("RETRY_AFTER:") {
+                ("", stripped.trim().parse::<u64>().ok())
+            } else {
+                (rest_part, None)
+            };
         let status: u16 = status_part.parse().unwrap_or(0);
         let parsed: Value = serde_json::from_str(body_part).map_err(|e| {
             DomainError::new(
@@ -129,7 +210,37 @@ impl<'a> CloudflareClient<'a> {
             )
             .with_source(e)
         })?;
-        Ok((status, parsed))
+        Ok((status, retry_after_secs, parsed))
+    }
+
+    fn request_raw(
+        &self,
+        method: &str,
+        url: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, Value), DomainError> {
+        let max_attempts = if matches!(method, "GET" | "PUT") {
+            MAX_IDEMPOTENT_ATTEMPTS
+        } else {
+            1
+        };
+        let mut attempt = 0u32;
+        loop {
+            let (status, retry_after, parsed) = self.request_once(method, url, body)?;
+            if attempt + 1 < max_attempts && is_retryable_idempotent(method, status) {
+                let delay = compute_full_jitter_backoff(
+                    attempt,
+                    retry_after,
+                    BACKOFF_BASE_MS,
+                    BACKOFF_CAP_MS,
+                    next_jitter_u64(),
+                );
+                (self.sleeper)(delay);
+                attempt += 1;
+                continue;
+            }
+            return Ok((status, parsed));
+        }
     }
 
     fn format_cf_errors(&self, parsed: &Value) -> (Option<i64>, String) {
@@ -293,10 +404,24 @@ impl<'a> CloudflareClient<'a> {
         })
     }
 
+    /// Discover the active Cloudflare Zone ID governing `hostname`, consulting and populating
+    /// the request-scoped `HashMap<String, String>` Zone ID cache across all suffix candidates.
     pub fn discover_zone(&self, hostname: &str) -> Result<String, DomainError> {
-        let labels: Vec<&str> = hostname.split('.').collect();
-        for start in 0..labels.len().saturating_sub(1) {
-            let candidate = labels[start..].join(".");
+        let normalized = hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+        let labels: Vec<&str> = normalized.split('.').collect();
+        let candidates: Vec<String> = (0..labels.len().saturating_sub(1))
+            .map(|start| labels[start..].join("."))
+            .collect();
+
+        if let Ok(cache) = self.zone_cache.lock() {
+            for cand in &candidates {
+                if let Some(id) = cache.get(cand) {
+                    return Ok(id.clone());
+                }
+            }
+        }
+
+        for candidate in &candidates {
             let url = format!(
                 "https://api.cloudflare.com/client/v4/zones?name={candidate}&status=active"
             );
@@ -306,7 +431,12 @@ impl<'a> CloudflareClient<'a> {
                 .and_then(|arr| arr.first())
                 .and_then(|z| z["id"].as_str())
             {
-                return Ok(id.to_owned());
+                let zone_id = id.to_owned();
+                if let Ok(mut cache) = self.zone_cache.lock() {
+                    cache.insert(candidate.clone(), zone_id.clone());
+                    cache.insert(normalized, zone_id.clone());
+                }
+                return Ok(zone_id);
             }
         }
         Err(DomainError::new(
@@ -337,10 +467,11 @@ impl<'a> CloudflareClient<'a> {
             let record_id = record["id"].as_str().unwrap_or_default().to_owned();
             let prev = record["content"].as_str().map(str::to_owned);
             if prev.as_deref() != Some(spec.content.as_str()) {
-                let patch_url = format!(
+                let put_url = format!(
                     "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records/{record_id}"
                 );
-                self.request("PATCH", &patch_url, Some(&body))?;
+                // Idempotent full-record `PUT` enables safe automatic retry on HTTP 429 / 5xx.
+                self.request("PUT", &put_url, Some(&body))?;
             }
             Ok(DnsChange {
                 zone_id: zone_id.to_owned(),
@@ -367,22 +498,24 @@ impl<'a> CloudflareClient<'a> {
 mod tests {
     use super::*;
     use nodectl_contracts::ports::CommandOutput;
-    use std::sync::Mutex;
 
     struct MockRunner {
         responses: Mutex<Vec<CommandOutput>>,
+        calls: Mutex<Vec<Vec<String>>>,
     }
 
     impl MockRunner {
         fn new(responses: Vec<CommandOutput>) -> Self {
             Self {
                 responses: Mutex::new(responses),
+                calls: Mutex::new(Vec::new()),
             }
         }
     }
 
     impl ProcessRunner for MockRunner {
-        fn run(&self, _spec: &CommandSpec) -> Result<CommandOutput, DomainError> {
+        fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, DomainError> {
+            self.calls.lock().unwrap().push(spec.args.clone());
             let mut guard = self.responses.lock().unwrap();
             assert!(!guard.is_empty(), "unexpected extra runner call");
             Ok(guard.remove(0))
@@ -393,6 +526,14 @@ mod tests {
         CommandOutput {
             exit_code: 0,
             stdout: format!("{body}\n{status}").into_bytes(),
+            stderr: Vec::new(),
+        }
+    }
+
+    fn http_out_retry_after(status: u16, retry_after: &str, body: &str) -> CommandOutput {
+        CommandOutput {
+            exit_code: 0,
+            stdout: format!("{body}\nRETRY_AFTER:{retry_after}\n{status}").into_bytes(),
             stderr: Vec::new(),
         }
     }
@@ -444,5 +585,84 @@ mod tests {
         let err = client.discover_zone("node.example.com").unwrap_err();
         assert_eq!(err.code, ErrorCode::Forbidden);
         assert!(err.detail.contains("Authentication error"));
+    }
+
+    #[test]
+    fn zone_id_cache_eliminates_duplicate_zone_lookups_across_sibling_subdomains() {
+        // First lookup for `speedtest.example.com`: queries `speedtest.example.com` ([]), then `example.com` ([zone-abc]).
+        // Second lookup for `files.example.com` AND repeat lookup for `speedtest.example.com`: 0 additional HTTP calls!
+        let runner = MockRunner::new(vec![
+            http_out(200, r#"{"success":true,"result":[]}"#),
+            http_out(200, r#"{"success":true,"result":[{"id":"zone-abc"}]}"#),
+        ]);
+        let client = CloudflareClient::new(&runner, "tok".into()).unwrap();
+        assert_eq!(client.discover_zone("speedtest.example.com").unwrap(), "zone-abc");
+        assert_eq!(client.discover_zone("files.example.com").unwrap(), "zone-abc");
+        assert_eq!(client.discover_zone("edge.files.example.com").unwrap(), "zone-abc");
+        assert_eq!(runner.calls.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn idempotent_get_and_put_retry_on_429_and_5xx_with_retry_after_and_full_jitter_while_post_does_not() {
+        let sleeps: Arc<Mutex<Vec<Duration>>> = Arc::new(Mutex::new(Vec::new()));
+        let sleeps_rec = Arc::clone(&sleeps);
+
+        let runner = MockRunner::new(vec![
+            // 1. GET existing record: 429 with Retry-After: 3 -> 503 -> 200 (found rec-1)
+            http_out_retry_after(429, "3", r#"{"success":false,"errors":[{"code":971,"message":"rate limit"}]}"#),
+            http_out_retry_after(503, "", r#"{"success":false,"errors":[]}"#),
+            http_out(
+                200,
+                r#"{"success":true,"result":[{"id":"rec-1","content":"198.51.100.1"}]}"#,
+            ),
+            // 2. PUT update record: 502 -> 200
+            http_out_retry_after(502, "", r#"{"success":false,"errors":[]}"#),
+            http_out(200, r#"{"success":true,"result":{"id":"rec-1"}}"#),
+            // 3. Upsert missing record: GET returns empty, POST returns 500 -> MUST NOT RETRY POST!
+            http_out(200, r#"{"success":true,"result":[]}"#),
+            http_out(500, r#"{"success":false,"errors":[{"code":500,"message":"internal"}]}"#),
+        ]);
+
+        let client = CloudflareClient::new(&runner, "tok".into())
+            .unwrap()
+            .with_sleeper(move |d| sleeps_rec.lock().unwrap().push(d));
+
+        let change = client
+            .upsert_record(
+                "zone-1",
+                &DnsRecordSpec {
+                    name: "speedtest.example.com".into(),
+                    record_type: "A".into(),
+                    content: "203.0.113.10".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(change.record_id.as_deref(), Some("rec-1"));
+        assert_eq!(change.previous_content.as_deref(), Some("198.51.100.1"));
+
+        let recorded_sleeps = sleeps.lock().unwrap().clone();
+        assert_eq!(recorded_sleeps.len(), 3);
+        // First retry honored Retry-After: 3s (>= 3000ms, <= MAX_RETRY_AFTER_MS).
+        assert!(
+            recorded_sleeps[0] >= Duration::from_secs(3)
+                && recorded_sleeps[0] <= Duration::from_millis(MAX_RETRY_AFTER_MS)
+        );
+        // Subsequent retries stayed bounded within BACKOFF_CAP_MS.
+        assert!(recorded_sleeps[1] <= Duration::from_millis(BACKOFF_CAP_MS));
+        assert!(recorded_sleeps[2] <= Duration::from_millis(BACKOFF_CAP_MS));
+
+        // Non-idempotent POST must fail immediately on first 500 without consuming extra sleeps.
+        let post_err = client
+            .upsert_record(
+                "zone-1",
+                &DnsRecordSpec {
+                    name: "new.example.com".into(),
+                    record_type: "A".into(),
+                    content: "203.0.113.20".into(),
+                },
+            )
+            .unwrap_err();
+        assert_eq!(post_err.code, ErrorCode::RuntimeFailed);
+        assert_eq!(sleeps.lock().unwrap().len(), 3);
     }
 }

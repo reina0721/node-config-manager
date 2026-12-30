@@ -321,42 +321,236 @@ pub fn json_to_yaml(val: &Value) -> String {
     out
 }
 
-pub fn mihomo_proxies_yaml(c: &Config, s: &Secrets) -> Result<Vec<u8>, DomainError> {
-    let proxies = mihomo_nodes(c, s)?;
-    serde_json::to_vec_pretty(&json!({ "proxies": proxies }))
-        .map_err(|e| DomainError::new(ErrorCode::Internal, "encode mihomo YAML").with_source(e))
+/// Maximum schedule period cap before Hamilton Largest-Remainder apportionment.
+pub const SWRR_MAX_PERIOD: u64 = 256;
+
+/// One protocol bucket in 2D weighted scheduling (`protocol_weight` × per-entry `(canonical_id, fp_weight)`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SwrrBucket {
+    pub protocol_weight: u32,
+    pub entries: Vec<(String, u32)>,
 }
 
-/// Complete Clash/Mihomo YAML 1.2 subscription profile with weighted round-robin load-balancing.
-pub fn mihomo_weighted_yaml(
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+fn lcm_u128(a: u128, b: u128) -> u128 {
+    if a == 0 || b == 0 {
+        return 0;
+    }
+    (a / gcd_u128(a, b)).saturating_mul(b)
+}
+
+/// Hamilton Largest-Remainder apportionment capped at `cap` while guaranteeing `>= 1` slot
+/// for every active positive-weight entry. Ties on equal fractional remainders break
+/// deterministically in favor of the lexicographically smallest canonical ID.
+pub fn hamilton_apportion_min_one(entries: &[(String, u128)], cap: u64) -> Vec<(String, u64)> {
+    let n = entries.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let effective_cap = (cap as usize).max(n) as u128;
+    if effective_cap == n as u128 {
+        return entries.iter().map(|(id, _)| (id.clone(), 1u64)).collect();
+    }
+
+    let mut locked = vec![false; n];
+    let mut assigned = vec![0u128; n];
+    let mut remaining_slots = effective_cap;
+
+    // Iteratively clamp entries whose exact quota `(w_i * remaining_slots) / total_w <= 1`
+    // to their minimum floor of 1 slot so no positive-weight entry is ever starved to 0.
+    loop {
+        let unlocked_weight: u128 = entries
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| !locked[i])
+            .map(|(_, (_, w))| *w)
+            .sum();
+        if unlocked_weight == 0 || remaining_slots == 0 {
+            break;
+        }
+        let mut newly_locked = 0usize;
+        for (i, (_, w)) in entries.iter().enumerate() {
+            if !locked[i] && w.saturating_mul(remaining_slots) <= unlocked_weight {
+                locked[i] = true;
+                assigned[i] = 1;
+                newly_locked += 1;
+            }
+        }
+        if newly_locked == 0 {
+            break;
+        }
+        remaining_slots = remaining_slots.saturating_sub(newly_locked as u128);
+    }
+
+    let unlocked_indices: Vec<usize> = (0..n).filter(|&i| !locked[i]).collect();
+    if !unlocked_indices.is_empty() && remaining_slots > 0 {
+        let unlocked_weight: u128 = unlocked_indices.iter().map(|&i| entries[i].1).sum();
+        let mut floor_sum = 0u128;
+        let mut remainders: Vec<(u128, usize)> = Vec::with_capacity(unlocked_indices.len());
+        for &i in &unlocked_indices {
+            let numer = entries[i].1.saturating_mul(remaining_slots);
+            let fl = (numer / unlocked_weight).max(1);
+            let rem = numer % unlocked_weight;
+            assigned[i] = fl;
+            floor_sum = floor_sum.saturating_add(fl);
+            remainders.push((rem, i));
+        }
+        if remaining_slots > floor_sum {
+            let extra = (remaining_slots - floor_sum) as usize;
+            remainders.sort_by(|&(rem_a, idx_a), &(rem_b, idx_b)| {
+                rem_b
+                    .cmp(&rem_a)
+                    .then_with(|| entries[idx_a].0.cmp(&entries[idx_b].0))
+            });
+            for &(_, idx) in remainders.iter().take(extra) {
+                assigned[idx] += 1;
+            }
+        }
+    }
+
+    let g = assigned.iter().copied().fold(0u128, gcd_u128).max(1);
+    entries
+        .iter()
+        .zip(assigned)
+        .map(|((id, _), slots)| (id.clone(), (slots / g) as u64))
+        .collect()
+}
+
+struct NormalizedBucket {
+    proto_weight: u128,
+    entries: Vec<(String, u128)>,
+    fp_sum: u128,
+}
+
+/// Exact 2D-GCD Smooth Weighted Round-Robin scheduler:
+/// 1. Filters out empty buckets and zero-weight entries (zero empty-bucket credit leak).
+/// 2. Computes exact rational 2D joint weights (`protocol_weight * fp_weight / bucket_fp_sum`)
+///    in integer arithmetic via bucket-sum LCM, then divides by global GCD.
+/// 3. If total reduced period `P > max_period`, applies `hamilton_apportion_min_one` at `max_period`.
+/// 4. Runs Nginx Smooth Weighted Round-Robin over one exact period `P` with deterministic
+///    lexicographically smallest canonical ID tie-breaking.
+pub fn schedule_2d_gcd_swrr(buckets: &[SwrrBucket], max_period: u64) -> Vec<String> {
+    let active_buckets: Vec<NormalizedBucket> = buckets
+        .iter()
+        .filter(|b| b.protocol_weight > 0)
+        .filter_map(|b| {
+            let entries: Vec<(String, u128)> = b
+                .entries
+                .iter()
+                .filter(|(id, w)| !id.is_empty() && *w > 0)
+                .map(|(id, w)| (id.clone(), u128::from(*w)))
+                .collect();
+            if entries.is_empty() {
+                return None;
+            }
+            let fp_sum: u128 = entries.iter().map(|(_, w)| *w).sum();
+            Some(NormalizedBucket {
+                proto_weight: u128::from(b.protocol_weight),
+                entries,
+                fp_sum,
+            })
+        })
+        .collect();
+
+    if active_buckets.is_empty() {
+        return Vec::new();
+    }
+
+    let common_lcm = active_buckets
+        .iter()
+        .map(|b| b.fp_sum)
+        .fold(1u128, lcm_u128)
+        .max(1);
+
+    let mut merged: std::collections::BTreeMap<String, u128> = std::collections::BTreeMap::new();
+    for bucket in active_buckets {
+        let scale = common_lcm / bucket.fp_sum;
+        for (id, fp_w) in bucket.entries {
+            let joint = bucket
+                .proto_weight
+                .saturating_mul(fp_w)
+                .saturating_mul(scale);
+            if joint > 0 {
+                *merged.entry(id).or_insert(0) += joint;
+            }
+        }
+    }
+
+    if merged.is_empty() {
+        return Vec::new();
+    }
+
+    let global_gcd = merged.values().copied().fold(0u128, gcd_u128).max(1);
+    // `BTreeMap` iteration guarantees entries are sorted ascending by canonical `id`.
+    let reduced: Vec<(String, u128)> = merged
+        .into_iter()
+        .map(|(id, w)| (id, w / global_gcd))
+        .collect();
+
+    let total_reduced: u128 = reduced.iter().map(|(_, w)| *w).sum();
+    let cap = max_period.max(1);
+    let effective: Vec<(String, u64)> = if total_reduced > u128::from(cap) {
+        hamilton_apportion_min_one(&reduced, cap)
+    } else {
+        reduced.into_iter().map(|(id, w)| (id, w as u64)).collect()
+    };
+
+    let period: i64 = effective.iter().map(|(_, w)| *w as i64).sum();
+    if period <= 0 {
+        return Vec::new();
+    }
+
+    let mut current_weights = vec![0i64; effective.len()];
+    let mut slots = Vec::with_capacity(period as usize);
+
+    for _ in 0..period {
+        for (cw, (_, w)) in current_weights.iter_mut().zip(&effective) {
+            *cw += *w as i64;
+        }
+        // Highest `current_weight` wins; ties break to lexicographically smallest canonical `id`
+        // (since `effective` is sorted ascending by `id`, smaller index has smaller `id`).
+        let best_idx = (0..effective.len())
+            .min_by(|&i, &j| {
+                current_weights[j]
+                    .cmp(&current_weights[i])
+                    .then_with(|| effective[i].0.cmp(&effective[j].0))
+            })
+            .unwrap_or(0);
+        current_weights[best_idx] -= period;
+        slots.push(effective[best_idx].0.clone());
+    }
+
+    debug_assert!(
+        current_weights.iter().all(|&cw| cw == 0),
+        "SWRR credits must return to exact zero after one full period"
+    );
+    slots
+}
+
+pub fn mihomo_proxies_doc(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
+    let proxies = mihomo_nodes(c, s)?;
+    Ok(json!({ "proxies": proxies }))
+}
+
+pub fn mihomo_proxies_yaml(c: &Config, s: &Secrets) -> Result<Vec<u8>, DomainError> {
+    let doc = mihomo_proxies_doc(c, s)?;
+    Ok(json_to_yaml(&doc).into_bytes())
+}
+
+/// Structured Clash/Mihomo profile document with exact 2D-GCD Smooth Weighted Round-Robin load-balancing.
+pub fn mihomo_weighted_doc(
     c: &Config,
     s: &Secrets,
     browser_login: Option<&str>,
-) -> Result<Vec<u8>, DomainError> {
-    let proxies = mihomo_nodes(c, s)?;
-    let mut protocols: [Vec<String>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    let mut manual = Vec::new();
-    for proxy in &proxies {
-        let Some(name) = proxy["name"].as_str() else {
-            continue;
-        };
-        manual.push(name.to_owned());
-        if proxy["type"] != "vless"
-            || !matches!(proxy["network"].as_str(), Some("xhttp" | "ws"))
-            || proxy["ws-opts"]["v2ray-http-upgrade"] == true
-        {
-            continue;
-        }
-        let idx = if proxy["reality-opts"].is_object() {
-            2
-        } else if proxy["network"] == "ws" {
-            1
-        } else {
-            0
-        };
-        protocols[idx].push(name.to_owned());
-    }
-
+) -> Result<Value, DomainError> {
     let weights = [
         c.clients.xhttp_weight,
         c.clients.ws_weight,
@@ -367,28 +561,58 @@ pub fn mihomo_weighted_yaml(
         return Err(DomainError::validation("client weights must sum to 100"));
     }
 
-    let mut slots: Vec<String> = Vec::new();
-    let mut credits = [0i32; 3];
-    let mut next = [0usize; 3];
-    for _ in 0..100 {
-        for (credit, weight) in credits.iter_mut().zip(weights) {
-            *credit += weight as i32;
-        }
-        let Some((protocol, _)) = (0..3)
-            .filter(|&i| !protocols[i].is_empty() && weights[i] > 0)
-            .map(|i| (i, credits[i]))
-            .max_by_key(|&(_, score)| score)
-        else {
-            break;
-        };
-        credits[protocol] -= 100;
-        let nodes = &protocols[protocol];
-        slots.push(nodes[next[protocol] % nodes.len()].clone());
-        next[protocol] += 1;
-        if credits == [0; 3] {
-            break;
+    let profiles_val = render_profiles(c, s)?;
+    let mut proxies = Vec::new();
+    let mut protocol_entries: [Vec<(String, u32)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut manual = Vec::new();
+
+    if let Some(arr) = profiles_val["profiles"].as_array() {
+        for item in arr {
+            let name = item["name"].as_str().unwrap_or("node");
+            let proxy = mihomo_node(name, &item["outbound"], None);
+            manual.push(name.to_owned());
+
+            let eligible = proxy["type"] == "vless"
+                && matches!(proxy["network"].as_str(), Some("xhttp" | "ws"))
+                && proxy["ws-opts"]["v2ray-http-upgrade"] != true;
+
+            if eligible {
+                let idx = if proxy["reality-opts"].is_object() {
+                    2
+                } else if proxy["network"] == "ws" {
+                    1
+                } else {
+                    0
+                };
+                let fp_weight = if idx == 0 {
+                    item["fingerprint"]
+                        .as_str()
+                        .and_then(|fp| c.clients.fingerprint_weights.get(fp).copied())
+                        .unwrap_or(1)
+                } else {
+                    1
+                };
+                protocol_entries[idx].push((name.to_owned(), fp_weight));
+            }
+            proxies.push(proxy);
         }
     }
+
+    let buckets = [
+        SwrrBucket {
+            protocol_weight: weights[0],
+            entries: std::mem::take(&mut protocol_entries[0]),
+        },
+        SwrrBucket {
+            protocol_weight: weights[1],
+            entries: std::mem::take(&mut protocol_entries[1]),
+        },
+        SwrrBucket {
+            protocol_weight: weights[2],
+            entries: std::mem::take(&mut protocol_entries[2]),
+        },
+    ];
+    let slots = schedule_2d_gcd_swrr(&buckets, SWRR_MAX_PERIOD);
 
     let health_url = if let Some(portal) = browser_login {
         format!("{}/", portal.trim_end_matches('/'))
@@ -457,9 +681,17 @@ pub fn mihomo_weighted_yaml(
         });
     }
 
-    serde_json::to_vec_pretty(&profile).map_err(|e| {
-        DomainError::new(ErrorCode::Internal, "encode mihomo weighted YAML").with_source(e)
-    })
+    Ok(profile)
+}
+
+/// Complete Clash/Mihomo YAML 1.2 subscription profile with exact 2D-GCD-SWRR load-balancing.
+pub fn mihomo_weighted_yaml(
+    c: &Config,
+    s: &Secrets,
+    browser_login: Option<&str>,
+) -> Result<Vec<u8>, DomainError> {
+    let profile = mihomo_weighted_doc(c, s, browser_login)?;
+    Ok(json_to_yaml(&profile).into_bytes())
 }
 
 pub fn render_qr_svg(payload: &str) -> Result<String, DomainError> {
@@ -592,7 +824,14 @@ mod tests {
         }
 
         let yaml_bytes = mihomo_proxies_yaml(&cfg, &secrets).unwrap();
-        let doc: Value = serde_json::from_slice(&yaml_bytes).unwrap();
+        let yaml_str = std::str::from_utf8(&yaml_bytes).unwrap();
+        assert!(
+            yaml_str.starts_with("proxies:\n"),
+            "mihomo_proxies_yaml must emit structured YAML (not JSON), got: {yaml_str}"
+        );
+        assert!(!yaml_str.trim_start().starts_with('{'));
+
+        let doc = mihomo_proxies_doc(&cfg, &secrets).unwrap();
         let proxies = doc["proxies"].as_array().unwrap();
 
         let xhttp = proxies
@@ -620,7 +859,15 @@ mod tests {
         assert!(!proxies.iter().any(|p| p["name"] == "reality-firefox"));
 
         let weighted_bytes = mihomo_weighted_yaml(&cfg, &secrets, None).unwrap();
-        let weighted: Value = serde_json::from_slice(&weighted_bytes).unwrap();
+        let weighted_yaml = std::str::from_utf8(&weighted_bytes).unwrap();
+        assert!(
+            !weighted_yaml.trim_start().starts_with('{'),
+            "mihomo_weighted_yaml must emit pure block YAML, not pretty-printed JSON"
+        );
+        assert!(weighted_yaml.contains("proxy-groups:\n"));
+        assert!(weighted_yaml.contains("strategy: round-robin"));
+
+        let weighted = mihomo_weighted_doc(&cfg, &secrets, None).unwrap();
         assert_eq!(weighted["mode"], "rule");
         assert_eq!(weighted["proxy-groups"][0]["name"], "nodectl");
         assert_eq!(weighted["proxy-groups"][1]["type"], "load-balance");
@@ -630,7 +877,8 @@ mod tests {
     fn emits_vless_encryption_and_vision_flow_when_enabled() {
         let (cfg, secrets) = sample_config(true);
         let yaml_bytes = mihomo_proxies_yaml(&cfg, &secrets).unwrap();
-        let doc: Value = serde_json::from_slice(&yaml_bytes).unwrap();
+        assert!(std::str::from_utf8(&yaml_bytes).unwrap().starts_with("proxies:\n"));
+        let doc = mihomo_proxies_doc(&cfg, &secrets).unwrap();
         let xhttp = doc["proxies"]
             .as_array()
             .unwrap()
@@ -644,5 +892,148 @@ mod tests {
                 .starts_with("mlkem768x25519plus.native.0rtt.")
         );
         assert_eq!(xhttp["flow"], "xtls-rprx-vision");
+    }
+
+    #[test]
+    fn swrr_2d_gcd_dmit_80_15_5_x_5_3_2_1_yields_exact_period_220_and_sub_one_discrepancy() {
+        let (mut cfg, secrets) = sample_config(false);
+        cfg.clients.fingerprint_weights = BTreeMap::from([
+            ("chrome".into(), 5),
+            ("firefox".into(), 3),
+            ("ios".into(), 2),
+            ("qq".into(), 1),
+        ]);
+        let doc = mihomo_weighted_doc(&cfg, &secrets, None).unwrap();
+        let slots: Vec<String> = doc["proxy-groups"][1]["proxies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+
+        // Raw weights: 400, 240, 160, 80, 165, 55 -> GCD = 5 -> 80 + 48 + 32 + 16 + 33 + 11 = 220.
+        assert_eq!(slots.len(), 220);
+
+        let expected = BTreeMap::from([
+            ("xhttp-chrome", 80usize),
+            ("xhttp-firefox", 48),
+            ("xhttp-ios", 32),
+            ("xhttp-qq", 16),
+            ("ws", 33),
+            ("reality", 11),
+        ]);
+        for (&id, &exp_count) in &expected {
+            let actual = slots.iter().filter(|s| s.as_str() == id).count();
+            assert_eq!(actual, exp_count, "exact slot count mismatch for {id}");
+        }
+
+        // Verify prefix discrepancy `|count_k(t) - t * w_k / P| < 1.0` across all prefixes 1..=220.
+        let p = slots.len() as f64;
+        let mut counts: BTreeMap<&str, usize> = expected.keys().map(|&k| (k, 0usize)).collect();
+        for (step_idx, chosen) in slots.iter().enumerate() {
+            let t = (step_idx + 1) as f64;
+            *counts.get_mut(chosen.as_str()).unwrap() += 1;
+            for (&id, &w) in &expected {
+                let ideal = t * (w as f64) / p;
+                let diff = (counts[id] as f64 - ideal).abs();
+                assert!(
+                    diff < 1.0,
+                    "prefix discrepancy >= 1.0 at step {}: id={id}, actual={}, ideal={ideal:.4}, diff={diff:.4}",
+                    step_idx + 1,
+                    counts[id]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn swrr_2d_gcd_filters_empty_buckets_with_zero_credit_leak() {
+        let buckets = [
+            SwrrBucket {
+                protocol_weight: 80,
+                entries: Vec::new(), // Empty bucket must NOT leak 80 credits per tick!
+            },
+            SwrrBucket {
+                protocol_weight: 15,
+                entries: vec![("ws".into(), 1), ("dead-zero".into(), 0)],
+            },
+            SwrrBucket {
+                protocol_weight: 5,
+                entries: vec![("reality".into(), 1)],
+            },
+        ];
+        let slots = schedule_2d_gcd_swrr(&buckets, SWRR_MAX_PERIOD);
+        // 15 : 5 reduced by GCD 5 -> exact period 4 (3 ws, 1 reality).
+        assert_eq!(slots.len(), 4);
+        assert_eq!(slots.iter().filter(|s| s.as_str() == "ws").count(), 3);
+        assert_eq!(slots.iter().filter(|s| s.as_str() == "reality").count(), 1);
+    }
+
+    #[test]
+    fn swrr_2d_gcd_apportions_prime_weights_exceeding_256_with_min_one_floor() {
+        let buckets = [
+            SwrrBucket {
+                protocol_weight: 997,
+                entries: vec![("alpha".into(), 1)],
+            },
+            SwrrBucket {
+                protocol_weight: 101,
+                entries: vec![("beta".into(), 1)],
+            },
+            SwrrBucket {
+                protocol_weight: 1,
+                entries: vec![("tiny".into(), 1)],
+            },
+        ];
+        // Raw total = 1099 (coprime, > 256). Must cap at <= 256 while guaranteeing `tiny >= 1`.
+        let slots = schedule_2d_gcd_swrr(&buckets, SWRR_MAX_PERIOD);
+        assert!(slots.len() <= 256 && !slots.is_empty());
+        let alpha = slots.iter().filter(|s| s.as_str() == "alpha").count();
+        let beta = slots.iter().filter(|s| s.as_str() == "beta").count();
+        let tiny = slots.iter().filter(|s| s.as_str() == "tiny").count();
+        assert!(tiny >= 1, "active positive-weight entry must get >= 1 slot");
+        assert!(alpha > beta && beta > tiny);
+
+        // Balanced prime weights [101, 103, 107] (sum 311 > 256) -> exact Hamilton [83, 85, 88], sum 256.
+        let prime_buckets = [
+            SwrrBucket {
+                protocol_weight: 101,
+                entries: vec![("p1".into(), 1)],
+            },
+            SwrrBucket {
+                protocol_weight: 103,
+                entries: vec![("p2".into(), 1)],
+            },
+            SwrrBucket {
+                protocol_weight: 107,
+                entries: vec![("p3".into(), 1)],
+            },
+        ];
+        let prime_slots = schedule_2d_gcd_swrr(&prime_buckets, SWRR_MAX_PERIOD);
+        assert_eq!(prime_slots.len(), 256);
+        assert_eq!(prime_slots.iter().filter(|s| s.as_str() == "p1").count(), 83);
+        assert_eq!(prime_slots.iter().filter(|s| s.as_str() == "p2").count(), 85);
+        assert_eq!(prime_slots.iter().filter(|s| s.as_str() == "p3").count(), 88);
+    }
+
+    #[test]
+    fn swrr_2d_gcd_breaks_ties_by_lexicographically_smallest_canonical_id() {
+        let forward = [
+            SwrrBucket {
+                protocol_weight: 10,
+                entries: vec![("zeta".into(), 1), ("alpha".into(), 1), ("mu".into(), 1)],
+            },
+        ];
+        let reversed = [
+            SwrrBucket {
+                protocol_weight: 10,
+                entries: vec![("alpha".into(), 1), ("mu".into(), 1), ("zeta".into(), 1)],
+            },
+        ];
+        let slots_a = schedule_2d_gcd_swrr(&forward, SWRR_MAX_PERIOD);
+        let slots_b = schedule_2d_gcd_swrr(&reversed, SWRR_MAX_PERIOD);
+        // Equal weights [1, 1, 1] must pick "alpha", then "mu", then "zeta" (never reverse max_by_key "zeta"!).
+        assert_eq!(slots_a, vec!["alpha", "mu", "zeta"]);
+        assert_eq!(slots_a, slots_b);
     }
 }

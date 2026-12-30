@@ -1,5 +1,5 @@
 use crate::{
-    auth::AdminAuth,
+    auth::{AdminAuth, with_task_client_ip},
     blocking::BlockingPool,
     extractors::{extract_session_id, verify_origin},
     http_policy::{MAX_API_BODY_BYTES, error_response, security_headers},
@@ -385,7 +385,7 @@ async fn peer_forward_middleware(
     let method_str = method.as_str().to_owned();
     let res = http
         .blocking
-        .run(move || {
+        .run_peer(move || {
             let body_slice = (!body_bytes.is_empty()).then_some(body_bytes.as_ref());
             forwarder.forward_with_query(
                 peer_id,
@@ -412,7 +412,23 @@ async fn peer_forward_middleware(
     }
 }
 
-/// Normalize HTTP/2 `:authority` into a `Host` header when `Host` is absent.
+fn extract_client_ip(headers: &HeaderMap) -> Option<std::net::IpAddr> {
+    if let Some(real_ip) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<std::net::IpAddr>().ok())
+    {
+        return Some(real_ip);
+    }
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .and_then(|s| s.trim().parse::<std::net::IpAddr>().ok())
+}
+
+/// Normalize HTTP/2 `:authority` into a `Host` header when `Host` is absent, and scope
+/// the request's client IP into task-local context for per-IP unauthenticated login rate limiting.
 async fn normalize_h2_host(mut req: Request, next: Next) -> Response {
     if !req.headers().contains_key(header::HOST)
         && let Some(authority) = req.uri().authority()
@@ -420,7 +436,8 @@ async fn normalize_h2_host(mut req: Request, next: Next) -> Response {
     {
         req.headers_mut().insert(header::HOST, val);
     }
-    next.run(req).await
+    let client_ip = extract_client_ip(req.headers());
+    with_task_client_ip(client_ip, next.run(req)).await
 }
 
 fn static_content_type(path: &Path) -> &'static str {
@@ -488,6 +505,21 @@ fn static_security_headers(headers: &mut HeaderMap, csp: Option<&HeaderValue>, i
     }
 }
 
+fn load_static_console_asset(
+    root: PathBuf,
+    rel: String,
+) -> Result<(PathBuf, Vec<u8>), DomainError> {
+    let mut target = root.join(&rel);
+    if rel.is_empty() || target.is_dir() || !target.is_file() {
+        target = root.join("200.html");
+        if !target.is_file() {
+            target = root.join("index.html");
+        }
+    }
+    let bytes = std::fs::read(&target).map_err(|e| DomainError::io("read static asset", e))?;
+    Ok((target, bytes))
+}
+
 async fn handle_static_console(State(http): State<Arc<HttpRuntime>>, req: Request) -> Response {
     let Some(root) = http.static_dir.clone() else {
         return StatusCode::NOT_FOUND.into_response();
@@ -500,7 +532,6 @@ async fn handle_static_console(State(http): State<Arc<HttpRuntime>>, req: Reques
         .unwrap_or("")
         .trim_start_matches('/')
         .to_owned();
-    let mut target = root.join(&rel);
     if !rel.is_empty()
         && !rel
             .split('/')
@@ -511,17 +542,7 @@ async fn handle_static_console(State(http): State<Arc<HttpRuntime>>, req: Reques
     let csp = http.static_csp.clone();
     let read_res = http
         .blocking
-        .run(move || {
-            if rel.is_empty() || target.is_dir() || !target.is_file() {
-                target = root.join("200.html");
-                if !target.is_file() {
-                    target = root.join("index.html");
-                }
-            }
-            let bytes =
-                std::fs::read(&target).map_err(|e| DomainError::io("read static asset", e))?;
-            Ok((target, bytes))
-        })
+        .run_static(move || load_static_console_asset(root, rel))
         .await;
 
     match read_res {

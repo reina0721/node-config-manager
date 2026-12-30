@@ -9,7 +9,8 @@
 pub mod transaction;
 
 pub use transaction::{
-    Applied, ApplyHooks, Checked, Committed, Prepared, RecoveryReport, ReferenceClient,
-    Transaction, discover_release_units, is_bootstrap_admin_holding_443,
-    optional_unit_missing_reason, recover_interrupted, run_renew_hooks,
+    Applied, ApplyHooks, ArtifactImpactPlan, Checked, Committed, ImpactAction, Prepared,
+    RecoveryReport, ReferenceClient, Transaction, compute_artifact_impact_plan,
+    discover_release_units, is_bootstrap_admin_holding_443, optional_unit_missing_reason,
+    reconcile_host_to_release, recover_interrupted, run_renew_hooks, topo_sort_units,
 };

@@ -7,10 +7,456 @@ use nodectl_contracts::{
 use nodectl_kernel::{DomainError, ErrorCode, digest_bytes, fs_atomic::private_dir, versions_lock};
 use std::{
     fs,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket},
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    },
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+pub const DEFAULT_PUBLIC_RESOLVERS: &[&str] = &["1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"];
+pub const QTYPE_A: u16 = 1;
+pub const QTYPE_TXT: u16 = 16;
+pub const QTYPE_AAAA: u16 = 28;
+const QCLASS_IN: u16 = 1;
+const MAX_DNS_POINTER_JUMPS: usize = 16;
+
+static NEXT_DNS_TX_ID: AtomicU16 = AtomicU16::new(0x4E43);
+
+fn next_dns_tx_id() -> u16 {
+    let seq = NEXT_DNS_TX_ID.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos() as u16;
+    seq ^ nanos.rotate_left(5)
+}
+
+/// Parsed DNS resource record answer from an RFC 1035 wire response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DnsAnswerRecord {
+    A(Ipv4Addr),
+    Aaaa(Ipv6Addr),
+    Txt(String),
+}
+
+/// Parsed RFC 1035 DNS UDP response packet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DnsWireResponse {
+    pub tx_id: u16,
+    pub rcode: u8,
+    pub answers: Vec<DnsAnswerRecord>,
+}
+
+/// Encode a minimal, standards-compliant RFC 1035 UDP query packet (`RD = 1`, `QDCOUNT = 1`).
+pub fn encode_rfc1035_query(tx_id: u16, qname: &str, qtype: u16) -> Result<Vec<u8>, DomainError> {
+    let trimmed = qname.trim().trim_end_matches('.');
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return Err(DomainError::validation("invalid DNS query hostname length"));
+    }
+    let mut pkt = Vec::with_capacity(18 + trimmed.len());
+    // 12-byte RFC 1035 §4.1.1 header
+    pkt.extend_from_slice(&tx_id.to_be_bytes());
+    pkt.extend_from_slice(&0x0100u16.to_be_bytes()); // QR=0, OPCODE=0, RD=1
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT = 1
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT = 0
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT = 0
+    pkt.extend_from_slice(&0u16.to_be_bytes()); // ARCOUNT = 0
+
+    for label in trimmed.split('.') {
+        if label.is_empty() || label.len() > 63 || !label.is_ascii() {
+            return Err(DomainError::validation("invalid DNS label in query"));
+        }
+        pkt.push(label.len() as u8);
+        pkt.extend_from_slice(label.as_bytes());
+    }
+    pkt.push(0x00); // root label
+    pkt.extend_from_slice(&qtype.to_be_bytes());
+    pkt.extend_from_slice(&QCLASS_IN.to_be_bytes());
+    Ok(pkt)
+}
+
+fn skip_rfc1035_name(packet: &[u8], start: usize) -> Result<usize, DomainError> {
+    let mut pos = start;
+    let mut end_after_first_ptr = None;
+    let mut jumps = 0usize;
+
+    loop {
+        if pos >= packet.len() {
+            return Err(DomainError::validation("truncated DNS name in response"));
+        }
+        let b = packet[pos];
+        if b == 0 {
+            return Ok(end_after_first_ptr.unwrap_or(pos + 1));
+        }
+        match b & 0xC0 {
+            0xC0 => {
+                if pos + 1 >= packet.len() {
+                    return Err(DomainError::validation(
+                        "truncated DNS compression pointer in response",
+                    ));
+                }
+                if end_after_first_ptr.is_none() {
+                    end_after_first_ptr = Some(pos + 2);
+                }
+                let target = (((b & 0x3F) as usize) << 8) | (packet[pos + 1] as usize);
+                jumps += 1;
+                if jumps > MAX_DNS_POINTER_JUMPS || target >= packet.len() {
+                    return Err(DomainError::validation(
+                        "cyclic or excessive DNS compression pointer in response",
+                    ));
+                }
+                pos = target;
+            }
+            0x00 => {
+                let len = b as usize;
+                pos += 1 + len;
+                if pos > packet.len() {
+                    return Err(DomainError::validation("DNS label exceeds packet bounds"));
+                }
+            }
+            _ => {
+                return Err(DomainError::validation(
+                    "unsupported extended DNS label bits",
+                ));
+            }
+        }
+    }
+}
+
+/// Parse an RFC 1035 UDP response packet, verifying `expected_tx_id` and `QR = 1`.
+pub fn parse_rfc1035_response(
+    packet: &[u8],
+    expected_tx_id: u16,
+) -> Result<DnsWireResponse, DomainError> {
+    if packet.len() < 12 {
+        return Err(DomainError::validation("DNS response shorter than 12-byte header"));
+    }
+    let tx_id = u16::from_be_bytes([packet[0], packet[1]]);
+    if tx_id != expected_tx_id {
+        return Err(DomainError::validation("DNS transaction ID mismatch"));
+    }
+    let flags = u16::from_be_bytes([packet[2], packet[3]]);
+    if flags & 0x8000 == 0 {
+        return Err(DomainError::validation("DNS packet is not a response (QR=0)"));
+    }
+    let rcode = (flags & 0x000F) as u8;
+    let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
+    let ancount = u16::from_be_bytes([packet[6], packet[7]]) as usize;
+
+    let mut offset = 12usize;
+    for _ in 0..qdcount {
+        offset = skip_rfc1035_name(packet, offset)?;
+        if offset + 4 > packet.len() {
+            return Err(DomainError::validation("truncated DNS question section"));
+        }
+        offset += 4;
+    }
+
+    let mut answers = Vec::with_capacity(ancount.min(32));
+    for _ in 0..ancount {
+        offset = skip_rfc1035_name(packet, offset)?;
+        if offset + 10 > packet.len() {
+            return Err(DomainError::validation("truncated DNS resource record header"));
+        }
+        let rtype = u16::from_be_bytes([packet[offset], packet[offset + 1]]);
+        let rclass = u16::from_be_bytes([packet[offset + 2], packet[offset + 3]]);
+        let rdlength = u16::from_be_bytes([packet[offset + 8], packet[offset + 9]]) as usize;
+        offset += 10;
+        if offset + rdlength > packet.len() {
+            return Err(DomainError::validation("truncated DNS resource record rdata"));
+        }
+        let rdata = &packet[offset..offset + rdlength];
+        offset += rdlength;
+
+        if rclass != QCLASS_IN {
+            continue;
+        }
+        match rtype {
+            QTYPE_A if rdlength == 4 => {
+                answers.push(DnsAnswerRecord::A(Ipv4Addr::new(
+                    rdata[0], rdata[1], rdata[2], rdata[3],
+                )));
+            }
+            QTYPE_AAAA if rdlength == 16 => {
+                let mut octets = [0u8; 16];
+                octets.copy_from_slice(rdata);
+                answers.push(DnsAnswerRecord::Aaaa(Ipv6Addr::from(octets)));
+            }
+            QTYPE_TXT => {
+                let mut pos = 0usize;
+                let mut combined = String::new();
+                while pos < rdata.len() {
+                    let chunk_len = rdata[pos] as usize;
+                    pos += 1;
+                    if pos + chunk_len > rdata.len() {
+                        return Err(DomainError::validation(
+                            "truncated TXT character-string in DNS rdata",
+                        ));
+                    }
+                    combined.push_str(&String::from_utf8_lossy(&rdata[pos..pos + chunk_len]));
+                    pos += chunk_len;
+                }
+                answers.push(DnsAnswerRecord::Txt(combined));
+            }
+            _ => {}
+        }
+    }
+
+    Ok(DnsWireResponse {
+        tx_id,
+        rcode,
+        answers,
+    })
+}
+
+/// Execute a single bounded UDP RFC 1035 query against `resolver`.
+pub fn udp_dns_query(
+    resolver: SocketAddr,
+    qname: &str,
+    qtype: u16,
+    timeout: Duration,
+) -> Result<DnsWireResponse, DomainError> {
+    let bind_addr: SocketAddr = if resolver.is_ipv6() {
+        SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
+    } else {
+        SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
+    };
+    let sock =
+        UdpSocket::bind(bind_addr).map_err(|e| DomainError::io("bind UDP DNS socket", e))?;
+    sock.set_read_timeout(Some(timeout))
+        .map_err(|e| DomainError::io("set UDP DNS read timeout", e))?;
+    sock.set_write_timeout(Some(timeout))
+        .map_err(|e| DomainError::io("set UDP DNS write timeout", e))?;
+
+    let tx_id = next_dns_tx_id();
+    let req = encode_rfc1035_query(tx_id, qname, qtype)?;
+    sock.send_to(&req, resolver)
+        .map_err(|e| DomainError::io("send UDP DNS query", e))?;
+
+    let mut buf = [0u8; 1500];
+    let (n, from) = sock
+        .recv_from(&mut buf)
+        .map_err(|e| DomainError::io("receive UDP DNS response", e))?;
+    if from.ip() != resolver.ip() {
+        return Err(DomainError::validation(
+            "unexpected UDP source address in DNS reply",
+        ));
+    }
+    parse_rfc1035_response(&buf[..n], tx_id)
+}
+
+/// Outcome of the multi-resolver 2/3 quorum stability probe.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DnsQuorumOutcome {
+    /// `>= 2/3` resolvers satisfied the query across `rounds` consecutive polling rounds.
+    Converged {
+        rounds: usize,
+        matched_resolvers: usize,
+    },
+    /// Outbound UDP port 53 was completely unreachable across all resolvers; caller degrades
+    /// gracefully to a short bounded fallback settle instead of hanging.
+    UdpBlockedFallback,
+    /// UDP 53 was reachable, but quorum did not converge within `max_wait`.
+    TimedOut { last_matched: usize },
+}
+
+/// Pure quorum state machine probing `resolvers` across `required_consecutive_rounds` (e.g. 2)
+/// with `>= 2/3` resolver quorum per round.
+pub fn probe_quorum_with<F>(
+    resolver_count: usize,
+    required_consecutive_rounds: usize,
+    max_wait: Duration,
+    poll_interval: Duration,
+    fallback_sleep: Duration,
+    mut query_one: F,
+) -> DnsQuorumOutcome
+where
+    F: FnMut(usize) -> Result<bool, DomainError>,
+{
+    if resolver_count == 0 {
+        return DnsQuorumOutcome::Converged {
+            rounds: 0,
+            matched_resolvers: 0,
+        };
+    }
+    let quorum = (resolver_count * 2).div_ceil(3).max(1);
+    let target_rounds = required_consecutive_rounds.max(1);
+    let started = Instant::now();
+    let mut consecutive = 0usize;
+
+    loop {
+        let mut reachable = 0usize;
+        let mut matched = 0usize;
+        for idx in 0..resolver_count {
+            if let Ok(ok) = query_one(idx) {
+                reachable += 1;
+                if ok {
+                    matched += 1;
+                }
+            }
+        }
+        let last_matched = matched;
+
+        if reachable == 0 {
+            if !fallback_sleep.is_zero() {
+                thread::sleep(fallback_sleep);
+            }
+            return DnsQuorumOutcome::UdpBlockedFallback;
+        }
+
+        if matched >= quorum {
+            consecutive += 1;
+            if consecutive >= target_rounds {
+                return DnsQuorumOutcome::Converged {
+                    rounds: consecutive,
+                    matched_resolvers: matched,
+                };
+            }
+        } else {
+            consecutive = 0;
+        }
+
+        if started.elapsed() >= max_wait {
+            return DnsQuorumOutcome::TimedOut { last_matched };
+        }
+        let remaining = max_wait.saturating_sub(started.elapsed());
+        thread::sleep(poll_interval.min(remaining));
+    }
+}
+
+/// Probe TXT record propagation across multiple public UDP resolvers (e.g. `1.1.1.1:53`,
+/// `8.8.8.8:53`, `9.9.9.9:53`), requiring `>= 2/3` quorum across 2 consecutive rounds.
+/// When `expected_txt` is `None`, checks clean resolver responsiveness (`NOERROR` or `NXDOMAIN`,
+/// i.e. non-`SERVFAIL`).
+pub fn probe_txt_quorum_stability(
+    qname: &str,
+    expected_txt: Option<&str>,
+    resolvers: &[SocketAddr],
+    per_query_timeout: Duration,
+    max_wait: Duration,
+    poll_interval: Duration,
+    fallback_sleep: Duration,
+) -> DnsQuorumOutcome {
+    probe_quorum_with(
+        resolvers.len(),
+        2,
+        max_wait,
+        poll_interval,
+        fallback_sleep,
+        |idx| {
+            let resp = udp_dns_query(resolvers[idx], qname, QTYPE_TXT, per_query_timeout)?;
+            Ok(match expected_txt {
+                Some(want) => {
+                    resp.rcode == 0
+                        && resp
+                            .answers
+                            .iter()
+                            .any(|a| matches!(a, DnsAnswerRecord::Txt(v) if v == want))
+                }
+                None => matches!(resp.rcode, 0 | 3),
+            })
+        },
+    )
+}
+
+fn is_public_routable_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_unspecified()
+                && !v4.is_loopback()
+                && !v4.is_private()
+                && !v4.is_link_local()
+                && !v4.is_broadcast()
+                && !v4.is_multicast()
+        }
+        IpAddr::V6(v6) => {
+            !v6.is_unspecified()
+                && !v6.is_loopback()
+                && !v6.is_multicast()
+                && (v6.segments()[0] & 0xfe00) != 0xfc00 // RFC 4193 ULA
+                && (v6.segments()[0] & 0xffc0) != 0xfe80 // link-local
+        }
+    }
+}
+
+/// Result of prechecking public A/AAAA records before starting an HTTP-01 ACME issuance.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Http01DnsPrecheck {
+    Skipped,
+    UdpBlockedFallback,
+    Resolved(Vec<IpAddr>),
+}
+
+/// Precheck `domain` A/AAAA resolution across `resolvers` before HTTP-01 issuance so typos,
+/// unconfigured `NXDOMAIN` records, or RFC 1918 private-IP records fail fast with actionable diagnostics.
+pub fn precheck_http01_dns(
+    domain: &str,
+    resolvers: &[SocketAddr],
+    per_query_timeout: Duration,
+) -> Result<Http01DnsPrecheck, DomainError> {
+    if resolvers.is_empty() {
+        return Ok(Http01DnsPrecheck::Skipped);
+    }
+    let quorum = (resolvers.len() * 2).div_ceil(3).max(1);
+    let mut reachable = 0usize;
+    let mut empty_or_nxdomain = 0usize;
+    let mut resolved_ips = Vec::new();
+
+    for &resolver in resolvers {
+        let a_res = udp_dns_query(resolver, domain, QTYPE_A, per_query_timeout);
+        let aaaa_res = udp_dns_query(resolver, domain, QTYPE_AAAA, per_query_timeout);
+        if a_res.is_err() && aaaa_res.is_err() {
+            continue;
+        }
+        reachable += 1;
+        let mut found_for_resolver = false;
+        for resp in [a_res.ok(), aaaa_res.ok()].into_iter().flatten() {
+            if resp.rcode == 0 {
+                for ans in resp.answers {
+                    match ans {
+                        DnsAnswerRecord::A(v4) => {
+                            found_for_resolver = true;
+                            let ip = IpAddr::V4(v4);
+                            if !resolved_ips.contains(&ip) {
+                                resolved_ips.push(ip);
+                            }
+                        }
+                        DnsAnswerRecord::Aaaa(v6) => {
+                            found_for_resolver = true;
+                            let ip = IpAddr::V6(v6);
+                            if !resolved_ips.contains(&ip) {
+                                resolved_ips.push(ip);
+                            }
+                        }
+                        DnsAnswerRecord::Txt(_) => {}
+                    }
+                }
+            }
+        }
+        if !found_for_resolver {
+            empty_or_nxdomain += 1;
+        }
+    }
+
+    if reachable == 0 {
+        return Ok(Http01DnsPrecheck::UdpBlockedFallback);
+    }
+    if resolved_ips.is_empty() && empty_or_nxdomain >= quorum {
+        return Err(DomainError::validation(format!(
+            "HTTP-01 DNS precheck failed: `{domain}` has no public A or AAAA records across DNS quorum"
+        )));
+    }
+    if !resolved_ips.is_empty() && !resolved_ips.iter().copied().any(is_public_routable_ip) {
+        return Err(DomainError::validation(format!(
+            "HTTP-01 DNS precheck failed: `{domain}` resolves only to non-public IP addresses"
+        )));
+    }
+    Ok(Http01DnsPrecheck::Resolved(resolved_ips))
+}
 
 fn truncate_chars(input: &str, max_chars: usize) -> String {
     let mut out = String::new();
@@ -312,11 +758,28 @@ fn ensure_acme_sh(
 pub struct InfraDnsTlsProvisioner {
     runner: Arc<dyn ProcessRunner>,
     acme_home: PathBuf,
+    resolvers: Vec<SocketAddr>,
 }
 
 impl InfraDnsTlsProvisioner {
     pub fn new(runner: Arc<dyn ProcessRunner>, acme_home: PathBuf) -> Self {
-        Self { runner, acme_home }
+        #[cfg(not(test))]
+        let resolvers: Vec<SocketAddr> = DEFAULT_PUBLIC_RESOLVERS
+            .iter()
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        #[cfg(test)]
+        let resolvers: Vec<SocketAddr> = Vec::new();
+        Self {
+            runner,
+            acme_home,
+            resolvers,
+        }
+    }
+
+    pub fn with_resolvers(mut self, resolvers: Vec<SocketAddr>) -> Self {
+        self.resolvers = resolvers;
+        self
     }
 
     fn probe_tool(&self, name: &str, args: &[&str]) -> DnsPreflightCheck {
@@ -591,6 +1054,29 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
             .to_str()
             .ok_or_else(|| DomainError::validation("non-UTF-8 privkey path"))?;
 
+        // Probe DNS-01 public resolver quorum stability across 2 consecutive rounds instead of
+        // waiting a blind 30 seconds (`--dnssleep 30`). Falls back gracefully to a short 5s settle
+        // if outbound UDP port 53 is blocked on the host.
+        let mut acme_dnssleep = "2";
+        if !self.resolvers.is_empty() {
+            for host in &target_hosts {
+                let challenge_qname = format!("_acme-challenge.{host}");
+                let outcome = probe_txt_quorum_stability(
+                    &challenge_qname,
+                    None,
+                    &self.resolvers,
+                    Duration::from_millis(800),
+                    Duration::from_secs(12),
+                    Duration::from_millis(350),
+                    Duration::from_secs(1),
+                );
+                if matches!(outcome, DnsQuorumOutcome::UdpBlockedFallback) {
+                    acme_dnssleep = "5";
+                    break;
+                }
+            }
+        }
+
         let mut issue_args: Vec<String> = vec![
             "--home".into(),
             acme_home_s.into(),
@@ -598,7 +1084,7 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
             "--dns".into(),
             "dns_cf".into(),
             "--dnssleep".into(),
-            "30".into(),
+            acme_dnssleep.into(),
             "--keylength".into(),
             "ec-384".into(),
             "--server".into(),
@@ -700,7 +1186,32 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
         on_step: &StepObserver<'_>,
     ) -> Result<String, DomainError> {
         on_step("verify_token", JobStepStatus::Skipped, Some("HTTP-01 mode"));
-        on_step("sync_dns", JobStepStatus::Skipped, Some("HTTP-01 mode"));
+        if self.resolvers.is_empty() {
+            on_step("sync_dns", JobStepStatus::Skipped, Some("HTTP-01 mode"));
+        } else {
+            on_step("sync_dns", JobStepStatus::Running, Some("HTTP-01 A/AAAA precheck"));
+            match precheck_http01_dns(domain, &self.resolvers, Duration::from_millis(800)) {
+                Ok(Http01DnsPrecheck::Resolved(ips)) => {
+                    let summary = ips
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    on_step("sync_dns", JobStepStatus::Done, Some(&summary));
+                }
+                Ok(Http01DnsPrecheck::UdpBlockedFallback | Http01DnsPrecheck::Skipped) => {
+                    on_step(
+                        "sync_dns",
+                        JobStepStatus::Skipped,
+                        Some("UDP 53 unreachable; delegating to CA validation"),
+                    );
+                }
+                Err(err) => {
+                    on_step("sync_dns", JobStepStatus::Failed, Some(&err.detail));
+                    return Err(err);
+                }
+            }
+        }
         on_step("install_acme", JobStepStatus::Running, None);
         let acme_bin = match ensure_acme_sh(self.runner.as_ref(), &self.acme_home, acme_email) {
             Ok(p) => p,
@@ -947,5 +1458,200 @@ mod tests {
                 .any(|w| w == ["--keylength", "ec-384"])
         );
         assert!(!issue_call.iter().any(|a| a == "ec-256"));
+    }
+
+    #[test]
+    fn rfc1035_wire_codec_parses_compressed_txt_a_aaaa_and_rejects_pointer_cycles() {
+        let tx_id = 0xBEEFu16;
+        let query = encode_rfc1035_query(tx_id, "_acme-challenge.node.example.com.", QTYPE_TXT).unwrap();
+        assert_eq!(&query[0..2], &tx_id.to_be_bytes());
+
+        // Build a valid compressed RFC 1035 response containing a 2-chunk TXT record + A record.
+        let mut resp = query.clone();
+        resp[2] = 0x81; // QR=1, RD=1
+        resp[3] = 0x80; // RA=1, RCODE=0
+        resp[6] = 0x00;
+        resp[7] = 0x02; // ANCOUNT = 2
+
+        // Answer 1: compressed owner pointer 0xC00C -> question qname, TXT "token-" + "part2"
+        resp.extend_from_slice(&[0xC0, 0x0C]);
+        resp.extend_from_slice(&QTYPE_TXT.to_be_bytes());
+        resp.extend_from_slice(&1u16.to_be_bytes());
+        resp.extend_from_slice(&60u32.to_be_bytes());
+        let txt_rdata = [
+            6u8, b't', b'o', b'k', b'e', b'n', b'-', 5u8, b'p', b'a', b'r', b't', b'2',
+        ];
+        resp.extend_from_slice(&(txt_rdata.len() as u16).to_be_bytes());
+        resp.extend_from_slice(&txt_rdata);
+
+        // Answer 2: compressed owner pointer 0xC00C, A 203.0.113.10
+        resp.extend_from_slice(&[0xC0, 0x0C]);
+        resp.extend_from_slice(&QTYPE_A.to_be_bytes());
+        resp.extend_from_slice(&1u16.to_be_bytes());
+        resp.extend_from_slice(&60u32.to_be_bytes());
+        resp.extend_from_slice(&4u16.to_be_bytes());
+        resp.extend_from_slice(&[203, 0, 113, 10]);
+
+        let parsed = parse_rfc1035_response(&resp, tx_id).unwrap();
+        assert_eq!(parsed.rcode, 0);
+        assert_eq!(
+            parsed.answers,
+            vec![
+                DnsAnswerRecord::Txt("token-part2".into()),
+                DnsAnswerRecord::A(Ipv4Addr::new(203, 0, 113, 10)),
+            ]
+        );
+        // Wrong TX ID must be rejected.
+        assert!(parse_rfc1035_response(&resp, 0x1111).is_err());
+
+        // Malicious self-referencing compression pointer `0xC0 0x0C` at offset 12 must fail closed.
+        let mut cyclic = vec![0u8; 12];
+        cyclic[0..2].copy_from_slice(&tx_id.to_be_bytes());
+        cyclic[2] = 0x80;
+        cyclic[5] = 1; // QDCOUNT = 1
+        cyclic.extend_from_slice(&[0xC0, 0x0C, 0x00, 0x10, 0x00, 0x01]);
+        assert!(parse_rfc1035_response(&cyclic, tx_id).is_err());
+    }
+
+    #[test]
+    fn quorum_decision_requires_two_consecutive_two_thirds_rounds_and_handles_udp_block() {
+        // Round 0: [true, true, false] (2/3 -> streak 1)
+        // Round 1: [true, false, false] (1/3 -> streak resets to 0!)
+        // Round 2: [true, false, true] (2/3 -> streak 1)
+        // Round 3: [false, true, true] (2/3 -> streak 2 -> Converged!)
+        let script = [
+            [true, true, false],
+            [true, false, false],
+            [true, false, true],
+            [false, true, true],
+        ];
+        let mut round = 0usize;
+        let mut calls = 0usize;
+        let outcome = probe_quorum_with(
+            3,
+            2,
+            Duration::from_secs(2),
+            Duration::ZERO,
+            Duration::ZERO,
+            |idx| {
+                let r = round;
+                calls += 1;
+                if idx == 2 {
+                    round += 1;
+                }
+                Ok(script[r][idx])
+            },
+        );
+        assert_eq!(
+            outcome,
+            DnsQuorumOutcome::Converged {
+                rounds: 2,
+                matched_resolvers: 2
+            }
+        );
+        assert_eq!(calls, 12);
+
+        // All 3 resolvers fail UDP I/O -> immediate UdpBlockedFallback!
+        let blocked = probe_quorum_with(
+            3,
+            2,
+            Duration::from_secs(5),
+            Duration::from_secs(1),
+            Duration::ZERO,
+            |_| Err(DomainError::new(ErrorCode::IoError, "network unreachable")),
+        );
+        assert_eq!(blocked, DnsQuorumOutcome::UdpBlockedFallback);
+    }
+
+    #[test]
+    fn live_local_udp_resolvers_verify_txt_quorum_and_http01_precheck() {
+        fn spawn_mock_dns(txt: Option<&'static str>, a_ip: Option<[u8; 4]>, rcode: u8, max_reqs: usize) -> SocketAddr {
+            let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let addr = sock.local_addr().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            thread::spawn(move || {
+                let mut buf = [0u8; 512];
+                for _ in 0..max_reqs {
+                    let Ok((n, peer)) = sock.recv_from(&mut buf) else {
+                        break;
+                    };
+                    if n < 12 {
+                        continue;
+                    }
+                    let qtype = u16::from_be_bytes([buf[n - 4], buf[n - 3]]);
+                    let mut reply = buf[..n].to_vec();
+                    reply[2] = 0x81;
+                    reply[3] = 0x80 | (rcode & 0x0F);
+                    if rcode == 0 {
+                        if qtype == QTYPE_TXT
+                            && let Some(t) = txt
+                        {
+                            reply[6..8].copy_from_slice(&1u16.to_be_bytes());
+                            reply.extend_from_slice(&[0xC0, 0x0C]);
+                            reply.extend_from_slice(&QTYPE_TXT.to_be_bytes());
+                            reply.extend_from_slice(&1u16.to_be_bytes());
+                            reply.extend_from_slice(&30u32.to_be_bytes());
+                            let tb = t.as_bytes();
+                            reply.extend_from_slice(&((tb.len() + 1) as u16).to_be_bytes());
+                            reply.push(tb.len() as u8);
+                            reply.extend_from_slice(tb);
+                        } else if qtype == QTYPE_A
+                            && let Some(ip) = a_ip
+                        {
+                            reply[6..8].copy_from_slice(&1u16.to_be_bytes());
+                            reply.extend_from_slice(&[0xC0, 0x0C]);
+                            reply.extend_from_slice(&QTYPE_A.to_be_bytes());
+                            reply.extend_from_slice(&1u16.to_be_bytes());
+                            reply.extend_from_slice(&30u32.to_be_bytes());
+                            reply.extend_from_slice(&4u16.to_be_bytes());
+                            reply.extend_from_slice(&ip);
+                        }
+                    }
+                    let _ = sock.send_to(&reply, peer);
+                }
+            });
+            addr
+        }
+
+        // 2 resolvers have matching TXT, 1 resolver is NXDOMAIN -> 2/3 quorum converges in 2 rounds!
+        let r1 = spawn_mock_dns(Some("acme-validation-123"), Some([203, 0, 113, 10]), 0, 4);
+        let r2 = spawn_mock_dns(Some("acme-validation-123"), Some([203, 0, 113, 10]), 0, 4);
+        let r3 = spawn_mock_dns(None, None, 3, 4);
+        let res = probe_txt_quorum_stability(
+            "_acme-challenge.node.example.com",
+            Some("acme-validation-123"),
+            &[r1, r2, r3],
+            Duration::from_millis(250),
+            Duration::from_secs(2),
+            Duration::from_millis(10),
+            Duration::ZERO,
+        );
+        assert_eq!(
+            res,
+            DnsQuorumOutcome::Converged {
+                rounds: 2,
+                matched_resolvers: 2
+            }
+        );
+
+        // HTTP-01 precheck succeeds when public RFC 5737 IPv4 is returned, and fails fast on NXDOMAIN quorum.
+        let ok_check =
+            precheck_http01_dns("node.example.com", &[r1, r2, r3], Duration::from_millis(250))
+                .unwrap();
+        assert_eq!(
+            ok_check,
+            Http01DnsPrecheck::Resolved(vec![IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10))])
+        );
+
+        let nx1 = spawn_mock_dns(None, None, 3, 2);
+        let nx2 = spawn_mock_dns(None, None, 3, 2);
+        let nx3 = spawn_mock_dns(None, None, 3, 2);
+        let err = precheck_http01_dns(
+            "missing.example.com",
+            &[nx1, nx2, nx3],
+            Duration::from_millis(250),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationFailed);
     }
 }

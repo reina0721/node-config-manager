@@ -21,9 +21,10 @@ pub mod platform;
 pub mod server;
 
 pub use auth::{
-    AdminAuth, SESSION_IDLE_TIMEOUT, SESSION_LIFETIME, SETUP_CLAIM_TTL, STEP_UP_LIFETIME, Session,
-    has_admin_account, issue_setup_claim, now_secs, reset_token, set_admin_account,
-    verify_admin_password_only, verify_password, verify_token,
+    AdminAuth, IpLoginRateLimiter, LOGIN_BUCKET_LRU_CAPACITY, SESSION_IDLE_TIMEOUT,
+    SESSION_LIFETIME, SETUP_CLAIM_TTL, STEP_UP_LIFETIME, Session, has_admin_account,
+    issue_setup_claim, now_secs, reset_token, set_admin_account, verify_admin_password_only,
+    verify_password, verify_token,
 };
 pub use blocking::BlockingPool;
 pub use extractors::{

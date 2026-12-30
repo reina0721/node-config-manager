@@ -10,4 +10,7 @@ pub mod release_store;
 
 pub use audit_log::{AuditEntry, AuditLog};
 pub use backup_store::{BackupSnapshot, BackupStore};
-pub use release_store::{Manifest, ReleaseStore};
+pub use release_store::{
+    Manifest, ReleaseStore, canonical_artifact_mode, compute_merkle_tree_digest,
+    compute_merkle_tree_digest_from_hashes,
+};

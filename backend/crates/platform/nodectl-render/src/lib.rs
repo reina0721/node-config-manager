@@ -12,11 +12,14 @@ pub mod external;
 pub mod release_ops;
 
 pub use client_export::{
-    json_to_yaml, mihomo_nodes, mihomo_proxies_yaml, mihomo_weighted_yaml, render_qr_svg,
+    SWRR_MAX_PERIOD, SwrrBucket, hamilton_apportion_min_one, json_to_yaml, mihomo_nodes,
+    mihomo_proxies_doc, mihomo_proxies_yaml, mihomo_weighted_doc, mihomo_weighted_yaml,
+    render_qr_svg, schedule_2d_gcd_swrr,
 };
 pub use engine::{
-    TEMPLATE_VERSION, render_files, render_operations, render_profiles, render_template,
-    render_xray,
+    TEMPLATE_VERSION, canonical_artifact_mode, compute_merkle_tree_digest,
+    compute_merkle_tree_digest_from_hashes, render_files, render_operations, render_profiles,
+    render_template, render_xray,
 };
 pub use release_ops::{
     ClientExportFormat, diff_release, export_clients, render_to_store, verify_release,

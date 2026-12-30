@@ -20,7 +20,7 @@ use nodectl_http::{
 };
 use nodectl_kernel::{DomainError, ErrorCode};
 use nodectl_render::{
-    json_to_yaml, mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles, render_qr_svg,
+    mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles, render_qr_svg,
 };
 use std::sync::Arc;
 use utoipa::OpenApi;
@@ -238,25 +238,25 @@ async fn handle_proxy_access_profile(
                 }
                 "mihomo" => {
                     let bytes = mihomo_proxies_yaml(validated.config(), &secrets)?;
-                    let val: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+                    let yaml = String::from_utf8(bytes).map_err(|e| {
                         DomainError::new(ErrorCode::Internal, "decode mihomo YAML").with_source(e)
                     })?;
                     (
                         format!("nodectl-device-{}.mihomo.yaml", id.simple()),
                         "application/yaml".to_owned(),
-                        json_to_yaml(&val),
+                        yaml,
                     )
                 }
                 "mihomo-weighted" => {
                     let bytes = mihomo_weighted_yaml(validated.config(), &secrets, None)?;
-                    let val: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+                    let yaml = String::from_utf8(bytes).map_err(|e| {
                         DomainError::new(ErrorCode::Internal, "decode mihomo weighted YAML")
                             .with_source(e)
                     })?;
                     (
                         format!("nodectl-device-{}.mihomo-weighted.yaml", id.simple()),
                         "application/yaml".to_owned(),
-                        json_to_yaml(&val),
+                        yaml,
                     )
                 }
                 other => {

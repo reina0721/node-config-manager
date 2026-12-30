@@ -823,6 +823,26 @@ impl HostProvisionerPort for HostProvisioner {
         self.install_host_file(&path, content.as_bytes(), 0o644)
     }
 
+    fn remove_systemd_unit(&self, unit_name: &str) -> Result<(), DomainError> {
+        if unit_name.contains('/') || unit_name.contains("..") || !unit_name.ends_with(".service") {
+            return Err(DomainError::validation("invalid systemd unit filename"));
+        }
+        let path = PathBuf::from("/etc/systemd/system").join(unit_name);
+        self.remove_host_file(&path)
+    }
+
+    fn read_host_file(&self, path: &Path) -> Option<Vec<u8>> {
+        fs::read(path).ok()
+    }
+
+    fn remove_host_file(&self, path: &Path) -> Result<(), DomainError> {
+        if path.exists() {
+            fs::remove_file(path)
+                .map_err(|e| DomainError::io(format!("remove {}", path.display()), e))?;
+        }
+        Ok(())
+    }
+
     fn ensure_runtime_prerequisites(&self, config: &Config) -> Result<(), DomainError> {
         if !cfg!(target_os = "linux") {
             return Ok(());

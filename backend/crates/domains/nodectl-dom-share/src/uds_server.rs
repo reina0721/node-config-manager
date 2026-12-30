@@ -11,7 +11,7 @@ use axum::{
 use nodectl_contracts::ports::EnrollmentPort;
 use nodectl_http::{BlockingPool, error_response};
 use nodectl_kernel::{DomainError, ErrorCode, ShutdownCoordinator};
-use nodectl_render::{json_to_yaml, mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles};
+use nodectl_render::{mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles};
 use nodectl_sys_store::ReleaseStore;
 use serde::Deserialize;
 use serde_json::json;
@@ -145,19 +145,19 @@ async fn handle_profile(
                 }
                 "mihomo" => {
                     let bytes = mihomo_proxies_yaml(validated.config(), validated.secrets())?;
-                    let val: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+                    let body = String::from_utf8(bytes).map_err(|e| {
                         DomainError::new(ErrorCode::Internal, "decode mihomo YAML").with_source(e)
                     })?;
-                    Ok(("application/yaml; charset=utf-8", json_to_yaml(&val)))
+                    Ok(("application/yaml; charset=utf-8", body))
                 }
                 "mihomo-weighted" => {
                     let bytes =
                         mihomo_weighted_yaml(validated.config(), validated.secrets(), None)?;
-                    let val: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| {
+                    let body = String::from_utf8(bytes).map_err(|e| {
                         DomainError::new(ErrorCode::Internal, "decode mihomo weighted YAML")
                             .with_source(e)
                     })?;
-                    Ok(("application/yaml; charset=utf-8", json_to_yaml(&val)))
+                    Ok(("application/yaml; charset=utf-8", body))
                 }
                 other => Err(DomainError::validation(format!(
                     "unsupported subscription format `{other}`"

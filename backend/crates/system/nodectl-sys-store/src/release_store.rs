@@ -11,16 +11,85 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// Canonical Unix permission mode associated with a rendered release artifact path in the Merkle tree.
+pub fn canonical_artifact_mode(rel_path: &str) -> u32 {
+    match rel_path {
+        "xray.json" | "source/node.toml" | "source/secrets.json" | "clients/profiles.json" => 0o600,
+        _ => 0o644,
+    }
+}
+
+/// Compute an RFC 6962 domain-separated binary Merkle root over sorted `(path, octal_mode, content_sha256)`.
+///
+/// Pure function of rendered file content and canonical file modes — completely invariant across
+/// `generator_version` bumps and build/render timestamps.
+pub fn compute_merkle_tree_digest_from_hashes(hashes: &BTreeMap<String, String>) -> String {
+    if hashes.is_empty() {
+        return digest_bytes(b"nodectl-merkle-empty-v1");
+    }
+    let mut level: Vec<String> = hashes
+        .iter()
+        .map(|(path, content_sha)| {
+            let mode = canonical_artifact_mode(path);
+            let mut leaf = Vec::with_capacity(1 + path.len() + 6 + content_sha.len());
+            leaf.push(0x00);
+            leaf.extend_from_slice(path.as_bytes());
+            leaf.push(0x00);
+            leaf.extend_from_slice(format!("{mode:04o}").as_bytes());
+            leaf.push(0x00);
+            leaf.extend_from_slice(content_sha.as_bytes());
+            digest_bytes(&leaf)
+        })
+        .collect();
+
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        let mut iter = level.into_iter();
+        while let Some(left) = iter.next() {
+            if let Some(right) = iter.next() {
+                let mut node = Vec::with_capacity(1 + left.len() + 1 + right.len());
+                node.push(0x01);
+                node.extend_from_slice(left.as_bytes());
+                node.push(0x00);
+                node.extend_from_slice(right.as_bytes());
+                next.push(digest_bytes(&node));
+            } else {
+                // Odd node promoted per RFC 6962 §2.1 (prevents duplicate-leaf forgery).
+                next.push(left);
+            }
+        }
+        level = next;
+    }
+
+    level
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| digest_bytes(b"nodectl-merkle-empty-v1"))
+}
+
+/// Compute the pure content Merkle `tree_digest` directly from a rendered file map.
+pub fn compute_merkle_tree_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
+    let hashes: BTreeMap<String, String> = files
+        .iter()
+        .map(|(name, data)| (name.clone(), digest_bytes(data)))
+        .collect();
+    compute_merkle_tree_digest_from_hashes(&hashes)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub schema_version: u32,
     pub template_version: String,
+    #[serde(default)]
     pub generator_version: String,
     pub input_digest: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tree_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_unix: Option<u64>,
     pub files: BTreeMap<String, String>,
 }
 
@@ -135,20 +204,29 @@ impl ReleaseStore {
             .iter()
             .map(|(name, data)| (name.clone(), digest_bytes(data)))
             .collect();
+        let tree_digest = compute_merkle_tree_digest_from_hashes(&hashes);
         let input_bytes =
             serde_json::to_vec(&(validated.config(), validated.secrets())).map_err(|e| {
                 DomainError::new(ErrorCode::Internal, "encode input digest").with_source(e)
             })?;
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
         let manifest = Manifest {
-            schema_version: 1,
+            schema_version: 2,
             template_version: template_version.to_owned(),
             generator_version: generator_version.to_owned(),
             input_digest: digest_bytes(&input_bytes),
+            tree_digest: tree_digest.clone(),
+            created_at_unix: Some(now_unix),
             files: hashes,
         };
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| DomainError::new(ErrorCode::Internal, "encode manifest").with_source(e))?;
-        let id = digest_bytes(&manifest_bytes)[..32].to_owned();
+        // Pure content-addressed ID derived strictly from Merkle `tree_digest` (decoupled from
+        // provenance metadata `generator_version` and `created_at_unix`).
+        let id = tree_digest[..32].to_owned();
         let dest = self.release_path(&id)?;
         if dest.exists() {
             self.verify_file_tree(&id, &manifest, &files)?;
@@ -192,15 +270,27 @@ impl ReleaseStore {
         check_private(&path.join("manifest.json"), false)?;
         let raw = fs::read(path.join("manifest.json"))
             .map_err(|e| DomainError::io("read release manifest", e))?;
-        if &digest_bytes(&raw)[..32] != id {
+        let mut manifest: Manifest = serde_json::from_slice(&raw).map_err(|e| {
+            DomainError::new(ErrorCode::ValidationFailed, "invalid manifest.json").with_source(e)
+        })?;
+        let computed_tree = compute_merkle_tree_digest_from_hashes(&manifest.files);
+        if manifest.tree_digest.is_empty() {
+            manifest.tree_digest = computed_tree.clone();
+        } else if manifest.tree_digest != computed_tree {
+            return Err(DomainError::new(
+                ErrorCode::PolicyViolation,
+                "manifest tree_digest does not match files Merkle root",
+            ));
+        }
+        // Accept both v2 pure Merkle CAS IDs (`tree_digest[..32]`) and legacy v1 IDs (`sha256(manifest.json)[..32]`).
+        let matches_cas_id = &computed_tree[..32] == id;
+        let matches_legacy_id = &digest_bytes(&raw)[..32] == id;
+        if !matches_cas_id && !matches_legacy_id {
             return Err(DomainError::new(
                 ErrorCode::PolicyViolation,
                 "manifest digest does not match release id",
             ));
         }
-        let manifest: Manifest = serde_json::from_slice(&raw).map_err(|e| {
-            DomainError::new(ErrorCode::ValidationFailed, "invalid manifest.json").with_source(e)
-        })?;
         check_private(&path.join("source"), true)?;
         let (config, secrets) = load_inputs_from_dir(&path.join("source"))?;
         let input_bytes = serde_json::to_vec(&(&config, &secrets)).map_err(|e| {
@@ -370,4 +460,160 @@ fn collect_files(base: &Path, path: &Path, result: &mut Vec<String>) -> Result<(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodectl_contracts::config::{
+        Clients, Node, Ports, Reality, Runtime, Tls, Transport, Warp, Website, Ws, Xhttp,
+    };
+
+    fn sample_validated() -> ValidatedConfig {
+        let mut fp = BTreeMap::new();
+        fp.insert("chrome".into(), 5);
+        let cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: Transport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/01/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/xhttp.sock".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/02/channel".into(),
+                    socket: "/tmp/ws.sock".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/03/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec!["/.well-known/".into()],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: fp,
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: None,
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+        };
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: BTreeMap::new(),
+        };
+        ValidatedConfig::try_new(cfg, secrets).unwrap()
+    }
+
+    #[test]
+    fn merkle_tree_digest_is_invariant_across_version_bumps_and_reads_legacy_v1_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let validated = sample_validated();
+        let files = BTreeMap::from([
+            ("xray.json".to_owned(), b"{\"ok\":true}".to_vec()),
+            ("nginx.conf".to_owned(), b"worker_processes auto;\n".to_vec()),
+            (
+                "source/node.toml".to_owned(),
+                toml::to_string_pretty(validated.config())
+                    .unwrap()
+                    .into_bytes(),
+            ),
+            (
+                "source/secrets.json".to_owned(),
+                serde_json::to_vec_pretty(validated.secrets()).unwrap(),
+            ),
+        ]);
+
+        let id_v23 = store
+            .commit_rendered_release(&validated, "5", "0.23.0", files.clone())
+            .unwrap();
+        let id_v99 = store
+            .commit_rendered_release(&validated, "5", "0.99.0", files.clone())
+            .unwrap();
+        assert_eq!(
+            id_v23, id_v99,
+            "identical rendered bytes must produce identical CAS release ID across generator_version bumps"
+        );
+        let (m, _, _) = store.read_manifest(&id_v23).unwrap();
+        assert_eq!(m.tree_digest, compute_merkle_tree_digest(&files));
+        assert_eq!(&m.tree_digest[..32], id_v23);
+
+        // Verify backward compatibility with legacy v1 manifest.json lacking `tree_digest` and `created_at_unix`.
+        let input_bytes =
+            serde_json::to_vec(&(validated.config(), validated.secrets())).unwrap();
+        let legacy_json = serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "template_version": "5",
+            "generator_version": "0.19.0",
+            "input_digest": digest_bytes(&input_bytes),
+            "files": {
+                "xray.json": digest_bytes(&files["xray.json"]),
+                "nginx.conf": digest_bytes(&files["nginx.conf"]),
+                "source/node.toml": digest_bytes(&files["source/node.toml"]),
+                "source/secrets.json": digest_bytes(&files["source/secrets.json"]),
+            }
+        }))
+        .unwrap();
+        let legacy_id = digest_bytes(&legacy_json)[..32].to_owned();
+        let legacy_dir = store.release_path(&legacy_id).unwrap();
+        private_dir(&legacy_dir.join("source")).unwrap();
+        for (k, v) in &files {
+            atomic_write(&legacy_dir.join(k), v).unwrap();
+        }
+        atomic_write(&legacy_dir.join("manifest.json"), &legacy_json).unwrap();
+
+        let (legacy_m, _, _) = store.read_manifest(&legacy_id).unwrap();
+        assert_eq!(legacy_m.tree_digest, compute_merkle_tree_digest(&files));
+        store.verify_file_tree(&legacy_id, &legacy_m, &files).unwrap();
+    }
 }

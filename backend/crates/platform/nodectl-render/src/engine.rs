@@ -3,6 +3,9 @@ use nodectl_contracts::{
     spi::{NginxFragments, RenderContext, RenderContributor},
 };
 use nodectl_kernel::{DomainError, ErrorCode};
+pub use nodectl_sys_store::{
+    canonical_artifact_mode, compute_merkle_tree_digest, compute_merkle_tree_digest_from_hashes,
+};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
@@ -425,16 +428,7 @@ pub fn render_files(
                 },
             ),
         ]),
-    )
-    .unwrap_or_else(|_| {
-        format!(
-            "        location ^~ {} {{ grpc_pass grpc://unix:{}; }}\n        location = {} {{ proxy_pass http://unix:{}; }}",
-            c.transport.xhttp.path,
-            c.transport.xhttp.socket,
-            c.transport.ws.path,
-            c.transport.ws.socket
-        )
-    });
+    )?;
 
     let mut transport_blocks = vec![base_transports];
     transport_blocks.extend(fragments.transport_routes);
@@ -762,5 +756,25 @@ mod tests {
         let validated_warp = ValidatedConfig::try_new(with_warp, secrets).unwrap();
         let w = render_files(&validated_warp, &[], TEMPLATE_VERSION).unwrap();
         assert!(w.contains_key("systemd/usque-warp.service"));
+        assert_ne!(
+            compute_merkle_tree_digest(&a),
+            compute_merkle_tree_digest(&w)
+        );
+    }
+
+    #[test]
+    fn render_template_and_transport_render_fail_closed_without_silent_fallback() {
+        let mut vars = BTreeMap::new();
+        vars.insert("XHTTP_PATH", "/bad/@@UNRESOLVED@@/stream/".to_owned());
+        vars.insert("WS_PATH", "/ws".to_owned());
+        vars.insert("XHTTP_SOCKET", "/tmp/x.sock".to_owned());
+        vars.insert("WS_SOCKET", "/tmp/w.sock".to_owned());
+        vars.insert("TRUSTED_ORIGIN", String::new());
+        let err = render_template(
+            include_str!("../templates/nginx-transports.conf.tpl"),
+            &vars,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Internal);
     }
 }

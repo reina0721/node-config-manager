@@ -5,9 +5,10 @@ use std::{
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     path::Path,
-    process::Command,
+    process::{Child, Command, ExitStatus},
+    sync::mpsc::{self, RecvTimeoutError},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 thread_local! {
@@ -72,8 +73,8 @@ pub fn configure_child(command: &mut Command, isolate_process_group: bool) {
     }
 }
 
-fn terminate_process_group(child: &mut std::process::Child, isolated_group: bool) {
-    #[cfg(unix)]
+#[cfg(unix)]
+fn terminate_process_group(child: &mut Child, isolated_group: bool) {
     if isolated_group {
         let pid = child.id() as libc::pid_t;
         // SAFETY: Sending signals to a freshly created child process group (`-pid`).
@@ -87,9 +88,113 @@ fn terminate_process_group(child: &mut std::process::Child, isolated_group: bool
         let _ = child.wait();
         return;
     }
-    let _ = isolated_group;
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Wait for `child` to exit within `timeout` using a dedicated wait thread + `mpsc::channel`
+/// `recv_timeout` (zero 25 ms `try_wait` busy-polling), preserving process-group termination on timeout.
+fn wait_child_with_timeout(
+    mut child: Child,
+    timeout: Duration,
+    isolated_group: bool,
+    program: &str,
+) -> Result<ExitStatus, DomainError> {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as libc::id_t;
+        let (tx, rx) = mpsc::sync_channel::<Result<(), i32>>(1);
+        let waiter = thread::spawn(move || {
+            loop {
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                // SAFETY: `waitid` with `WEXITED | WNOWAIT` blocks in kernel without reaping
+                // the zombie, so `pid` remains valid and owned by `child` on the caller thread.
+                let rc = unsafe {
+                    libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT)
+                };
+                if rc == 0 {
+                    let _ = tx.send(Ok(()));
+                    return;
+                }
+                let err = std::io::Error::last_os_error()
+                    .raw_os_error()
+                    .unwrap_or(libc::ECHILD);
+                if err == libc::EINTR {
+                    continue;
+                }
+                let _ = tx.send(Err(err));
+                return;
+            }
+        });
+
+        match rx.recv_timeout(timeout) {
+            Ok(Ok(())) => {
+                let _ = waiter.join();
+                child
+                    .wait()
+                    .map_err(|e| DomainError::io("reap child process", e))
+            }
+            Ok(Err(errno)) => {
+                let _ = waiter.join();
+                child.wait().map_err(|_| {
+                    DomainError::io(
+                        "waitid child process",
+                        std::io::Error::from_raw_os_error(errno),
+                    )
+                })
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                terminate_process_group(&mut child, isolated_group);
+                let _ = waiter.join();
+                Err(DomainError::new(
+                    ErrorCode::RuntimeFailed,
+                    format!("tool timed out: {program}"),
+                ))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                terminate_process_group(&mut child, isolated_group);
+                let _ = waiter.join();
+                Err(DomainError::new(
+                    ErrorCode::Internal,
+                    format!("wait thread disconnected for tool: {program}"),
+                ))
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = isolated_group;
+        let pid = child.id();
+        let (tx, rx) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            let res = child.wait();
+            let _ = tx.send(res);
+        });
+
+        match rx.recv_timeout(timeout) {
+            Ok(wait_res) => {
+                let _ = waiter.join();
+                wait_res.map_err(|e| DomainError::io("wait child process", e))
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                let _ = Command::new("taskkill")
+                    .args(["/F", "/T", "/PID", &pid.to_string()])
+                    .output();
+                let _ = waiter.join();
+                Err(DomainError::new(
+                    ErrorCode::RuntimeFailed,
+                    format!("tool timed out: {program}"),
+                ))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                let _ = waiter.join();
+                Err(DomainError::new(
+                    ErrorCode::Internal,
+                    format!("wait thread disconnected for tool: {program}"),
+                ))
+            }
+        }
+    }
 }
 
 pub fn linux_root() -> Result<(), DomainError> {
@@ -213,7 +318,7 @@ impl ProcessRunner for HostProcessRunner {
         let isolated_group = cfg!(unix);
         configure_child(&mut cmd, isolated_group);
 
-        let mut child = cmd.spawn().map_err(|e| {
+        let child = cmd.spawn().map_err(|e| {
             DomainError::new(
                 ErrorCode::RuntimeFailed,
                 format!("cannot start tool {}", spec.program),
@@ -221,23 +326,7 @@ impl ProcessRunner for HostProcessRunner {
             .with_source(e)
         })?;
 
-        let started = Instant::now();
-        let status = loop {
-            if let Some(status) = child
-                .try_wait()
-                .map_err(|e| DomainError::io("poll child process", e))?
-            {
-                break status;
-            }
-            if started.elapsed() > spec.timeout {
-                terminate_process_group(&mut child, isolated_group);
-                return Err(DomainError::new(
-                    ErrorCode::RuntimeFailed,
-                    format!("tool timed out: {}", spec.program),
-                ));
-            }
-            thread::sleep(Duration::from_millis(25));
-        };
+        let status = wait_child_with_timeout(child, spec.timeout, isolated_group, &spec.program)?;
 
         out_file
             .seek(SeekFrom::Start(0))
@@ -319,11 +408,33 @@ mod tests {
     #[test]
     fn runs_echo_and_enforces_timeout() {
         let runner = HostProcessRunner;
-        let out = runner.run_utf8("/bin/echo", &["ok"]).unwrap();
-        assert_eq!(out.trim(), "ok");
+        #[cfg(unix)]
+        {
+            let out = runner.run_utf8("/bin/echo", &["ok"]).unwrap();
+            assert_eq!(out.trim(), "ok");
 
-        let spec = CommandSpec::new("/bin/sleep", ["2"]).with_timeout(Duration::from_millis(80));
-        let err = runner.run(&spec).unwrap_err();
-        assert_eq!(err.code, ErrorCode::RuntimeFailed);
+            let spec =
+                CommandSpec::new("/bin/sleep", ["2"]).with_timeout(Duration::from_millis(80));
+            let err = runner.run(&spec).unwrap_err();
+            assert_eq!(err.code, ErrorCode::RuntimeFailed);
+            assert!(err.detail.contains("timed out"));
+        }
+        #[cfg(windows)]
+        {
+            let sys_root =
+                std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+            let cmd_exe = format!("{sys_root}\\System32\\cmd.exe");
+            let ping_exe = format!("{sys_root}\\System32\\ping.exe");
+
+            let out = runner.run_utf8(&cmd_exe, &["/C", "echo", "ok"]).unwrap();
+            assert_eq!(out.trim(), "ok");
+
+            let mut spec = CommandSpec::new(&ping_exe, ["-n", "6", "127.0.0.1"])
+                .with_timeout(Duration::from_millis(120));
+            spec.env.push(("SystemRoot".into(), sys_root));
+            let err = runner.run(&spec).unwrap_err();
+            assert_eq!(err.code, ErrorCode::RuntimeFailed);
+            assert!(err.detail.contains("timed out"));
+        }
     }
 }
