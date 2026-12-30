@@ -13,7 +13,8 @@
       "jobs": "异步任务与操作",
       "fleet": "多节点集群",
       "versions": "版本发布与升级",
-      "backups": "快照与恢复"
+      "backups": "快照与恢复",
+      "diagnostics": "宿主机诊断与日志"
     },
     "services": {
       "title": "Systemd 受管服务",
@@ -191,6 +192,33 @@
       "restoreSubmitted": "已提交备份恢复任务：{id}",
       "emptyTitle": "备份存储就绪",
       "emptyDescription": "每次配置应用或版本切换前自动生成的回滚快照将显示在此。"
+    },
+    "diagnostics": {
+      "title": "宿主机诊断与日志台",
+      "description": "运行白名单裸机巡检探针，查看脱敏后的 systemd、443 切流、在线升级、Nginx 与 Xray 日志。",
+      "runFullSmokeAction": "一键全链路巡检",
+      "probesTitle": "白名单裸机诊断探针",
+      "probesDesc": "需高安全二次验证，无 Shell 拼接执行并自动脱敏全部凭据与密钥",
+      "suiteOk": "全部通过",
+      "suiteFailed": "存在异常",
+      "lastRunSummary": "最近一次巡检完成于 {time}",
+      "passBadge": "通过",
+      "failBadge": "失败",
+      "showOutput": "展开输出",
+      "hideOutput": "收起",
+      "probeSuccessToast": "宿主机诊断探针全部通过",
+      "probeWarningToast": "部分诊断探针检测到异常，请展开查看详情",
+      "probeHostInfo": "系统与二进制版本",
+      "probeSystemdUnits": "Systemd 单元状态",
+      "probeListeners": "端口监听 (ss)",
+      "probeRoutes": "路由与 RPDB",
+      "probeTlsCerts": "TLS 证书状态",
+      "probeConfigTest": "Nginx 与 Xray 校验",
+      "probeLiveHandshake": "H2/H3 与 UDS 握手",
+      "probeUnitFiles": "单元文件与权限",
+      "probeAptRepos": "APT Nginx 源策略",
+      "logsTitle": "多源脱敏日志查看器",
+      "logsDesc": "查看受管服务日志、瞬态切流/在线更新单元日志及 Nginx/Xray 错误日志"
     }
   }
 }

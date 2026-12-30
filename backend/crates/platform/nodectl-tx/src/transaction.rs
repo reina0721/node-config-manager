@@ -181,6 +181,63 @@ impl Transaction<Prepared> {
     }
 }
 
+/// Returns a human-readable reason if an optional operator-provisioned companion unit
+/// (`usque-warp`, `usque-cn`, `librespeed`, `openlist`) lacks its host binary or registration
+/// config file on disk, so core proxy/HTTPS activation never aborts on unprovisioned addons.
+pub fn optional_unit_missing_reason(cfg: &Config, svc: &str) -> Option<&'static str> {
+    match svc {
+        "usque-warp" => {
+            if !Path::new(&cfg.runtime.usque_binary).is_file() {
+                return Some("usque binary not installed");
+            }
+            if !Path::new(&cfg.warp.config_file).is_file() {
+                return Some("WARP registration config not present");
+            }
+            None
+        }
+        "usque-cn" => {
+            if !Path::new(&cfg.runtime.usque_binary).is_file() {
+                return Some("usque binary not installed");
+            }
+            let cn_cfg = cfg
+                .cn_warp
+                .as_ref()
+                .map(|w| w.config_file.as_str())
+                .unwrap_or("/etc/usque-cn/config.json");
+            if !Path::new(cn_cfg).is_file() {
+                return Some("CN WARP registration config not present");
+            }
+            None
+        }
+        "librespeed" => {
+            if !Path::new("/usr/local/bin/speedtest-backend").is_file()
+                || !Path::new("/etc/nodectl-services/librespeed.toml").is_file()
+            {
+                return Some("LibreSpeed binary or settings.toml not provisioned");
+            }
+            None
+        }
+        "openlist" => {
+            if !Path::new("/usr/local/bin/openlist").is_file() {
+                return Some("OpenList binary not provisioned");
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Returns `true` when `/etc/systemd/system/nodectl-admin.service` is currently running in
+/// bootstrap HTTPS mode (holding port 443 directly before Nginx cutover).
+pub fn is_bootstrap_admin_holding_443() -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    fs::read_to_string("/etc/systemd/system/nodectl-admin.service")
+        .ok()
+        .is_some_and(|u| u.contains("--tls-cert") || u.contains("--listen 0.0.0.0:"))
+}
+
 /// Discover every rendered systemd unit (`systemd/*.service`) inside a release directory.
 pub fn discover_release_units(release_dir: &Path) -> Result<BTreeMap<String, String>, DomainError> {
     let dir = release_dir.join("systemd");
@@ -380,15 +437,43 @@ impl Transaction<Checked> {
                     let _ = self.ledger.rollback();
                     return Err(err);
                 }
+                let cfg = self.validated.config();
+                let bootstrap_holding_443 = is_bootstrap_admin_holding_443();
                 for svc in &activated_units {
+                    if cfg!(target_os = "linux") && optional_unit_missing_reason(cfg, svc).is_some()
+                    {
+                        continue;
+                    }
+                    if svc == "nginx"
+                        && cfg!(target_os = "linux")
+                        && (bootstrap_holding_443
+                            || !Path::new(&cfg.runtime.nginx_binary).is_file())
+                    {
+                        continue;
+                    }
+                    // best-effort: clear stale failed state before activating unit.
+                    let _ = systemd.reset_failed(svc);
                     if let Some(sd_undo) = hooks.systemd.as_ref().map(Arc::clone) {
                         let svc_undo = svc.clone();
                         self.ledger.push(format!("restart-prev:{svc}"), move || {
                             sd_undo.daemon_reload()?;
-                            sd_undo.restart(&svc_undo)
+                            // best-effort: clear failed counter before rollback restart.
+                            let _ = sd_undo.reset_failed(&svc_undo);
+                            if svc_undo == "nginx" {
+                                sd_undo
+                                    .reload(&svc_undo)
+                                    .or_else(|_| sd_undo.restart(&svc_undo))
+                            } else {
+                                sd_undo.restart(&svc_undo)
+                            }
                         });
                     }
-                    if let Err(err) = systemd.restart(svc) {
+                    let activate_res = if svc == "nginx" {
+                        systemd.reload(svc).or_else(|_| systemd.restart(svc))
+                    } else {
+                        systemd.restart(svc)
+                    };
+                    if let Err(err) = activate_res {
                         let _ = self.ledger.rollback();
                         return Err(err);
                     }

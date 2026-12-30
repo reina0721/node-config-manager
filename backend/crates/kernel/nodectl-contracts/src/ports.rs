@@ -83,6 +83,9 @@ pub trait SystemdPort: Send + Sync {
     fn stop(&self, unit: &str) -> Result<(), DomainError>;
     fn enable(&self, unit: &str) -> Result<(), DomainError>;
     fn disable(&self, unit: &str) -> Result<(), DomainError>;
+    fn reset_failed(&self, _unit: &str) -> Result<(), DomainError> {
+        Ok(())
+    }
     fn journal_tail(&self, _unit: &str, _lines: usize) -> Result<Vec<String>, DomainError> {
         Ok(Vec::new())
     }
@@ -429,4 +432,86 @@ pub trait SelfUpdatePort: Send + Sync {
         stage_dir: &std::path::Path,
         static_root: &std::path::Path,
     ) -> Result<(), DomainError>;
+}
+
+/// Allowlisted bare-metal diagnostic probe kinds (zero arbitrary shell execution).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticProbeKind {
+    HostInfo,
+    Listeners,
+    Routes,
+    SystemdUnits,
+    UnitFiles,
+    AptRepos,
+    TlsCerts,
+    ConfigTest,
+    LiveHandshake,
+    FullSmoke,
+}
+
+impl DiagnosticProbeKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::HostInfo => "host_info",
+            Self::Listeners => "listeners",
+            Self::Routes => "routes",
+            Self::SystemdUnits => "systemd_units",
+            Self::UnitFiles => "unit_files",
+            Self::AptRepos => "apt_repos",
+            Self::TlsCerts => "tls_certs",
+            Self::ConfigTest => "config_test",
+            Self::LiveHandshake => "live_handshake",
+            Self::FullSmoke => "full_smoke",
+        }
+    }
+}
+
+/// Result of a single allowlisted diagnostic probe with redacted, bounded output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DiagnosticProbeResult {
+    pub probe: String,
+    pub ok: bool,
+    pub exit_code: i32,
+    pub duration_ms: u64,
+    pub summary: String,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+/// Aggregated result returned by `POST /diagnostics/run`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DiagnosticSuiteReport {
+    pub probe: DiagnosticProbeKind,
+    pub ok: bool,
+    pub ran_at: u64,
+    pub results: Vec<DiagnosticProbeResult>,
+}
+
+/// Bounded, redacted log tail returned by `GET /diagnostics/logs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct DiagnosticLogReport {
+    pub source: String,
+    pub lines: Vec<String>,
+    pub available_sources: Vec<String>,
+}
+
+/// Narrow OS observability & diagnostics port implemented strictly by `nodectl-sys-host`.
+pub trait HostDiagnosticsPort: Send + Sync {
+    fn read_logs(
+        &self,
+        source: &str,
+        lines: usize,
+        config_dir: &std::path::Path,
+        state_dir: &std::path::Path,
+        managed_units: &[String],
+    ) -> Result<DiagnosticLogReport, DomainError>;
+
+    fn run_probe(
+        &self,
+        probe: DiagnosticProbeKind,
+        config_dir: &std::path::Path,
+        state_dir: &std::path::Path,
+        managed_units: &[String],
+    ) -> Result<DiagnosticSuiteReport, DomainError>;
 }

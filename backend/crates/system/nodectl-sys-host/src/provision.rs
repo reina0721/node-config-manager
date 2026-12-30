@@ -17,6 +17,43 @@ use std::{
 
 const NGINX_OFFICIAL_KEY_FINGERPRINT: &str = "573BFD6B3D8FBC641079A6ABABF5BD827BD9BF62";
 
+/// RAII Debian `policy-rc.d` guard suppressing automatic daemon startup during `apt-get install`.
+///
+/// Prevents `nginx.postinst` from starting a pre-cutover `/etc/systemd/system/nginx.service`
+/// while bootstrap `nodectl-admin` still holds port 443. Only installs when `/usr/sbin/policy-rc.d`
+/// does not already exist and unconditionally removes it on drop.
+struct PolicyRcGuard {
+    created: bool,
+}
+
+impl PolicyRcGuard {
+    fn acquire() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            let path = Path::new("/usr/sbin/policy-rc.d");
+            if path.exists() {
+                return Self { created: false };
+            }
+            if fs::write(path, b"#!/bin/sh\nexit 101\n").is_ok() {
+                use std::os::unix::fs::PermissionsExt;
+                // best-effort: mark temporary policy-rc.d executable for invoke-rc.d.
+                let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o755));
+                return Self { created: true };
+            }
+        }
+        Self { created: false }
+    }
+}
+
+impl Drop for PolicyRcGuard {
+    fn drop(&mut self) {
+        if self.created {
+            // best-effort: restore host policy-rc.d state after apt-get install finishes.
+            let _ = fs::remove_file("/usr/sbin/policy-rc.d");
+        }
+    }
+}
+
 /// Privileged Q1 host provisioner implementing `HostProvisionerPort`.
 ///
 /// Centralizes port availability checks, self-signed bootstrap & IP TLS certificate generation,
@@ -77,7 +114,15 @@ impl HostProvisioner {
         // best-effort: refresh apt index before installing dependencies.
         let _ = self.runner.run(&upd);
 
-        let mut args = vec!["install", "-y", "--no-install-recommends"];
+        let mut args = vec![
+            "install",
+            "-y",
+            "--no-install-recommends",
+            "-o",
+            "Dpkg::Options::=--force-confdef",
+            "-o",
+            "Dpkg::Options::=--force-confold",
+        ];
         args.extend_from_slice(packages);
         let mut inst = CommandSpec::new("apt-get", args).with_timeout(Duration::from_secs(240));
         inst.env
@@ -195,6 +240,19 @@ impl HostProvisioner {
         Ok(())
     }
 
+    fn ensure_xray_geodata(&self) {
+        let geo_dir = Path::new("/usr/local/share/xray");
+        for (asset_key, filename) in [("geoip", "geoip.dat"), ("geosite", "geosite.dat")] {
+            let dest = geo_dir.join(filename);
+            if !dest.is_file()
+                && let Ok(bytes) = crate::artifacts::fetch_locked_asset("geodata", asset_key)
+            {
+                // best-effort: geodata assets are optional unless routing rules match geoip/geosite.
+                let _ = self.install_host_file(&dest, &bytes, 0o644);
+            }
+        }
+    }
+
     fn ensure_dir_mode(path: &Path, mode: u32) -> Result<(), DomainError> {
         fs::create_dir_all(path)
             .map_err(|e| DomainError::io(format!("create {}", path.display()), e))?;
@@ -291,6 +349,9 @@ impl HostProvisionerPort for HostProvisioner {
                 .split_whitespace()
                 .any(|tok| tok == expected_ver)
         {
+            if cfg!(target_os = "linux") {
+                self.ensure_xray_geodata();
+            }
             return Ok(());
         }
         if !cfg!(target_os = "linux") {
@@ -361,18 +422,7 @@ impl HostProvisionerPort for HostProvisioner {
             .map_err(|e| DomainError::io("read extracted xray binary", e))?;
         crate::artifacts::validate_service_elf(&xray_bytes, &format!("linux_{arch}"))?;
         self.install_host_file(target_path, &xray_bytes, 0o755)?;
-
-        // Best-effort ensure locked geoip.dat & geosite.dat exist alongside Xray.
-        let geo_dir = Path::new("/usr/local/share/xray");
-        for (asset_key, filename) in [("geoip", "geoip.dat"), ("geosite", "geosite.dat")] {
-            let dest = geo_dir.join(filename);
-            if !dest.is_file()
-                && let Ok(bytes) = crate::artifacts::fetch_locked_asset("geodata", asset_key)
-            {
-                // best-effort: geodata assets are optional unless routing rules match geoip/geosite.
-                let _ = self.install_host_file(&dest, &bytes, 0o644);
-            }
-        }
+        self.ensure_xray_geodata();
         Ok(())
     }
 
@@ -382,7 +432,9 @@ impl HostProvisionerPort for HostProvisioner {
         }
         if cfg!(target_os = "linux") {
             self.configure_official_nginx_repo()?;
+            let _policy_guard = PolicyRcGuard::acquire();
             self.ensure_apt_packages(&["nginx"])?;
+            drop(_policy_guard);
             if self.nginx_supports_h3(nginx_binary) {
                 return Ok(());
             }
@@ -412,8 +464,10 @@ impl HostProvisionerPort for HostProvisioner {
         let conf = conf_path
             .to_str()
             .ok_or_else(|| DomainError::validation("non-UTF-8 xray conf path"))?;
-        self.runner
-            .run(&CommandSpec::new(bin, ["run", "-test", "-config", conf]))?;
+        let mut spec = CommandSpec::new(bin, ["run", "-test", "-config", conf]);
+        spec.env
+            .push(("XRAY_LOCATION_ASSET".into(), "/usr/local/share/xray".into()));
+        self.runner.run(&spec)?;
         Ok(())
     }
 
@@ -459,6 +513,29 @@ impl HostProvisionerPort for HostProvisioner {
             self.runner
                 .run(&CommandSpec::new("groupadd", ["--system", nginx_user]))?;
         }
+        if self
+            .runner
+            .run(&CommandSpec::new("id", [nginx_user]).with_allow_non_zero(true))
+            .map(|o| o.exit_code != 0)
+            .unwrap_or(true)
+        {
+            // best-effort: create nginx system user if absent on minimal Linux images.
+            let _ = self.runner.run(
+                &CommandSpec::new(
+                    "useradd",
+                    [
+                        "--system",
+                        "--no-create-home",
+                        "--gid",
+                        nginx_user,
+                        "--shell",
+                        "/usr/sbin/nologin",
+                        nginx_user,
+                    ],
+                )
+                .with_allow_non_zero(true),
+            );
+        }
 
         Self::ensure_dir_mode(Path::new("/etc/nginx"), 0o755)?;
         Self::ensure_dir_mode(Path::new("/etc/xray"), 0o750)?;
@@ -503,6 +580,7 @@ impl HostProvisionerPort for HostProvisioner {
         let nginx_cache = Path::new("/var/cache/nginx");
         if nginx_cache.is_dir() {
             // best-effort: nginx.org package creates /var/cache/nginx owned by `nginx`; align with nginx_user.
+            // best-effort: create nginx system user if absent on minimal Linux images.
             let _ = self.runner.run(
                 &CommandSpec::new("chown", ["-R", &nginx_owner, "/var/cache/nginx"])
                     .with_allow_non_zero(true),
@@ -607,6 +685,7 @@ impl HostProvisionerPort for HostProvisioner {
         let script = r#"sleep 3
 systemctl daemon-reload
 systemctl restart nodectl-admin
+systemctl reset-failed nginx >/dev/null 2>&1 || true
 systemctl enable nginx >/dev/null 2>&1 || true
 if ! systemctl restart nginx; then
   cp -f /etc/systemd/system/nodectl-admin.service.pre-cutover.bak /etc/systemd/system/nodectl-admin.service

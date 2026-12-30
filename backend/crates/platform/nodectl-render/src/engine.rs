@@ -306,7 +306,7 @@ pub fn render_operations(c: &Config, template_version: &str) -> Value {
         "--days".into(),
         "3".into(),
         "--keylength".into(),
-        "ec-256".into(),
+        "ec-384".into(),
     ];
     for ip in c.ips() {
         ip_issue.extend(["-d".into(), ip]);

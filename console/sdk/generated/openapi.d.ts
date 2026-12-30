@@ -262,6 +262,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/diagnostics/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_diagnostics_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/diagnostics/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_diagnostics_run"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/dns": {
         parameters: {
             query?: never;
@@ -1255,6 +1287,40 @@ export interface components {
         };
         DeviceProfileResponse: {
             data: components["schemas"]["DeviceProfileData"];
+        };
+        /** @description Bounded, redacted log tail returned by `GET /diagnostics/logs`. */
+        DiagnosticLogReport: {
+            available_sources: string[];
+            lines: string[];
+            source: string;
+        };
+        /**
+         * @description Allowlisted bare-metal diagnostic probe kinds (zero arbitrary shell execution).
+         * @enum {string}
+         */
+        DiagnosticProbeKind: "host_info" | "listeners" | "routes" | "systemd_units" | "unit_files" | "apt_repos" | "tls_certs" | "config_test" | "live_handshake" | "full_smoke";
+        /** @description Result of a single allowlisted diagnostic probe with redacted, bounded output. */
+        DiagnosticProbeResult: {
+            /** Format: int64 */
+            duration_ms: number;
+            /** Format: int32 */
+            exit_code: number;
+            ok: boolean;
+            probe: string;
+            stderr: string;
+            stdout: string;
+            summary: string;
+        };
+        DiagnosticRunRequest: {
+            probe: components["schemas"]["DiagnosticProbeKind"];
+        };
+        /** @description Aggregated result returned by `POST /diagnostics/run`. */
+        DiagnosticSuiteReport: {
+            ok: boolean;
+            probe: components["schemas"]["DiagnosticProbeKind"];
+            /** Format: int64 */
+            ran_at: number;
+            results: components["schemas"]["DiagnosticProbeResult"][];
         };
         Distribution: {
             enabled: boolean;
@@ -2611,6 +2677,93 @@ export interface operations {
             };
         };
     };
+    handle_diagnostics_logs: {
+        parameters: {
+            query: {
+                /** @description Allowlisted log source (e.g. journal:nginx, journal:cutover, journal:self-update, file:nginx-error) */
+                source: string;
+                /** @description Number of redacted log lines (1-500, default 150) */
+                lines?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticLogReport"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_diagnostics_run: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagnosticRunRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticSuiteReport"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     handle_dns_get: {
         parameters: {
             query?: never;
@@ -3590,7 +3743,10 @@ export interface operations {
     };
     handle_service_logs: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Number of journal lines to return (1-500, default 120) */
+                lines?: number;
+            };
             header?: never;
             path: {
                 /** @description Managed systemd unit name */

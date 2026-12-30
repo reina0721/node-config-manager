@@ -362,6 +362,8 @@ impl DeployDomain {
             Path::new(&cfg.runtime.xray_binary),
             Path::new("/etc/xray/config.json"),
         )?;
+        // Re-align runtime ownership in case `xray run -test` touched log files as root.
+        provisioner.ensure_runtime_prerequisites(cfg)?;
         provisioner.test_nginx_config(
             Path::new(&cfg.runtime.nginx_binary),
             Path::new("/etc/nginx/nginx.conf"),
@@ -373,12 +375,19 @@ impl DeployDomain {
         }
         systemd.daemon_reload()?;
 
-        // Enable & start all rendered non-nginx units (xray, nodectl-share, optional usque-warp, etc.).
+        // Enable & start all rendered non-nginx core units (xray, nodectl-share, and any ready
+        // optional companion units). Skip unprovisioned optional addons (e.g. usque-warp without
+        // /etc/usque/config.json) so core proxy + HTTPS cutover never aborts.
         for unit_file in units.keys() {
             let svc = unit_file.trim_end_matches(".service");
             if svc == "nginx" {
                 continue;
             }
+            if nodectl_tx::optional_unit_missing_reason(cfg, svc).is_some() {
+                continue;
+            }
+            // best-effort: clear stale StartLimitBurst state before activating unit.
+            let _ = systemd.reset_failed(svc);
             systemd.enable(svc)?;
             systemd.restart(svc)?;
         }
@@ -410,6 +419,8 @@ impl DeployDomain {
             return Ok((rel_id, true));
         }
 
+        // best-effort: clear stale nginx failed state before reload/restart.
+        let _ = systemd.reset_failed("nginx");
         systemd.enable("nginx")?;
         systemd
             .reload("nginx")
@@ -941,20 +952,30 @@ impl UpgradeStatusPort for DeployDomain {
     }
 }
 
+fn reload_nginx_if_active(systemd: Option<&Arc<dyn SystemdPort>>) -> Result<(), DomainError> {
+    if cfg!(target_os = "linux")
+        && let Some(sd) = systemd
+    {
+        // Only reload Nginx when it is already active in production mode. During initial
+        // ACME certificate issuance (before Nginx H3 installation or port-443 cutover),
+        // Nginx is not yet active and Step 7 (`activate_production_host`) activates it next.
+        if sd
+            .status("nginx")
+            .is_ok_and(|st| st.active_state == "active")
+        {
+            sd.reload("nginx")?;
+        }
+    }
+    Ok(())
+}
+
 impl RenewHookContributor for DeployDomain {
     fn id(&self) -> &'static str {
         "dom.deploy"
     }
 
     fn on_certificate_renewed(&self, _config: &Config) -> Result<(), DomainError> {
-        if cfg!(target_os = "linux")
-            && let Some(systemd) = &self.systemd
-        {
-            systemd
-                .reload("nginx")
-                .or_else(|_| systemd.restart("nginx"))?;
-        }
-        Ok(())
+        reload_nginx_if_active(self.systemd.as_ref())
     }
 }
 
@@ -968,14 +989,7 @@ impl RenewHookContributor for DeployRenewHook {
     }
 
     fn on_certificate_renewed(&self, _config: &Config) -> Result<(), DomainError> {
-        if cfg!(target_os = "linux")
-            && let Some(systemd) = &self.systemd
-        {
-            systemd
-                .reload("nginx")
-                .or_else(|_| systemd.restart("nginx"))?;
-        }
-        Ok(())
+        reload_nginx_if_active(self.systemd.as_ref())
     }
 }
 

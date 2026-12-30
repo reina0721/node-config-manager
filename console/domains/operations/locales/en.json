@@ -13,7 +13,8 @@
       "jobs": "Async Jobs & Ops",
       "fleet": "Multi-Node Fleet",
       "versions": "Releases & Upgrades",
-      "backups": "Backups & Recovery"
+      "backups": "Backups & Recovery",
+      "diagnostics": "Diagnostics & Logs"
     },
     "services": {
       "title": "Managed Systemd Services",
@@ -191,6 +192,33 @@
       "restoreSubmitted": "Backup restore job submitted: {id}",
       "emptyTitle": "Backup store ready",
       "emptyDescription": "Automatic pre-apply and pre-upgrade rollback snapshots will appear here."
+    },
+    "diagnostics": {
+      "title": "Host Diagnostics & Logs",
+      "description": "Run allowlisted bare-metal probes and inspect redacted systemd, cutover, self-update, Nginx, and Xray logs.",
+      "runFullSmokeAction": "Run Full Smoke Check",
+      "probesTitle": "Allowlisted Bare-Metal Probes",
+      "probesDesc": "Step-Up authenticated, zero-shell operational probes with automatic secret redaction",
+      "suiteOk": "All Passed",
+      "suiteFailed": "Attention Needed",
+      "lastRunSummary": "Last diagnostic run completed at {time}",
+      "passBadge": "Pass",
+      "failBadge": "Fail",
+      "showOutput": "Output",
+      "hideOutput": "Hide",
+      "probeSuccessToast": "Diagnostic probes passed",
+      "probeWarningToast": "One or more diagnostic probes reported issues",
+      "probeHostInfo": "Host & Binaries",
+      "probeSystemdUnits": "Systemd Units",
+      "probeListeners": "Listening Ports",
+      "probeRoutes": "Routing & RPDB",
+      "probeTlsCerts": "TLS Certificates",
+      "probeConfigTest": "Nginx & Xray Test",
+      "probeLiveHandshake": "H2/H3 & UDS Probe",
+      "probeUnitFiles": "Unit Files & Perms",
+      "probeAptRepos": "APT Nginx Policy",
+      "logsTitle": "Redacted Multi-Source Log Viewer",
+      "logsDesc": "Inspect managed service journals, transient cutover/self-update units, and Nginx/Xray error logs"
     }
   }
 }

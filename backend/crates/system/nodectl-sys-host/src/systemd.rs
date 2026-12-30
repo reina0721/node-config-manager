@@ -93,6 +93,14 @@ impl SystemdPort for HostSystemd {
         Ok(())
     }
 
+    fn reset_failed(&self, unit: &str) -> Result<(), DomainError> {
+        // best-effort: clear stale StartLimitBurst or failed state before recovery restart.
+        let _ = self
+            .runner
+            .run(&CommandSpec::new("systemctl", ["reset-failed", unit]).with_allow_non_zero(true));
+        Ok(())
+    }
+
     fn journal_tail(&self, unit: &str, lines: usize) -> Result<Vec<String>, DomainError> {
         let count = lines.clamp(1, 500).to_string();
         let out = self.runner.run(

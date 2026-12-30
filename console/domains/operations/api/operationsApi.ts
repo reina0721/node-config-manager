@@ -27,6 +27,10 @@ export type OperationsRequest = ApiSchemas['OperationsRequest']
 export type ConfigRollbackRequest = ApiSchemas['ConfigRollbackRequest']
 export type TaskResponse = ApiSchemas['TaskResponse']
 export type JobStatusResponse = ApiSchemas['JobStatusResponse']
+export type DiagnosticProbeKind = ApiSchemas['DiagnosticProbeKind']
+export type DiagnosticProbeResult = ApiSchemas['DiagnosticProbeResult']
+export type DiagnosticSuiteReport = ApiSchemas['DiagnosticSuiteReport']
+export type DiagnosticLogReport = ApiSchemas['DiagnosticLogReport']
 
 export function fetchServices(): Promise<ServiceInfo[]> {
   return useApiClient().get<ServiceInfo[]>('/services')
@@ -102,4 +106,18 @@ export function triggerSelfUpdate(req: SelfUpdateRequest = {}): Promise<TaskResp
 
 export function fetchOperationJobStatus(jobId: string): Promise<JobStatusResponse> {
   return useApiClient().get<JobStatusResponse>(`/jobs/${encodeURIComponent(jobId)}`)
+}
+
+export function fetchDiagnosticLogs(source: string, lines = 150): Promise<DiagnosticLogReport> {
+  return useApiClient().get<DiagnosticLogReport>(
+    `/diagnostics/logs?source=${encodeURIComponent(source)}&lines=${lines}`,
+  )
+}
+
+export function runDiagnosticProbe(probe: DiagnosticProbeKind): Promise<DiagnosticSuiteReport> {
+  return useApiClient().post<DiagnosticSuiteReport>(
+    '/diagnostics/run',
+    { probe },
+    { injectUnlock: true },
+  )
 }

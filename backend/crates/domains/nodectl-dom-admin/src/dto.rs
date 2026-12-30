@@ -1,9 +1,34 @@
 use nodectl_contracts::{
     DomainDescriptorSnapshot,
-    ports::{ReleaseSummary, UpdateCheckReport},
+    ports::{
+        DiagnosticLogReport, DiagnosticProbeKind, DiagnosticProbeResult, DiagnosticSuiteReport,
+        ReleaseSummary, UpdateCheckReport,
+    },
 };
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+
+pub type DiagnosticLogResponse = DiagnosticLogReport;
+pub type DiagnosticProbeResultDto = DiagnosticProbeResult;
+pub type DiagnosticSuiteResponse = DiagnosticSuiteReport;
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ServiceLogsQuery {
+    #[serde(default)]
+    pub lines: Option<usize>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DiagnosticLogsQuery {
+    pub source: String,
+    #[serde(default)]
+    pub lines: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct DiagnosticRunRequest {
+    pub probe: DiagnosticProbeKind,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct ArchitectureDiagnosticsResponse {

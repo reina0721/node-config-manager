@@ -13,7 +13,10 @@ use nodectl_contracts::{AdminUnitSpec, OriginPolicy};
 use nodectl_contracts::{
     DomainDescriptorSnapshot, DomainModule, DowngradeFloorContributor, HealthContributor,
     LifecycleContributor, PresetProvider, RenderContributor, RenewHookContributor, RuntimeAdapter,
-    ports::{HostProvisionerPort, KeyGeneratorPort, ProcessRunner, SelfUpdatePort, SystemdPort},
+    ports::{
+        HostDiagnosticsPort, HostProvisionerPort, KeyGeneratorPort, ProcessRunner, SelfUpdatePort,
+        SystemdPort,
+    },
 };
 #[cfg(feature = "http-platform")]
 use nodectl_http::{
@@ -22,7 +25,9 @@ use nodectl_http::{
 use nodectl_kernel::{
     DomainError, HostDiagnostics, HostMode, HostUnit, KernelHost, ShutdownCoordinator,
 };
-use nodectl_sys_host::{HostProcessRunner, HostProvisioner, HostSelfUpdater, HostSystemd};
+use nodectl_sys_host::{
+    HostDiagnosticsRunner, HostProcessRunner, HostProvisioner, HostSelfUpdater, HostSystemd,
+};
 use nodectl_sys_store::ReleaseStore;
 use nodectl_tx::ApplyHooks;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
@@ -33,6 +38,7 @@ pub struct Assembly {
     pub runner: Arc<dyn ProcessRunner>,
     pub systemd: Arc<dyn SystemdPort>,
     pub provisioner: Arc<dyn HostProvisionerPort>,
+    pub host_diagnostics_port: Arc<dyn HostDiagnosticsPort>,
     pub self_updater: Arc<dyn SelfUpdatePort>,
     pub shutdown: ShutdownCoordinator,
     pub presets: Vec<Arc<dyn PresetProvider>>,
@@ -121,6 +127,8 @@ impl Assembly {
         let runner: Arc<dyn ProcessRunner> = Arc::new(HostProcessRunner);
         let systemd: Arc<dyn SystemdPort> = Arc::new(HostSystemd::new());
         let provisioner: Arc<dyn HostProvisionerPort> = Arc::new(HostProvisioner::new());
+        let host_diagnostics_port: Arc<dyn HostDiagnosticsPort> =
+            Arc::new(HostDiagnosticsRunner::new(Arc::clone(&runner)));
         let self_updater: Arc<dyn SelfUpdatePort> =
             Arc::new(HostSelfUpdater::new(Arc::clone(&runner)));
         #[cfg(feature = "dom-deploy")]
@@ -340,6 +348,7 @@ impl Assembly {
             runner,
             systemd,
             provisioner,
+            host_diagnostics_port,
             self_updater,
             shutdown,
             presets,
@@ -461,6 +470,7 @@ impl Assembly {
             .with_setup(setup_port)
             .with_systemd(Some(Arc::clone(&self.systemd)))
             .with_provisioner(Some(Arc::clone(&self.provisioner)))
+            .with_host_diagnostics(Some(Arc::clone(&self.host_diagnostics_port)))
             .with_self_updater(Some(Arc::clone(&self.self_updater)))
             .with_dns_tls(self.dns_tls.clone())
             .with_fleet(fleet_auth, fleet_forward)

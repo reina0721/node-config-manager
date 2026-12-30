@@ -10,5 +10,6 @@ pub mod transaction;
 
 pub use transaction::{
     Applied, ApplyHooks, Checked, Committed, Prepared, RecoveryReport, ReferenceClient,
-    Transaction, discover_release_units, recover_interrupted, run_renew_hooks,
+    Transaction, discover_release_units, is_bootstrap_admin_holding_443,
+    optional_unit_missing_reason, recover_interrupted, run_renew_hooks,
 };

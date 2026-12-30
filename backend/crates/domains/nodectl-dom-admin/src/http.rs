@@ -1,7 +1,8 @@
 use crate::{
     AdminShellDomain,
     dto::{
-        ArchitectureDiagnosticsResponse, ReleaseSummaryDto, SelfUpdateRequest, UpdateCheckQuery,
+        ArchitectureDiagnosticsResponse, DiagnosticLogsQuery, DiagnosticRunRequest,
+        ReleaseSummaryDto, SelfUpdateRequest, ServiceLogsQuery, UpdateCheckQuery,
         UpdateCheckResponse,
     },
 };
@@ -20,6 +21,9 @@ use nodectl_contracts::{
         OperationsListResponse, OperationsRequest, OverviewResponse, PanelStatusResponse,
         ServiceInfo, ServiceLogsResponse, SessionResponse, SetupClaimRequest, TaskResponse,
         UnlockRequest, UnlockResponse, VersionsData, VersionsResponse,
+    },
+    ports::{
+        DiagnosticLogReport, DiagnosticProbeKind, DiagnosticProbeResult, DiagnosticSuiteReport,
     },
     spi::HealthCheck,
 };
@@ -519,19 +523,24 @@ async fn handle_services(
     path = "/services/{unit}/logs",
     tag = "operations",
     security(("session" = [])),
-    params(("unit" = String, Path, description = "Managed systemd unit name")),
+    params(
+        ("unit" = String, Path, description = "Managed systemd unit name"),
+        ("lines" = Option<usize>, Query, description = "Number of journal lines to return (1-500, default 120)")
+    ),
     responses((status = 200, body = ServiceLogsResponse), (status = 400, body = ApiErrorResponse))
 )]
 async fn handle_service_logs(
     _auth: AuthedRead,
     State(state): State<DomainState<AdminShellDomain>>,
     Path(unit): Path<String>,
+    Query(query): Query<ServiceLogsQuery>,
 ) -> Response {
     if !state.http.managed_units.is_managed(&unit) {
         return error_response(DomainError::validation(format!(
             "unsupported systemd unit `{unit}`"
         )));
     }
+    let lines_count = query.lines.unwrap_or(120).clamp(1, 500);
     let http = Arc::clone(&state.http);
     let res = state
         .http
@@ -543,8 +552,101 @@ async fn handle_service_logs(
                     lines: Vec::new(),
                 });
             };
-            let lines = systemd.journal_tail(&unit, 120)?;
+            let lines = systemd.journal_tail(&unit, lines_count)?;
             Ok(ServiceLogsResponse { unit, lines })
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/diagnostics/logs",
+    tag = "operations",
+    security(("session" = [])),
+    params(
+        ("source" = String, Query, description = "Allowlisted log source (e.g. journal:nginx, journal:cutover, journal:self-update, file:nginx-error)"),
+        ("lines" = Option<usize>, Query, description = "Number of redacted log lines (1-500, default 150)")
+    ),
+    responses((status = 200, body = DiagnosticLogReport), (status = 400, body = ApiErrorResponse), (status = 401, body = ApiErrorResponse))
+)]
+async fn handle_diagnostics_logs(
+    _auth: AuthedRead,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Query(query): Query<DiagnosticLogsQuery>,
+) -> Response {
+    let Some(diag) = state.http.host_diagnostics_port.clone() else {
+        return error_response(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "host diagnostics port is unavailable",
+        ));
+    };
+    let lines = query.lines.unwrap_or(150).clamp(1, 500);
+    let http = Arc::clone(&state.http);
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let units = http.managed_units.managed_units();
+            diag.read_logs(
+                query.source.trim(),
+                lines,
+                &http.store.config_dir,
+                &http.store.state_dir,
+                &units,
+            )
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/diagnostics/run",
+    tag = "operations",
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
+    request_body = DiagnosticRunRequest,
+    responses(
+        (status = 200, body = DiagnosticSuiteReport),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse)
+    )
+)]
+async fn handle_diagnostics_run(
+    _auth: StepUpWrite,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Json(req): Json<DiagnosticRunRequest>,
+) -> Response {
+    let Some(diag) = state.http.host_diagnostics_port.clone() else {
+        return error_response(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "host diagnostics port is unavailable",
+        ));
+    };
+    let http = Arc::clone(&state.http);
+    let probe = req.probe;
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let units = http.managed_units.managed_units();
+            let report =
+                diag.run_probe(probe, &http.store.config_dir, &http.store.state_dir, &units)?;
+            // best-effort: record diagnostic probe execution in audit log.
+            let _ = http.audit.append(
+                "admin",
+                "diagnostics_run",
+                report.ok,
+                Some(json!({ "probe": probe.as_str() })),
+            );
+            Ok(report)
         })
         .await;
     match res {
@@ -1156,6 +1258,8 @@ async fn handle_architecture(
         handle_panel_password,
         handle_services,
         handle_service_logs,
+        handle_diagnostics_logs,
+        handle_diagnostics_run,
         handle_operations_get,
         handle_operations_post,
         handle_job_status,
@@ -1179,6 +1283,11 @@ async fn handle_architecture(
         ChangePasswordRequest,
         ServiceInfo,
         ServiceLogsResponse,
+        DiagnosticProbeKind,
+        DiagnosticProbeResult,
+        DiagnosticSuiteReport,
+        DiagnosticLogReport,
+        DiagnosticRunRequest,
         OperationsListData,
         OperationsListResponse,
         OperationsRequest,
@@ -1227,6 +1336,8 @@ impl DomainHttpContributor for AdminShellHttpContributor {
             .route("/panel/password", post(handle_panel_password))
             .route("/services", get(handle_services))
             .route("/services/{unit}/logs", get(handle_service_logs))
+            .route("/diagnostics/logs", get(handle_diagnostics_logs))
+            .route("/diagnostics/run", post(handle_diagnostics_run))
             .route(
                 "/operations",
                 get(handle_operations_get).post(handle_operations_post),

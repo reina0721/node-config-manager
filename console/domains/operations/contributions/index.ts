@@ -41,6 +41,14 @@ export const operationsNavContributions: readonly NavContribution[] = [
     to: '/operations/backups',
     order: 44,
   },
+  {
+    id: 'operations.diagnostics',
+    group: 'operations',
+    labelKey: 'operations.nav.diagnostics',
+    icon: 'terminal',
+    to: '/operations/diagnostics',
+    order: 45,
+  },
 ]
 
 export const operationsCommandContributions: readonly CommandContribution[] = [
@@ -57,5 +65,12 @@ export const operationsCommandContributions: readonly CommandContribution[] = [
     icon: 'cpu',
     to: '/operations/services',
     keywords: ['systemd', 'nginx', 'xray', 'usque', 'restart'],
+  },
+  {
+    id: 'operations.cmd.diagnostics',
+    titleKey: 'operations.nav.diagnostics',
+    icon: 'terminal',
+    to: '/operations/diagnostics',
+    keywords: ['diagnostics', 'logs', 'smoke', 'sockets', 'routes', 'journal'],
   },
 ]

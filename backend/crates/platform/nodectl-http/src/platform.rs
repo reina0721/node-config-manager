@@ -19,8 +19,8 @@ use nodectl_contracts::{
     DomainDescriptorSnapshot, OriginPolicy, PresetDescriptor,
     api_dto::{ApiErrorResponse, ApiFieldError},
     ports::{
-        DnsTlsProvisionPort, FleetAuthPort, FleetForwardPort, HostProvisionerPort,
-        ManagedUnitsPort, SelfUpdatePort, SetupPort, SystemdPort,
+        DnsTlsProvisionPort, FleetAuthPort, FleetForwardPort, HostDiagnosticsPort,
+        HostProvisionerPort, ManagedUnitsPort, SelfUpdatePort, SetupPort, SystemdPort,
     },
     spi::{HealthContributor, LifecycleContributor, RenderContributor, RuntimeAdapter},
 };
@@ -93,6 +93,7 @@ pub struct HttpRuntime {
     pub setup: Option<Arc<dyn SetupPort>>,
     pub systemd: Option<Arc<dyn SystemdPort>>,
     pub provisioner: Option<Arc<dyn HostProvisionerPort>>,
+    pub host_diagnostics_port: Option<Arc<dyn HostDiagnosticsPort>>,
     pub self_updater: Option<Arc<dyn SelfUpdatePort>>,
     pub dns_tls: Option<Arc<dyn DnsTlsProvisionPort>>,
     pub fleet_auth: Option<Arc<dyn FleetAuthPort>>,
@@ -144,6 +145,7 @@ impl HttpRuntime {
             setup: None,
             systemd: None,
             provisioner: None,
+            host_diagnostics_port: None,
             self_updater: None,
             dns_tls: None,
             fleet_auth: None,
@@ -174,6 +176,14 @@ impl HttpRuntime {
 
     pub fn with_provisioner(mut self, provisioner: Option<Arc<dyn HostProvisionerPort>>) -> Self {
         self.provisioner = provisioner;
+        self
+    }
+
+    pub fn with_host_diagnostics(
+        mut self,
+        host_diagnostics_port: Option<Arc<dyn HostDiagnosticsPort>>,
+    ) -> Self {
+        self.host_diagnostics_port = host_diagnostics_port;
         self
     }
 

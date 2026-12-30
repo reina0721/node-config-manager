@@ -159,7 +159,30 @@ fn ensure_acme_sh(
     email: Option<&str>,
 ) -> Result<PathBuf, DomainError> {
     let acme_bin = acme_home.join("acme.sh");
+    let clean_email = email.map(str::trim).filter(|s| !s.is_empty());
     if acme_bin.is_file() {
+        if let (Some(em), Some(bin_s), Some(home_s)) =
+            (clean_email, acme_bin.to_str(), acme_home.to_str())
+        {
+            let mut upd = CommandSpec::new(
+                bin_s,
+                [
+                    "--home",
+                    home_s,
+                    "--update-account",
+                    "--accountemail",
+                    em,
+                    "--server",
+                    "letsencrypt",
+                ],
+            )
+            .with_timeout(Duration::from_secs(30))
+            .with_allow_non_zero(true);
+            upd.env.push(("HOME".into(), home_s.into()));
+            upd.inherit_proxy_env = true;
+            // best-effort: align ACME contact email when operator updates it later.
+            let _ = runner.run(&upd);
+        }
         return Ok(acme_bin);
     }
     if !cfg!(target_os = "linux") {
@@ -252,26 +275,22 @@ fn ensure_acme_sh(
     let acme_home_s = acme_home
         .to_str()
         .ok_or_else(|| DomainError::validation("non-UTF-8 acme home path"))?;
-    let email_arg = email
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("admin@localhost");
+    let mut install_args: Vec<&str> = vec![
+        installer_s,
+        "--install",
+        "--nocron",
+        "--noprofile",
+        "--home",
+        acme_home_s,
+    ];
+    if let Some(em) = clean_email {
+        install_args.push("--accountemail");
+        install_args.push(em);
+    }
 
-    let mut install_cmd = CommandSpec::new(
-        "sh",
-        [
-            installer_s,
-            "--install",
-            "--nocron",
-            "--noprofile",
-            "--home",
-            acme_home_s,
-            "--accountemail",
-            email_arg,
-        ],
-    )
-    .with_timeout(Duration::from_secs(90))
-    .with_allow_non_zero(true);
+    let mut install_cmd = CommandSpec::new("sh", install_args)
+        .with_timeout(Duration::from_secs(90))
+        .with_allow_non_zero(true);
     install_cmd.cwd = Some(extracted_root);
     install_cmd.env.push(("HOME".into(), acme_home_s.into()));
     install_cmd.inherit_proxy_env = true;
@@ -557,7 +576,7 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
             .ok_or_else(|| DomainError::validation("non-UTF-8 acme home path"))?;
         on_step("install_acme", JobStepStatus::Done, Some(acme_bin_s));
 
-        // Step 4: Issue multi-SAN EC-256 certificate via Cloudflare DNS-01
+        // Step 4: Issue multi-SAN EC-384 certificate via Cloudflare DNS-01
         on_step("issue_cert", JobStepStatus::Running, None);
         if let Err(err) = private_dir(cert_dir) {
             on_step("issue_cert", JobStepStatus::Failed, Some(&err.detail));
@@ -581,7 +600,7 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
             "--dnssleep".into(),
             "30".into(),
             "--keylength".into(),
-            "ec-256".into(),
+            "ec-384".into(),
             "--server".into(),
             "letsencrypt".into(),
         ];
@@ -727,7 +746,7 @@ impl DnsTlsProvisionPort for InfraDnsTlsProvisioner {
             "-d".into(),
             domain.into(),
             "--keylength".into(),
-            "ec-256".into(),
+            "ec-384".into(),
             "--server".into(),
             "letsencrypt".into(),
         ]);
@@ -888,5 +907,45 @@ mod tests {
                 .iter()
                 .any(|(id, st)| id == "issue_cert" && *st == JobStepStatus::Failed)
         );
+    }
+
+    #[test]
+    fn http01_uses_ec384_keylength_for_acme_sh_3_1_8_compatibility() {
+        struct CaptureRunner {
+            calls: Mutex<Vec<Vec<String>>>,
+        }
+        impl ProcessRunner for CaptureRunner {
+            fn run(&self, spec: &CommandSpec) -> Result<CommandOutput, DomainError> {
+                self.calls.lock().unwrap().push(spec.args.clone());
+                Ok(CommandOutput {
+                    exit_code: 0,
+                    stdout: b"ok\n".to_vec(),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let acme_home = tmp.path().join("acme");
+        let cert_dir = tmp.path().join("cert");
+        fs::create_dir_all(&acme_home).unwrap();
+        fs::write(acme_home.join("acme.sh"), b"#!/bin/sh\n").unwrap();
+
+        let runner = Arc::new(CaptureRunner {
+            calls: Mutex::new(Vec::new()),
+        });
+        let prov = InfraDnsTlsProvisioner::new(runner.clone(), acme_home);
+        let _ = prov.provision_http01("node.example.com", &cert_dir, None);
+
+        let calls = runner.calls.lock().unwrap();
+        let issue_call = calls
+            .iter()
+            .find(|args| args.iter().any(|a| a == "--issue"))
+            .expect("expected --issue invocation");
+        assert!(
+            issue_call
+                .windows(2)
+                .any(|w| w == ["--keylength", "ec-384"])
+        );
+        assert!(!issue_call.iter().any(|a| a == "ec-256"));
     }
 }

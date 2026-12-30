@@ -1038,4 +1038,44 @@ async fn autonomous_domains_end_to_end_fleet_proxy_access_share_backups_and_arch
             .iter()
             .any(|s| s["id"] == snap_id)
     );
+
+    // 7. Diagnostics logs allowlist + Step-Up protected diagnostic probe runner!
+    let (st_dl_bad, _, dl_bad) = req_json(
+        addr,
+        "GET",
+        "/nc/api/diagnostics/logs?source=journal:sshd",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_dl_bad, 400);
+    assert_eq!(dl_bad["error"], "validation_failed");
+
+    let (st_dl_ok, _, dl_ok) = req_json(
+        addr,
+        "GET",
+        "/nc/api/diagnostics/logs?source=file:nginx-error&lines=20",
+        &[("Cookie", &cookie)],
+        None,
+    )
+    .await;
+    assert_eq!(st_dl_ok, 200);
+    assert_eq!(dl_ok["source"], "file:nginx-error");
+
+    let (st_dr_ok, _, dr_ok) = req_json(
+        addr,
+        "POST",
+        "/nc/api/diagnostics/run",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+            ("X-Unlock-Ticket", &ticket),
+        ],
+        Some(r#"{"probe":"host_info"}"#),
+    )
+    .await;
+    assert_eq!(st_dr_ok, 200);
+    assert_eq!(dr_ok["probe"], "host_info");
+    assert_eq!(dr_ok["results"].as_array().unwrap().len(), 1);
 }
