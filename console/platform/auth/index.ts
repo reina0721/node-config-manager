@@ -1,3 +1,4 @@
+export { default as HighSecSessionBanner } from './components/HighSecSessionBanner.vue'
 export { default as ReauthModal } from './components/ReauthModal.vue'
 export { default as StepUpModal } from './components/StepUpModal.vue'
 export {
@@ -6,6 +7,7 @@ export {
   initConsolePreferences,
   initSystemAppearance,
   isDarkMode,
+  onStepUpLocked,
   promptStepUpUnlock,
   resolveStepUpPrompt,
   triggerInPlaceReauth,

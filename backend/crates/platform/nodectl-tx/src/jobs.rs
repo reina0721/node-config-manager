@@ -123,14 +123,35 @@ pub struct JobRunner {
 impl JobRunner {
     pub fn load(admin_state_dir: PathBuf) -> Self {
         let path = admin_state_dir.join("jobs.json");
-        let jobs = fs::read(&path)
+        let mut jobs = fs::read(&path)
             .ok()
             .and_then(|b| serde_json::from_slice::<Vec<JobRecord>>(&b).ok())
             .unwrap_or_default();
-        Self {
+        let mut recovered = false;
+        let now = now_secs();
+        for job in &mut jobs {
+            if job.finished.is_none() {
+                job.finished = Some(now);
+                job.ok = Some(false);
+                job.error = Some(ErrorCode::InterruptedTransaction.as_str().to_owned());
+                job.message = Some("process restarted while job was in progress".into());
+                for step in &mut job.steps {
+                    if step.status == JobStepStatus::Running {
+                        step.status = JobStepStatus::Failed;
+                        step.detail = Some("interrupted by process restart".into());
+                    }
+                }
+                recovered = true;
+            }
+        }
+        let runner = Self {
             state_dir: admin_state_dir,
             jobs,
+        };
+        if recovered {
+            let _ = runner.persist();
         }
+        runner
     }
 
     pub fn is_busy(&self) -> bool {

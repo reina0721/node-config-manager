@@ -121,12 +121,24 @@ impl Assembly {
             {
                 Some(Arc::new(nodectl_int_infra::InfraDnsTlsProvisioner::new(
                     Arc::clone(&runner),
+                    store.state_dir.join("acme"),
                 )))
             }
             #[cfg(not(feature = "int-infra"))]
             {
                 None
             }
+        };
+
+        #[cfg(feature = "dom-proxy-access")]
+        let proxy_access = {
+            let dom = Arc::new(nodectl_dom_proxy_access::ProxyAccessDomain::new(
+                store.clone(),
+                None,
+            ));
+            lifecycle_contributors.push(Arc::clone(&dom) as Arc<dyn LifecycleContributor>);
+            downgrade_floors.push(Arc::clone(&dom) as Arc<dyn DowngradeFloorContributor>);
+            dom
         };
 
         #[cfg(feature = "dom-deploy")]
@@ -143,24 +155,6 @@ impl Assembly {
             )
             .with_dns_tls(dns_tls.clone()),
         );
-
-        #[cfg(feature = "dom-proxy-access")]
-        let proxy_access = {
-            #[cfg(feature = "dom-deploy")]
-            let upgrade_port: Option<
-                Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>,
-            > = Some(Arc::clone(&deploy) as Arc<dyn nodectl_contracts::ports::UpgradeStatusPort>);
-            #[cfg(not(feature = "dom-deploy"))]
-            let upgrade_port = None;
-
-            let dom = Arc::new(nodectl_dom_proxy_access::ProxyAccessDomain::new(
-                store.clone(),
-                upgrade_port,
-            ));
-            lifecycle_contributors.push(Arc::clone(&dom) as Arc<dyn LifecycleContributor>);
-            downgrade_floors.push(Arc::clone(&dom) as Arc<dyn DowngradeFloorContributor>);
-            dom
-        };
 
         #[cfg(feature = "dom-fleet")]
         let fleet = Arc::new(nodectl_dom_fleet::FleetDomain::new(

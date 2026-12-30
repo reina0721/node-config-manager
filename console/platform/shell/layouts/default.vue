@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { parseEntityQuickJump, type NavContribution, type NavGroup } from '~/sdk'
 import { ReauthModal, StepUpModal, useAuth } from '~/platform/auth'
-import { useFleetContext } from '~/platform/data'
+import { useFleetContext, useJobTracker } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
+  DkBadge,
   DkBreadcrumbs,
   DkButton,
   DkCommandPalette,
@@ -39,27 +40,67 @@ const router = useRouter()
 const shellUi = useShellUiStore()
 const auth = useAuth()
 const fleet = useFleetContext()
+const jobTracker = useJobTracker()
 const { t, locale, supportedLocales, localeLabels } = useConsoleI18n()
 const { navItems, commands, resolveEntityPath } = useConsoleKernel()
 
 const localeOptions = supportedLocales.map(value => ({ value, label: localeLabels[value] }))
 const peerOptions = computed(() => fleet.peerOptions.value.map(p => ({ value: p.id, label: p.label })))
 const narrow = ref(false)
+const phone = ref(false)
 const topbarScrolled = ref(false)
-const sidebarCollapsed = computed(() => (narrow.value ? !shellUi.mobileSidebarOpen : shellUi.sidebarCollapsed))
+const isMac = ref(false)
+const sidebarCollapsed = computed(() => (phone.value ? false : narrow.value ? !shellUi.mobileSidebarOpen : shellUi.sidebarCollapsed))
+const mobileDrawerOpen = computed(() => phone.value && shellUi.mobileSidebarOpen)
 
 function syncTopbarScroll() {
   if (typeof window === 'undefined') return
   topbarScrolled.value = window.scrollY > 6
 }
 
+let narrowMql: MediaQueryList | null = null
+let phoneMql: MediaQueryList | null = null
+let stopAfterEach: (() => void) | null = null
+
+function onMediaChange() {
+  narrow.value = Boolean(narrowMql?.matches)
+  phone.value = Boolean(phoneMql?.matches)
+}
+
+function onGlobalKeydown(ev: KeyboardEvent) {
+  if (ev.key === 'Escape' && mobileDrawerOpen.value) {
+    shellUi.setMobileSidebar(false)
+  }
+}
+
 onMounted(() => {
-  narrow.value = window.matchMedia('(max-width: 1024px)').matches
+  isMac.value = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent)
+  narrowMql = window.matchMedia('(max-width: 1024px)')
+  phoneMql = window.matchMedia('(max-width: 700px)')
+  onMediaChange()
+  narrowMql.addEventListener('change', onMediaChange)
+  phoneMql.addEventListener('change', onMediaChange)
   window.addEventListener('scroll', syncTopbarScroll, { passive: true })
+  window.addEventListener('keydown', onGlobalKeydown)
   syncTopbarScroll()
+  if (!route.path.startsWith('/settings')) {
+    shellUi.rememberWorkspaceRoute(route.fullPath)
+  }
+  stopAfterEach = router.afterEach((to) => {
+    if (!to.path.startsWith('/settings')) {
+      shellUi.rememberWorkspaceRoute(to.fullPath)
+    }
+    if (phone.value) {
+      shellUi.setMobileSidebar(false)
+    }
+  })
 })
 onBeforeUnmount(() => {
+  narrowMql?.removeEventListener('change', onMediaChange)
+  phoneMql?.removeEventListener('change', onMediaChange)
   window.removeEventListener('scroll', syncTopbarScroll)
+  window.removeEventListener('keydown', onGlobalKeydown)
+  stopAfterEach?.()
 })
 
 const NAV_GROUP_ORDER: readonly NavGroup[] = [
@@ -102,8 +143,18 @@ const topbarCrumbs = computed<DkBreadcrumbItem[]>(() => {
     : [{ label: activeGroup.value.label }]
 })
 
-const paletteCommands = computed<DkPaletteCommand[]>(() =>
-  commands.map(c => ({
+const SETTINGS_PALETTE_SECTIONS = [
+  { id: 'appearance', icon: 'palette' },
+  { id: 'layout', icon: 'layout-grid' },
+  { id: 'motion', icon: 'sparkles' },
+  { id: 'language', icon: 'globe' },
+  { id: 'preferences', icon: 'sliders' },
+  { id: 'shortcuts', icon: 'keyboard' },
+  { id: 'diagnostics', icon: 'activity' },
+] as const
+
+const paletteCommands = computed<DkPaletteCommand[]>(() => [
+  ...commands.map(c => ({
     id: c.id,
     label: t(c.titleKey),
     group: c.subtitleKey ? t(c.subtitleKey) : undefined,
@@ -112,9 +163,21 @@ const paletteCommands = computed<DkPaletteCommand[]>(() =>
     shortcut: c.shortcut,
     highSec: c.requiresStepUp,
   })),
-)
+  ...SETTINGS_PALETTE_SECTIONS.map(sec => ({
+    id: `settings:${sec.id}`,
+    label: `${t('shell.settings.title')} · ${t(`shell.settings.nav.${sec.id}`)}`,
+    group: t('shell.settings.groupConsole'),
+    icon: sec.icon,
+    keywords: ['settings', sec.id],
+  })),
+])
 
 async function onSelectCommand(cmd: DkPaletteCommand) {
+  if (cmd.id.startsWith('settings:')) {
+    const sec = cmd.id.slice('settings:'.length)
+    await router.push(`/settings/${sec}`)
+    return
+  }
   const orig = commands.find(c => c.id === cmd.id)
   if (!orig) return
   if (orig.run) await orig.run()
@@ -143,7 +206,20 @@ async function onSignOut() {
 </script>
 
 <template>
-  <div class="dk-shell" :class="{ 'dk-shell--collapsed': sidebarCollapsed }">
+  <div
+    class="dk-shell"
+    :class="{
+      'dk-shell--collapsed': sidebarCollapsed,
+      'dk-shell--phone': phone,
+      'dk-shell--drawer-open': mobileDrawerOpen,
+    }"
+  >
+    <div
+      v-if="mobileDrawerOpen"
+      class="dk-nav-backdrop"
+      aria-hidden="true"
+      @click="shellUi.setMobileSidebar(false)"
+    />
     <aside class="dk-sidebar" :aria-label="t('shell.navigation')">
       <DkNavItem
         tone="brand"
@@ -224,14 +300,15 @@ async function onSignOut() {
             @click="shellUi.setPaletteOpen(true)"
           >
             <span>{{ t('shell.searchPlaceholder') }}</span>
-            <DkKbd size="xs">Ctrl K</DkKbd>
+            <DkKbd size="xs">{{ isMac ? '⌘ K' : 'Ctrl K' }}</DkKbd>
           </DkButton>
 
-          <DkTooltip v-if="auth.stepUpUnlocked.value" :label="t('shell.clickToLock')">
+          <DkTooltip v-if="auth.stepUpUnlocked.value" :label="t('shell.clickToLockHighSec')">
             <DkButton
               variant="success"
               size="sm"
               icon="unlock"
+              class="dk-tabular"
               @click="auth.lockStepUp()"
             >
               <span>{{ t('auth.stepUpActive', { seconds: auth.stepUpRemainingSeconds.value }) }}</span>
@@ -257,6 +334,7 @@ async function onSignOut() {
           />
 
           <DkIconButton
+            data-dk-tool-trigger="appearance"
             :icon="auth.isDark.value ? 'sun' : 'moon'"
             :label="t('shell.toggleTheme')"
             @click="onToggleTheme"
@@ -267,6 +345,35 @@ async function onSignOut() {
       <DkInsetCanvas>
         <slot />
       </DkInsetCanvas>
+
+      <div v-if="jobTracker.jobs.value.length > 0" class="dk-job-bar" role="status" aria-live="polite">
+        <div
+          v-for="job in jobTracker.jobs.value"
+          :key="job.id"
+          class="dk-job-pill"
+        >
+          <DkBadge
+            :tone="job.ok === true ? 'success' : job.ok === false ? 'danger' : 'info'"
+            size="sm"
+          >
+            {{ job.kind }}
+          </DkBadge>
+          <DkButton
+            variant="text"
+            size="sm"
+            class="dk-job-pill__link"
+            @click="router.push({ path: '/operations/jobs', query: { id: job.id } })"
+          >
+            {{ job.id.slice(0, 10) }}
+          </DkButton>
+          <DkIconButton
+            icon="x"
+            size="sm"
+            :label="t('shell.close')"
+            @click="jobTracker.dismissJob(job.id)"
+          />
+        </div>
+      </div>
     </div>
 
     <DkCommandPalette
@@ -364,6 +471,12 @@ async function onSignOut() {
   min-height: 54px;
   padding: 8px var(--dk-workspace-gutter);
   background: var(--dk-surface-canvas);
+  transition: box-shadow 180ms ease, background-color 180ms ease;
+}
+.dk-topbar--scrolled {
+  background: color-mix(in srgb, var(--dk-surface-canvas) 88%, transparent);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 1px 0 var(--md-sys-color-outline-variant);
 }
 .dk-topbar__left,
 .dk-topbar__right {
@@ -371,5 +484,52 @@ async function onSignOut() {
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+.dk-nav-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 39;
+  background: rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(2px);
+}
+.dk-shell--phone {
+  grid-template-columns: minmax(0, 1fr);
+}
+.dk-shell--phone .dk-sidebar {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: 260px;
+  z-index: 40;
+  transform: translateX(-100%);
+  transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+.dk-shell--phone.dk-shell--drawer-open .dk-sidebar {
+  transform: translateX(0);
+}
+.dk-job-bar {
+  position: fixed;
+  right: 20px;
+  bottom: 18px;
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dk-job-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--dk-radius-md);
+  background: var(--md-sys-color-surface-container-high);
+  box-shadow: var(--dk-shadow-2, 0 6px 18px rgba(0, 0, 0, 0.16));
+}
+.dk-job-pill__link {
+  border: 0;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--dk-font-mono);
+  font-size: var(--dk-text-xs);
+  cursor: pointer;
 }
 </style>

@@ -7,6 +7,7 @@ import {
   DkBadge,
   DkButton,
   DkElevatedCard,
+  DkEmptyState,
   DkGrid,
   DkIcon,
   DkKeyValue,
@@ -53,6 +54,11 @@ const diskSummary = computed(() => {
   if (!s) return '—'
   return `${formatBytes(s.disk_used_bytes)} / ${formatBytes(s.disk_total_bytes)}`
 })
+const netSummary = computed(() => {
+  const s = data.value?.telemetry
+  if (!s) return '—'
+  return `↓ ${formatBytes(s.net_rx_bytes_per_sec)}/s · ↑ ${formatBytes(s.net_tx_bytes_per_sec)}/s`
+})
 const uptimeFormatted = computed(() => {
   const secs = data.value?.telemetry.uptime_seconds ?? 0
   if (!secs) return '—'
@@ -74,7 +80,14 @@ const uptimeFormatted = computed(() => {
       </DkButton>
     </template>
 
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkGrid :columns="4" gap="md">
         <DkStatCard
           :label="t('overview.kpi.status')"
@@ -108,6 +121,7 @@ const uptimeFormatted = computed(() => {
             :items="[
               { key: 'version', label: t('overview.detail.version'), value: data?.version || '—' },
               { key: 'release', label: t('overview.detail.release'), value: data?.deployed_release?.slice(0, 16) || t('overview.kpi.undeployed') },
+              { key: 'network', label: t('overview.detail.network'), value: netSummary },
               { key: 'uptime', label: t('overview.detail.uptime'), value: uptimeFormatted },
             ]"
           />
@@ -133,11 +147,34 @@ const uptimeFormatted = computed(() => {
               </DkBadge>
             </DkTonalRow>
           </div>
-          <DkTonalRow v-else label="nodectl-admin" description="active">
-            <DkBadge tone="success" size="sm">active</DkBadge>
-          </DkTonalRow>
+          <DkEmptyState
+            v-else
+            icon="server"
+            :title="t('overview.services.emptyTitle')"
+            :description="t('overview.services.emptyDesc')"
+          />
         </DkElevatedCard>
       </div>
+
+      <DkSettingGroup
+        v-if="data?.checks?.length"
+        icon="shield-check"
+        :title="t('overview.checks.title')"
+        :description="t('overview.checks.desc')"
+      >
+        <div class="nc-svc-list">
+          <DkTonalRow
+            v-for="chk in data.checks"
+            :key="chk.component"
+            :label="chk.component"
+            :description="chk.summary"
+          >
+            <DkBadge :tone="chk.ok ? 'success' : 'warning'" size="sm">
+              {{ chk.ok ? t('overview.checks.pass') : t('overview.checks.warn') }}
+            </DkBadge>
+          </DkTonalRow>
+        </div>
+      </DkSettingGroup>
 
       <DkGrid :columns="4" gap="md">
         <DkElevatedCard padding="md" class="nc-quick-card">

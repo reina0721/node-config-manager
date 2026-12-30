@@ -201,6 +201,126 @@ pub fn mihomo_nodes(c: &Config, s: &Secrets) -> Result<Vec<Value>, DomainError> 
     Ok(proxies)
 }
 
+fn yaml_quote(s: &str) -> String {
+    let needs_quotes = s.is_empty()
+        || s.starts_with([
+            ' ', '-', '?', ':', ',', '[', ']', '{', '}', '#', '&', '*', '!', '|', '>', '\'', '"',
+            '%', '@', '`',
+        ])
+        || s.ends_with(' ')
+        || s.contains(": ")
+        || s.contains(" #")
+        || s.contains('\n')
+        || matches!(
+            s,
+            "true" | "false" | "null" | "~" | "yes" | "no" | "on" | "off"
+        )
+        || s.parse::<f64>().is_ok();
+    if needs_quotes {
+        serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\""))
+    } else {
+        s.to_owned()
+    }
+}
+
+fn write_yaml_value(val: &Value, indent: usize, out: &mut String) {
+    let pad = " ".repeat(indent);
+    match val {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => out.push_str(&yaml_quote(s)),
+        Value::Array(arr) => {
+            if arr.is_empty() {
+                out.push_str("[]");
+                return;
+            }
+            for (idx, item) in arr.iter().enumerate() {
+                if idx > 0 {
+                    out.push('\n');
+                }
+                match item {
+                    Value::Object(map) if !map.is_empty() => {
+                        let mut iter = map.iter();
+                        if let Some((k, v)) = iter.next() {
+                            out.push_str(&pad);
+                            out.push_str("- ");
+                            out.push_str(&yaml_quote(k));
+                            out.push(':');
+                            if matches!(v, Value::Object(m) if !m.is_empty())
+                                || matches!(v, Value::Array(a) if !a.is_empty())
+                            {
+                                out.push('\n');
+                                write_yaml_value(v, indent + 4, out);
+                            } else {
+                                out.push(' ');
+                                write_yaml_value(v, indent + 4, out);
+                            }
+                        }
+                        for (k, v) in iter {
+                            out.push('\n');
+                            out.push_str(&pad);
+                            out.push_str("  ");
+                            out.push_str(&yaml_quote(k));
+                            out.push(':');
+                            if matches!(v, Value::Object(m) if !m.is_empty())
+                                || matches!(v, Value::Array(a) if !a.is_empty())
+                            {
+                                out.push('\n');
+                                write_yaml_value(v, indent + 4, out);
+                            } else {
+                                out.push(' ');
+                                write_yaml_value(v, indent + 4, out);
+                            }
+                        }
+                    }
+                    Value::Array(inner) if !inner.is_empty() => {
+                        out.push_str(&pad);
+                        out.push_str("-\n");
+                        write_yaml_value(item, indent + 2, out);
+                    }
+                    _ => {
+                        out.push_str(&pad);
+                        out.push_str("- ");
+                        write_yaml_value(item, indent + 2, out);
+                    }
+                }
+            }
+        }
+        Value::Object(map) => {
+            if map.is_empty() {
+                out.push_str("{}");
+                return;
+            }
+            for (idx, (k, v)) in map.iter().enumerate() {
+                if idx > 0 {
+                    out.push('\n');
+                }
+                out.push_str(&pad);
+                out.push_str(&yaml_quote(k));
+                out.push(':');
+                if matches!(v, Value::Object(m) if !m.is_empty())
+                    || matches!(v, Value::Array(a) if !a.is_empty())
+                {
+                    out.push('\n');
+                    write_yaml_value(v, indent + 2, out);
+                } else {
+                    out.push(' ');
+                    write_yaml_value(v, indent + 2, out);
+                }
+            }
+        }
+    }
+}
+
+/// Deterministic idiomatic YAML 1.2 block formatter for Clash / Mihomo profiles.
+pub fn json_to_yaml(val: &Value) -> String {
+    let mut out = String::new();
+    write_yaml_value(val, 0, &mut out);
+    out.push('\n');
+    out
+}
+
 pub fn mihomo_proxies_yaml(c: &Config, s: &Secrets) -> Result<Vec<u8>, DomainError> {
     let proxies = mihomo_nodes(c, s)?;
     serde_json::to_vec_pretty(&json!({ "proxies": proxies }))

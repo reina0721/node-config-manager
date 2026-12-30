@@ -94,7 +94,27 @@
       "syncSuccessTitle": "同步与签发成功",
       "provisionSuccess": "DNS 同步与 TLS 证书签发完成",
       "credentialsSaved": "凭据已安全保存至宿主机 0600 目录",
-      "requestFailed": "请求执行失败"
+      "requestFailed": "请求执行失败",
+      "preflightTitle": "宿主机签发前置依赖",
+      "preflightDesc": "自动检测 curl / tar / openssl / nginx 与 SHA-256 锁定版 acme.sh 3.1.8 就绪状态",
+      "certInfoTitle": "已安装 X.509 证书详情",
+      "certSubject": "证书主体",
+      "certNotBefore": "生效时间",
+      "certNotAfter": "到期时间",
+      "jobTitle": "异步 DNS 同步与证书签发进度",
+      "jobRunning": "执行中",
+      "jobDone": "已完成",
+      "jobFailed": "失败",
+      "openDomainConsole": "前往正式域名控制台",
+      "step": {
+        "verify_token": "1. 验证 Cloudflare Token 与 Zone 权限",
+        "sync_dns": "2. 同步主域名与 REALITY 域名 A/AAAA 记录",
+        "install_acme": "3. 安装 SHA-256 锁定版 acme.sh 3.1.8",
+        "issue_cert": "4. 申请 Let's Encrypt EC-256 证书",
+        "install_cert": "5. 安装证书并配置自动续期钩子",
+        "verify_cert": "6. 校验 X.509 证书链与有效期",
+        "reload_nginx": "7. 渲染配置并重载 Nginx"
+      }
     }
   }
 }

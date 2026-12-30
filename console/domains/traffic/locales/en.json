@@ -94,7 +94,27 @@
       "syncSuccessTitle": "Sync & Issuance Succeeded",
       "provisionSuccess": "DNS records synced and TLS certificate issued",
       "credentialsSaved": "Credentials securely saved to host 0600 directory",
-      "requestFailed": "Request failed"
+      "requestFailed": "Request failed",
+      "preflightTitle": "Host Provisioning Preflight",
+      "preflightDesc": "Live availability check for curl, tar, openssl, nginx, and SHA-256 pinned acme.sh 3.1.8",
+      "certInfoTitle": "Installed X.509 Certificate Details",
+      "certSubject": "Subject",
+      "certNotBefore": "Valid From",
+      "certNotAfter": "Valid Until",
+      "jobTitle": "Async DNS & TLS Provisioning Progress",
+      "jobRunning": "Running",
+      "jobDone": "Completed",
+      "jobFailed": "Failed",
+      "openDomainConsole": "Open Domain Console",
+      "step": {
+        "verify_token": "1. Verify Cloudflare Token & Zone Access",
+        "sync_dns": "2. Sync Primary & REALITY A/AAAA Records",
+        "install_acme": "3. Install SHA-256 Pinned acme.sh 3.1.8",
+        "issue_cert": "4. Issue Let's Encrypt EC-256 Certificate",
+        "install_cert": "5. Install Certificate & Renew Hook",
+        "verify_cert": "6. Verify X.509 Chain & Validity",
+        "reload_nginx": "7. Render Config & Reload Nginx"
+      }
     }
   }
 }

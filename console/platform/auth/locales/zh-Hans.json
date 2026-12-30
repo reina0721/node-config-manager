@@ -18,6 +18,13 @@
     "unlockFailed": "密码验证失败",
     "stepUpActive": "已解锁 · {seconds}s",
     "stepUpLocked": "高级保护锁定",
+    "highSec": {
+      "activeTitle": "高敏运维保护已临时解锁",
+      "activeDesc": "当前会话允许修改受保护端口、安全策略与查看/轮换核心密钥，倒计时结束后将自动重新锁定。",
+      "lockedTitle": "受保护操作需要 300 秒二次解锁",
+      "lockedDesc": "修改受保护字段或查看宿主机敏感凭据前，请验证管理员密码以开启 300 秒临时高敏会话。",
+      "lockNow": "立即锁定"
+    },
     "setup": {
       "title": "初始化节点与管理员账号",
       "subtitle": "设置控制台管理员用户名、密码和节点域名即可完成初始化并直接进入控制台。",

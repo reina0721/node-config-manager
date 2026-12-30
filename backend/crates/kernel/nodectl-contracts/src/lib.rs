@@ -18,7 +18,7 @@ pub use config::{Config, Secrets, ValidatedConfig};
 pub use lifecycle::{
     AdminUnitSpec, JobStep, JobStepStatus, NodePhase, OriginPolicy, TlsBootstrapMode,
 };
-pub use policy::{FieldDiff, SafetyPolicy, evaluate_mutation};
+pub use policy::{FieldDiff, SafetyPolicy, build_config_catalog, evaluate_mutation};
 pub use spi::{
     DowngradeFloorContributor, HealthCheck, HealthContributor, LifecycleContributor,
     PresetDescriptor, PresetProvider, PresetSeed, RenderContributor, RenewHookContributor,

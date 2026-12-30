@@ -63,7 +63,7 @@ const inbounds = computed(() => {
 <template>
   <DkWorkPage :title="t('access.inbounds.title')" :description="t('access.inbounds.description')">
     <template #actions>
-      <DkButton variant="filled" icon="sliders" @click="router.push('/config/node')">
+      <DkButton variant="filled" icon="sliders" @click="router.push('/config/node?section=transport')">
         {{ t('access.inbounds.editAction') }}
       </DkButton>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
@@ -71,7 +71,14 @@ const inbounds = computed(() => {
       </DkButton>
     </template>
 
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkGrid :columns="3" gap="md">
         <DkSettingGroup
           v-for="item in inbounds"

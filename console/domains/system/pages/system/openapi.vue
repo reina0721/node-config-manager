@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
+import { useRouteQueryState } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
   DkBadge,
   DkButton,
+  DkDataTable,
+  DkFilterBar,
   DkSettingGroup,
-  DkTonalRow,
   DkWorkPage,
   useToast,
+  type DkTableColumn,
 } from '~/ui'
 import { computed } from 'vue'
 import { fetchOpenApiSpec } from '../../api/systemApi.ts'
@@ -16,14 +19,25 @@ import { fetchOpenApiSpec } from '../../api/systemApi.ts'
 const { t } = useConsoleI18n()
 const toast = useToast()
 
+const search = useRouteQueryState<string>('q', '')
+const methodFilter = useRouteQueryState<string>('method', 'ALL')
+
 const query = useQuery({
   queryKey: ['nodectl', 'openapi'],
   queryFn: fetchOpenApiSpec,
 })
 
-const endpoints = computed(() => {
+interface EndpointRow extends Record<string, unknown> {
+  key: string
+  method: string
+  path: string
+  tag: string
+  summary: string
+}
+
+const endpoints = computed<EndpointRow[]>(() => {
   const paths = (query.data.value?.paths ?? {}) as Record<string, Record<string, { tags?: string[]; summary?: string }>>
-  const rows: Array<{ key: string; method: string; path: string; tag: string }> = []
+  const rows: EndpointRow[] = []
   for (const [path, ops] of Object.entries(paths)) {
     for (const [method, meta] of Object.entries(ops)) {
       rows.push({
@@ -31,11 +45,39 @@ const endpoints = computed(() => {
         method: method.toUpperCase(),
         path,
         tag: meta?.tags?.[0] ?? 'api',
+        summary: meta?.summary ?? '—',
       })
     }
   }
-  return rows
+  return rows.toSorted((a, b) => a.path.localeCompare(b.path) || a.method.localeCompare(b.method))
 })
+
+const filteredEndpoints = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  const m = methodFilter.value.toUpperCase()
+  return endpoints.value.filter(ep => {
+    if (m !== 'ALL' && ep.method !== m) return false
+    if (!q) return true
+    return ep.path.toLowerCase().includes(q)
+      || ep.tag.toLowerCase().includes(q)
+      || ep.summary.toLowerCase().includes(q)
+  })
+})
+
+const columns = computed<DkTableColumn[]>(() => [
+  { key: 'method', label: t('system.openapi.colMethod'), width: '100px' },
+  { key: 'path', label: t('system.openapi.colPath') },
+  { key: 'tag', label: t('system.openapi.colTag'), width: '140px' },
+  { key: 'summary', label: t('system.openapi.colSummary') },
+])
+
+const methodOptions = [
+  { value: 'ALL', label: 'ALL' },
+  { value: 'GET', label: 'GET' },
+  { value: 'POST', label: 'POST' },
+  { value: 'PUT', label: 'PUT' },
+  { value: 'DELETE', label: 'DELETE' },
+]
 
 function downloadSpec() {
   if (!query.data.value) return
@@ -58,33 +100,71 @@ function downloadSpec() {
       </DkButton>
     </template>
 
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkSettingGroup
         icon="file-code"
-        :title="t('system.openapi.endpointsTitle', { count: endpoints.length })"
+        :title="t('system.openapi.endpointsTitle', { count: filteredEndpoints.length })"
         :description="t('system.openapi.endpointsDesc')"
       >
-        <div class="nc-list">
-          <DkTonalRow
-            v-for="ep in endpoints"
-            :key="ep.key"
-            :label="ep.path"
-            :description="ep.tag"
-          >
-            <DkBadge :tone="ep.method === 'GET' ? 'info' : 'primary'" size="sm">
-              {{ ep.method }}
+        <DkFilterBar
+          v-model="search"
+          :placeholder="t('system.openapi.searchPlaceholder')"
+          class="nc-filter-bar"
+        >
+          <div class="nc-method-pills">
+            <DkButton
+              v-for="opt in methodOptions"
+              :key="opt.value"
+              size="sm"
+              :variant="methodFilter === opt.value ? 'filled' : 'tonal'"
+              @click="methodFilter = opt.value"
+            >
+              {{ opt.label }}
+            </DkButton>
+          </div>
+        </DkFilterBar>
+
+        <DkDataTable
+          :columns="columns"
+          :rows="filteredEndpoints"
+          row-key="key"
+          :empty-title="t('system.openapi.emptyFilter')"
+        >
+          <template #cell-method="{ row }">
+            <DkBadge :tone="row.method === 'GET' ? 'info' : row.method === 'DELETE' ? 'danger' : 'primary'" size="sm">
+              {{ row.method }}
             </DkBadge>
-          </DkTonalRow>
-        </div>
+          </template>
+          <template #cell-path="{ row }">
+            <span class="nc-mono">{{ row.path }}</span>
+          </template>
+          <template #cell-tag="{ row }">
+            <DkBadge tone="neutral" size="sm">{{ row.tag }}</DkBadge>
+          </template>
+        </DkDataTable>
       </DkSettingGroup>
     </DkAsyncBoundary>
   </DkWorkPage>
 </template>
 
 <style scoped>
-.nc-list {
+.nc-filter-bar {
+  margin-bottom: 12px;
+}
+.nc-method-pills {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   gap: 6px;
+}
+.nc-mono {
+  font-family: var(--dk-font-mono);
+  font-size: var(--dk-text-xs);
 }
 </style>

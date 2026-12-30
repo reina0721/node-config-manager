@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
+import { useRouteQueryState } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -14,14 +15,16 @@ import {
   useToast,
   type DkSegmentOption,
 } from '~/ui'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { fetchClientExport } from '../../api/accessApi.ts'
 
 const { t } = useConsoleI18n()
 const toast = useToast()
 
 type ExportFormat = 'mihomo-weighted' | 'mihomo' | 'xray'
-const format = ref<ExportFormat>('mihomo-weighted')
+const format = useRouteQueryState<ExportFormat>('format', 'mihomo-weighted', {
+  allowed: ['mihomo-weighted', 'mihomo', 'xray'],
+})
 
 const formatOptions = computed<DkSegmentOption[]>(() => [
   { value: 'mihomo-weighted', label: t('access.export.formatWeighted') },
@@ -34,12 +37,25 @@ const query = useQuery({
   queryFn: () => fetchClientExport(format.value),
 })
 
-const rawData = computed(() => query.data.value?.data as Record<string, unknown> | undefined)
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+const rawData = computed(() => asRecord(query.data.value?.data))
 const proxies = computed(() => {
   const list = rawData.value?.proxies
   return Array.isArray(list) ? (list as Array<Record<string, unknown>>) : []
 })
-const formatted = computed(() => (rawData.value ? JSON.stringify(rawData.value, null, 2) : ''))
+const formatted = computed(() => {
+  const d = rawData.value
+  if (!d) return ''
+  if (format.value !== 'xray' && typeof d.yaml === 'string' && d.yaml.trim().length > 0) {
+    return d.yaml
+  }
+  return JSON.stringify(d, null, 2)
+})
 
 async function copyConfig() {
   if (!formatted.value) return
@@ -49,9 +65,11 @@ async function copyConfig() {
 
 function downloadConfig() {
   if (!formatted.value) return
-  const ext = format.value === 'xray' ? 'json' : 'yaml'
+  const isXray = format.value === 'xray'
+  const ext = isXray ? 'json' : 'yaml'
+  const mime = isXray ? 'application/json;charset=utf-8' : 'text/yaml;charset=utf-8'
   const filename = `nodectl-${format.value}.${ext}`
-  const blob = new Blob([formatted.value], { type: 'application/json;charset=utf-8' })
+  const blob = new Blob([formatted.value], { type: mime })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
@@ -80,7 +98,14 @@ function downloadConfig() {
       :options="formatOptions"
     />
 
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkSettingGroup
         v-if="proxies.length > 0"
         icon="layers"
@@ -104,7 +129,7 @@ function downloadConfig() {
         :title="t('access.export.previewTitle')"
         :description="t('access.export.previewDesc')"
       >
-        <DkCodeBlock :code="formatted" language="json" />
+        <DkCodeBlock :code="formatted" :language="format === 'xray' ? 'json' : 'yaml'" />
       </DkSettingGroup>
     </DkAsyncBoundary>
   </DkWorkPage>

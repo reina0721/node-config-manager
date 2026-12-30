@@ -43,6 +43,8 @@ repository = "https://github.com/acmesh-official/acme.sh"
 version = "3.1.8"
 ref = "3.1.8"
 source_commit = "b97f768379c96213161ff2f8d2ae8a67dbf0411b"
+archive_url = "https://github.com/acmesh-official/acme.sh/archive/refs/tags/3.1.8.tar.gz"
+archive_sha256 = "86aaff8ad8b4fd1c93a3fd376d2f7a90640d904fd84ccb28fdb60bdd72a1a3a7"
 policy = "operator-provisioned; never executed by render/apply"
 
 [geodata]

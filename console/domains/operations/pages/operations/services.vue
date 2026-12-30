@@ -6,20 +6,26 @@ import {
   DkAsyncBoundary,
   DkBadge,
   DkButton,
+  DkCodeBlock,
+  DkConfirmDangerDialog,
+  DkDrawer,
   DkEmptyState,
   DkSettingGroup,
   DkTonalRow,
   DkWorkPage,
   useToast,
 } from '~/ui'
-import { ref } from 'vue'
-import { fetchServices, runOperation } from '../../api/operationsApi.ts'
+import { computed, ref } from 'vue'
+import { fetchServiceLogs, fetchServices, runOperation } from '../../api/operationsApi.ts'
 
 const { t } = useConsoleI18n()
 const toast = useToast()
 const queryClient = useQueryClient()
 const jobTracker = useJobTracker()
-const restarting = ref<string | null>(null)
+
+const restartTarget = ref<string | null>(null)
+const restarting = ref(false)
+const logUnit = ref<string | null>(null)
 
 const query = useQuery({
   queryKey: ['nodectl', 'services'],
@@ -27,17 +33,28 @@ const query = useQuery({
   refetchInterval: 10_000,
 })
 
-async function onRestart(name: string) {
-  restarting.value = name
+const logsQuery = useQuery({
+  queryKey: computed(() => ['nodectl', 'service-logs', logUnit.value]),
+  queryFn: () => fetchServiceLogs(logUnit.value!, 120),
+  enabled: computed(() => Boolean(logUnit.value)),
+})
+
+const logText = computed(() => (logsQuery.data.value?.lines ?? []).join('\n'))
+
+async function confirmRestart() {
+  if (!restartTarget.value) return
+  const name = restartTarget.value
+  restarting.value = true
   try {
     const task = await runOperation({ operation: 'restart', service: name, confirm: name })
+    restartTarget.value = null
     void jobTracker.pollJob(task.job)
     toast.success(t('operations.services.restartSubmitted', { name }))
     await queryClient.invalidateQueries({ queryKey: ['nodectl', 'services'] })
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
-    restarting.value = null
+    restarting.value = false
   }
 }
 </script>
@@ -50,7 +67,14 @@ async function onRestart(name: string) {
       </DkButton>
     </template>
 
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkSettingGroup
         v-if="query.data.value && query.data.value.length > 0"
         icon="server"
@@ -68,11 +92,18 @@ async function onRestart(name: string) {
                 {{ svc.active_state }}
               </DkBadge>
               <DkButton
+                variant="text"
+                size="sm"
+                icon="terminal"
+                @click="logUnit = svc.name"
+              >
+                {{ t('operations.services.logsAction') }}
+              </DkButton>
+              <DkButton
                 variant="tonal"
                 size="sm"
                 icon="rotate-cw"
-                :loading="restarting === svc.name"
-                @click="onRestart(svc.name)"
+                @click="restartTarget = svc.name"
               >
                 {{ t('operations.services.restartAction') }}
               </DkButton>
@@ -88,6 +119,44 @@ async function onRestart(name: string) {
         :description="t('operations.services.emptyDescription')"
       />
     </DkAsyncBoundary>
+
+    <DkConfirmDangerDialog
+      :open="Boolean(restartTarget)"
+      :title="t('operations.services.restartDialogTitle')"
+      :description="t('operations.services.restartDialogDesc', { name: restartTarget ?? '' })"
+      :confirm-text="restartTarget ?? 'restart'"
+      :loading="restarting"
+      @update:open="v => { if (!v) restartTarget = null }"
+      @confirm="confirmRestart"
+    />
+
+    <DkDrawer
+      :open="Boolean(logUnit)"
+      :title="logUnit ? t('operations.services.logsDrawerTitle', { name: logUnit }) : ''"
+      @update:open="v => { if (!v) logUnit = null }"
+    >
+      <div class="nc-logs-toolbar">
+        <DkButton variant="tonal" size="sm" icon="refresh-cw" :loading="logsQuery.isFetching.value" @click="logsQuery.refetch()">
+          {{ t('operations.common.refresh') }}
+        </DkButton>
+      </div>
+      <DkAsyncBoundary
+        :loading="logsQuery.isFetching.value"
+        :has-data="Boolean(logsQuery.data.value)"
+        :resolved="logsQuery.isSuccess.value"
+        :error="logsQuery.error.value"
+        show-progress
+        @retry="logsQuery.refetch()"
+      >
+        <DkCodeBlock v-if="logText" :code="logText" language="text" />
+        <DkEmptyState
+          v-else
+          icon="terminal"
+          :title="t('operations.services.logsEmptyTitle')"
+          :description="t('operations.services.logsEmptyDesc')"
+        />
+      </DkAsyncBoundary>
+    </DkDrawer>
   </DkWorkPage>
 </template>
 
@@ -101,5 +170,10 @@ async function onRestart(name: string) {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.nc-logs-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
 }
 </style>

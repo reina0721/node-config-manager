@@ -22,7 +22,18 @@
       "version": "引擎版本",
       "release": "当前发布版本",
       "disk": "磁盘使用",
+      "network": "网络吞吐",
       "uptime": "宿主机运行时长"
+    },
+    "services": {
+      "emptyTitle": "尚无运行中的受管服务",
+      "emptyDesc": "完成节点部署后，nginx、xray、usque 等 systemd 服务状态将实时上报于此。"
+    },
+    "checks": {
+      "title": "宿主机健康检查",
+      "desc": "实时校验发布指针、TLS 证书与核心运行时组件状态",
+      "pass": "正常",
+      "warn": "待处理"
     },
     "quick": {
       "nodeConfigTitle": "节点配置",

@@ -28,7 +28,7 @@ const payload = computed(() => query.data.value?.data)
 <template>
   <DkWorkPage :title="t('traffic.egress.title')" :description="t('traffic.egress.description')">
     <template #actions>
-      <DkButton variant="filled" icon="sliders" @click="router.push('/config/node')">
+      <DkButton variant="filled" icon="sliders" @click="router.push('/config/node?section=warp')">
         {{ t('traffic.egress.configureAction') }}
       </DkButton>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
@@ -36,7 +36,14 @@ const payload = computed(() => query.data.value?.data)
       </DkButton>
     </template>
 
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkSettingGroup icon="network" :title="t('traffic.egress.hostTitle')">
         <DkKeyValue
           :items="[

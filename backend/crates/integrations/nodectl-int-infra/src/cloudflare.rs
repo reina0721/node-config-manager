@@ -44,11 +44,15 @@ impl<'a> CloudflareClient<'a> {
     fn sanitize(&self, raw: &str) -> String {
         let cleaned = raw.replace(&self.token, "[REDACTED]");
         let one_line = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-        if one_line.len() > 240 {
-            format!("{}...", &one_line[..240])
-        } else {
-            one_line
+        let mut out = String::new();
+        for (idx, ch) in one_line.chars().enumerate() {
+            if idx >= 240 {
+                out.push_str("...");
+                break;
+            }
+            out.push(ch);
         }
+        out
     }
 
     fn request_raw(
@@ -217,15 +221,32 @@ impl<'a> CloudflareClient<'a> {
                 match self.discover_zone(&host) {
                     Ok(zone_id) => {
                         let probe_url = format!(
-                            "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records?per_page=1"
+                            "https://api.cloudflare.com/client/v4/zones/{zone_id}/dns_records?name={host}&per_page=20"
                         );
                         match self.request("GET", &probe_url, None) {
-                            Ok(_) => domain_checks.push(DnsDomainZoneCheck {
-                                hostname: host,
-                                zone_id: Some(zone_id),
-                                accessible: true,
-                                detail: None,
-                            }),
+                            Ok(records_res) => {
+                                let mut current_a = Vec::new();
+                                let mut current_aaaa = Vec::new();
+                                if let Some(arr) = records_res["result"].as_array() {
+                                    for rec in arr {
+                                        let rtype = rec["type"].as_str().unwrap_or_default();
+                                        let content = rec["content"].as_str().unwrap_or_default();
+                                        if rtype == "A" && !content.is_empty() {
+                                            current_a.push(content.to_owned());
+                                        } else if rtype == "AAAA" && !content.is_empty() {
+                                            current_aaaa.push(content.to_owned());
+                                        }
+                                    }
+                                }
+                                domain_checks.push(DnsDomainZoneCheck {
+                                    hostname: host,
+                                    zone_id: Some(zone_id),
+                                    accessible: true,
+                                    detail: None,
+                                    current_a_records: current_a,
+                                    current_aaaa_records: current_aaaa,
+                                });
+                            }
                             Err(err) => {
                                 all_domains_ok = false;
                                 domain_checks.push(DnsDomainZoneCheck {
@@ -233,6 +254,8 @@ impl<'a> CloudflareClient<'a> {
                                     zone_id: Some(zone_id),
                                     accessible: false,
                                     detail: Some(err.detail),
+                                    current_a_records: Vec::new(),
+                                    current_aaaa_records: Vec::new(),
                                 });
                             }
                         }
@@ -244,6 +267,8 @@ impl<'a> CloudflareClient<'a> {
                             zone_id: None,
                             accessible: false,
                             detail: Some(err.detail),
+                            current_a_records: Vec::new(),
+                            current_aaaa_records: Vec::new(),
                         });
                     }
                 }

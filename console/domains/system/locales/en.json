@@ -9,12 +9,13 @@
     },
     "nav": {
       "panel": "Console & Security",
+      "secrets": "Secrets & Rotation",
       "xray": "Xray Snapshot",
       "openapi": "OpenAPI 3.1 Contract"
     },
     "panel": {
       "title": "Console Security & Session Policy",
-      "description": "Inspect administrator credentials, HttpOnly SameSite=Strict session lifetimes, and step-up unlock windows.",
+      "description": "Inspect administrator credentials, HttpOnly SameSite=Strict session lifetimes, step-up windows, and audit logs.",
       "policyTitle": "Console Session & Security Policy",
       "adminAccount": "Administrator Account",
       "configured": "Administrator Token Configured",
@@ -22,7 +23,7 @@
       "idleTimeout": "Idle Timeout",
       "browserTtl": "Browser Claim TTL",
       "passwordTitle": "Change Administrator Credentials",
-      "passwordDesc": "Passwords are stored as PBKDF2-HMAC-SHA256 hashes and revoke other active sessions on change",
+      "passwordDesc": "Passwords are stored as PBKDF2-HMAC-SHA256 hashes, revoke other sessions, and refresh the active CSRF token",
       "usernameLabel": "Administrator Username",
       "currentPasswordLabel": "Current Password",
       "currentPasswordPlaceholder": "Enter current password",
@@ -33,7 +34,37 @@
       "savePasswordAction": "Save New Password",
       "passwordTooShort": "New password must be at least 8 characters",
       "passwordMismatch": "New passwords do not match",
-      "passwordUpdated": "Administrator password updated; previous sessions revoked"
+      "passwordUpdated": "Administrator password updated; previous sessions revoked",
+      "auditTitle": "Admin Audit Log",
+      "auditDesc": "Recent sign-ins, step-up unlocks, config mutations, credential rotations, and service operations",
+      "auditTime": "Timestamp",
+      "auditActor": "Actor",
+      "auditAction": "Action & Detail",
+      "auditOutcome": "Outcome",
+      "auditOk": "OK",
+      "auditFailed": "Failed",
+      "auditEmpty": "No audit log entries recorded"
+    },
+    "secrets": {
+      "title": "Secrets & Credential Rotation",
+      "description": "Inspect and rotate node UUIDs, REALITY keys, and subscription tokens inside a step-up unlocked session; cleared from RAM automatically on lock or navigation.",
+      "unlockAction": "Unlock to Inspect",
+      "lockedTitle": "Step-Up Authentication Required",
+      "lockedDesc": "To keep sensitive credentials out of browser memory, unlock a 5-minute high-security session first.",
+      "inventoryTitle": "Host Credential Inventory ({count})",
+      "inventoryDesc": "Values remain masked until revealed and are purged automatically when step-up expires",
+      "colKey": "Credential Key",
+      "colKind": "Category",
+      "colStatus": "Status",
+      "colValue": "Value",
+      "colActions": "Actions",
+      "emptyTitle": "No credential items",
+      "revealAction": "Reveal",
+      "hideAction": "Hide",
+      "rotateAction": "Rotate",
+      "rotateDialogTitle": "Confirm Credential Rotation",
+      "rotateDialogDesc": "Rotating {key} generates new material and re-renders node configs; connected clients must refresh their profiles.",
+      "rotateSubmitted": "Credential rotation job submitted: {key}"
     },
     "xray": {
       "title": "Xray Active Release Snapshot",
@@ -54,7 +85,13 @@
       "downloadAction": "Download OpenAPI 3.1 JSON",
       "downloadedToast": "Downloaded nodectl-openapi-3.1.json",
       "endpointsTitle": "Registered Control-Plane Routes ({count})",
-      "endpointsDesc": "Derived at compile time from Rust utoipa to power zero-drift frontend SDKs"
+      "endpointsDesc": "Derived at compile time from Rust utoipa to power zero-drift frontend SDKs",
+      "searchPlaceholder": "Filter routes by path, tag, or summary...",
+      "colMethod": "Method",
+      "colPath": "Path",
+      "colTag": "Tag",
+      "colSummary": "Summary",
+      "emptyFilter": "No matching routes"
     }
   }
 }

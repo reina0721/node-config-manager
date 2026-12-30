@@ -183,6 +183,6 @@ printf 'Installed %s at %s\n' "$VERSION" "$dest"
 if [ "$MODE" = bootstrap ]; then
   set -- --config-dir "$CONFIG_DIR" --state-dir "$STATE_DIR" bootstrap --archive "$work/$ASSET"
   if [ -n "$DOMAIN" ]; then set -- "$@" --domain "$DOMAIN"; fi
-  if [ -n "$BOOTSTRAP_PORT" ]; then set -- "$@" --port "$BOOTSTRAP_PORT"; fi
+  if [ -n "$BOOTSTRAP_PORT" ]; then set -- "$@" --bootstrap-port "$BOOTSTRAP_PORT"; fi
   "$dest" "$@"
 fi

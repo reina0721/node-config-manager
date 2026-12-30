@@ -108,7 +108,7 @@ RestartSec=2
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=-{cfg} -{state} -/etc/systemd/system -/usr/local/bin -/usr/local/share/xray
+ReadWritePaths=-{cfg} -{state} -/etc/systemd/system -/usr/local/bin -/usr/local/share/xray -/etc/nginx -/etc/xray -/etc/ssl/dmit -/etc/ssl/nodectl -/etc/nodectl-admin -/var/www -/var/log/xray -/var/lib/nodectl-geodata -/var/lib/nodectl-openlist -/var/lib/nodectl-openlist-files
 
 [Install]
 WantedBy=multi-user.target
@@ -192,6 +192,7 @@ location ^~ /nc/api/ {{
     limit_req zone=nc_requests burst=20 nodelay;
     client_max_body_size 128k;
     proxy_pass http://127.0.0.1:9080;
+    proxy_read_timeout 120s;
     proxy_set_header Host $host;
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header X-Real-IP $remote_addr;
@@ -204,7 +205,7 @@ location = /nc {{
 location ^~ /nc/ {{
     if ($ssl_server_name != "{expected_host}") {{ return 421; }}
     if ($host != "{expected_host}") {{ return 421; }}
-    alias {static_root}/nc/;
+    alias {static_root}/;
     add_header Content-Security-Policy "{csp}" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;

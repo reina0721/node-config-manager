@@ -58,6 +58,195 @@ impl SafetyPolicy {
     }
 }
 
+/// Build the self-describing 13-section configuration catalog derived directly from `SafetyPolicy`.
+pub fn build_config_catalog(policy: &SafetyPolicy) -> Vec<crate::api_dto::ConfigSectionMeta> {
+    use crate::api_dto::{ConfigFieldMeta, ConfigSectionMeta};
+
+    let f = |path: &str, kind: &str, unit: Option<&str>, reload_impact: &str| ConfigFieldMeta {
+        path: path.into(),
+        kind: kind.into(),
+        unit: unit.map(str::to_owned),
+        protected: !policy.is_safe_editable(path),
+        reload_impact: reload_impact.into(),
+    };
+
+    vec![
+        ConfigSectionMeta {
+            id: "node".into(),
+            category: "core".into(),
+            icon: "globe".into(),
+            optional_block: false,
+            fields: vec![
+                f("node.domain", "string", None, "full_apply"),
+                f("node.reality_domain", "string", None, "full_apply"),
+                f("node.aliases", "string_list", None, "reload_nginx"),
+                f("node.ipv4", "string", None, "full_apply"),
+                f("node.ipv6", "string", None, "full_apply"),
+                f("shared_console", "boolean", None, "reload_nginx"),
+            ],
+        },
+        ConfigSectionMeta {
+            id: "ports".into(),
+            category: "network".into(),
+            icon: "sliders".into(),
+            optional_block: false,
+            fields: vec![
+                f("ports.http", "number", Some("port"), "reload_nginx"),
+                f("ports.https", "number", Some("port"), "full_apply"),
+                f("ports.reality", "number", Some("port"), "restart_xray"),
+            ],
+        },
+        ConfigSectionMeta {
+            id: "transport".into(),
+            category: "network".into(),
+            icon: "radio".into(),
+            optional_block: false,
+            fields: vec![
+                f("transport.xhttp.path", "string", None, "full_apply"),
+                f("transport.xhttp.mode", "string", None, "restart_xray"),
+                f("transport.xhttp.socket", "string", None, "full_apply"),
+                f("transport.ws.path", "string", None, "full_apply"),
+                f("transport.ws.socket", "string", None, "full_apply"),
+                f("transport.reality.path", "string", None, "restart_xray"),
+                f("transport.reality.mode", "string", None, "restart_xray"),
+            ],
+        },
+        ConfigSectionMeta {
+            id: "tls".into(),
+            category: "network".into(),
+            icon: "lock".into(),
+            optional_block: false,
+            fields: vec![
+                f("tls.http2", "boolean", None, "reload_nginx"),
+                f("tls.http3", "boolean", None, "reload_nginx"),
+                f("tls.alt_svc_max_age", "number", Some("s"), "reload_nginx"),
+                f("tls.domain_cert_dir", "string", None, "reload_nginx"),
+                f("tls.ip_cert_dir", "string", None, "reload_nginx"),
+            ],
+        },
+        ConfigSectionMeta {
+            id: "clients".into(),
+            category: "clients".into(),
+            icon: "git-branch".into(),
+            optional_block: false,
+            fields: vec![
+                f("clients.xhttp_weight", "number", Some("%"), "none"),
+                f("clients.ws_weight", "number", Some("%"), "none"),
+                f("clients.reality_weight", "number", Some("%"), "none"),
+                f("clients.fingerprint_weights", "weight_map", None, "none"),
+            ],
+        },
+        ConfigSectionMeta {
+            id: "vless".into(),
+            category: "clients".into(),
+            icon: "shield-check".into(),
+            optional_block: true,
+            fields: vec![f("vless.encryption", "boolean", None, "restart_xray")],
+        },
+        ConfigSectionMeta {
+            id: "warp".into(),
+            category: "addons".into(),
+            icon: "shield".into(),
+            optional_block: false,
+            fields: vec![
+                f("warp.enabled", "boolean", None, "full_apply"),
+                f("warp.config_file", "string", None, "full_apply"),
+                f(
+                    "warp.take_over_default_route",
+                    "boolean",
+                    None,
+                    "full_apply",
+                ),
+            ],
+        },
+        ConfigSectionMeta {
+            id: "cn_warp".into(),
+            category: "addons".into(),
+            icon: "network".into(),
+            optional_block: true,
+            fields: vec![
+                f("cn_warp.enabled", "boolean", None, "full_apply"),
+                f("cn_warp.interface", "string", None, "full_apply"),
+                f("cn_warp.routing_table", "number", None, "full_apply"),
+                f("cn_warp.rule_priority", "number", None, "full_apply"),
+                f("cn_warp.socket_mark", "number", None, "full_apply"),
+                f("cn_warp.geodata_dir", "string", None, "restart_xray"),
+            ],
+        },
+        ConfigSectionMeta {
+            id: "website".into(),
+            category: "addons".into(),
+            icon: "layout-grid".into(),
+            optional_block: false,
+            fields: vec![
+                f("website.root", "string", None, "reload_nginx"),
+                f(
+                    "website.reserved_paths",
+                    "string_list",
+                    None,
+                    "reload_nginx",
+                ),
+            ],
+        },
+        ConfigSectionMeta {
+            id: "web_services".into(),
+            category: "addons".into(),
+            icon: "layers".into(),
+            optional_block: true,
+            fields: vec![
+                f("web_services.enabled", "boolean", None, "full_apply"),
+                f(
+                    "web_services.librespeed_port",
+                    "number",
+                    Some("port"),
+                    "full_apply",
+                ),
+                f(
+                    "web_services.openlist_port",
+                    "number",
+                    Some("port"),
+                    "full_apply",
+                ),
+                f(
+                    "web_services.download_size_mib",
+                    "number",
+                    Some("MiB"),
+                    "full_apply",
+                ),
+            ],
+        },
+        ConfigSectionMeta {
+            id: "distribution".into(),
+            category: "clients".into(),
+            icon: "download".into(),
+            optional_block: true,
+            fields: vec![f("distribution.enabled", "boolean", None, "reload_nginx")],
+        },
+        ConfigSectionMeta {
+            id: "auth_portal".into(),
+            category: "clients".into(),
+            icon: "key".into(),
+            optional_block: true,
+            fields: vec![
+                f("auth_portal.root_domain", "string", None, "reload_nginx"),
+                f("auth_portal.prefix", "string", None, "reload_nginx"),
+            ],
+        },
+        ConfigSectionMeta {
+            id: "policy".into(),
+            category: "policy".into(),
+            icon: "lock".into(),
+            optional_block: false,
+            fields: vec![
+                f("policy.protect_default_route", "boolean", None, "none"),
+                f("policy.require_tls13", "boolean", None, "none"),
+                f("policy.require_http2", "boolean", None, "none"),
+                f("policy.require_http3", "boolean", None, "none"),
+            ],
+        },
+    ]
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct FieldDiff {
     pub field: String,

@@ -1,17 +1,20 @@
 use nodectl_contracts::api_dto::{
-    ApiErrorResponse, ApiFieldError, BackupPreviewRequest, CataloguePreviewRequest,
-    ChangePasswordRequest, ConfigApplyRequest, ConfigCheckRequest, ConfigPreviewRequest,
-    ConfigPreviewResponse, ConfigResponse, CredentialsRequest, DnsDomainZoneCheck, DnsStatusData,
-    DnsStatusResponse, DnsUpdateData, DnsUpdateRequest, DnsUpdateResponse, DnsVerifyRequest,
-    DnsVerifyResponse, FleetCopyPreviewRequest, FleetCopyResourceRef, FleetData, FleetGrantRequest,
-    FleetLocalNode, FleetRegisterRequest, FleetRemoveRequest, FleetResponse,
-    GenericPayloadResponse, JobStatusResponse, LoginRequest, LoginResponse, NetworkData,
-    NetworkPortsData, NetworkResponse, NodeInboundSummary, NodesData, NodesResponse,
-    OperationsListData, OperationsListResponse, OperationsRequest, OutboundTestRequest,
-    OverviewResponse, PanelStatusResponse, PresetsResponse, ProxyAccessActionRequest,
-    ProxyAccessData, ProxyAccessResponse, RoutingMatchRequest, RoutingMatchResponse, ServiceInfo,
-    SessionResponse, SetupClaimRequest, SetupInitRequest, SetupInitResponse, SetupStatusResponse,
-    TaskResponse, TelemetrySample, UnlockRequest, UnlockResponse, VersionsData, VersionsResponse,
+    ApiErrorResponse, ApiFieldError, AuditLogEntry, AuditLogsResponse, BackupPreviewRequest,
+    CataloguePreviewRequest, ChangePasswordRequest, ConfigApplyRequest, ConfigCheckRequest,
+    ConfigFieldMeta, ConfigPreviewRequest, ConfigPreviewResponse, ConfigResponse,
+    ConfigRevisionItem, ConfigRevisionsResponse, ConfigRollbackRequest, ConfigSectionMeta,
+    CredentialsInventoryItem, CredentialsInventoryResponse, CredentialsRequest, DnsDomainZoneCheck,
+    DnsPreflightCheck, DnsProvisionRequest, DnsStatusData, DnsStatusResponse, DnsUpdateData,
+    DnsUpdateRequest, DnsUpdateResponse, DnsVerifyRequest, DnsVerifyResponse,
+    FleetCopyPreviewRequest, FleetCopyResourceRef, FleetData, FleetGrantRequest, FleetLocalNode,
+    FleetRegisterRequest, FleetRemoveRequest, FleetResponse, GenericPayloadResponse,
+    JobStatusResponse, LoginRequest, LoginResponse, NetworkData, NetworkPortsData, NetworkResponse,
+    NodeInboundSummary, NodesData, NodesResponse, OperationsListData, OperationsListResponse,
+    OperationsRequest, OutboundTestRequest, OverviewResponse, PanelStatusResponse, PresetsResponse,
+    ProxyAccessActionRequest, ProxyAccessData, ProxyAccessResponse, RoutingMatchRequest,
+    RoutingMatchResponse, ServiceInfo, ServiceLogsResponse, SessionResponse, SetupClaimRequest,
+    SetupInitRequest, SetupInitResponse, SetupStatusResponse, TaskResponse, TelemetrySample,
+    TlsCertInfo, UnlockRequest, UnlockResponse, VersionsData, VersionsResponse,
     XraySnapshotResponse,
 };
 use utoipa::{
@@ -161,6 +164,32 @@ async fn doc_dns() {}
 #[allow(dead_code)]
 async fn doc_dns_verify() {}
 
+#[utoipa::path(post, path = "/dns/provision", tag = "traffic", security(("session" = []), ("csrf" = [])), request_body = DnsProvisionRequest,
+    responses((status = 200, body = TaskResponse), (status = 400, body = ApiErrorResponse), (status = 409, body = ApiErrorResponse)))]
+#[allow(dead_code)]
+async fn doc_dns_provision() {}
+
+#[utoipa::path(get, path = "/config/revisions", tag = "config", security(("session" = [])),
+    responses((status = 200, body = ConfigRevisionsResponse), (status = 401, body = ApiErrorResponse)))]
+#[allow(dead_code)]
+async fn doc_config_revisions() {}
+
+#[utoipa::path(post, path = "/config/rollback", tag = "config", security(("session" = []), ("csrf" = [])), request_body = ConfigRollbackRequest,
+    responses((status = 200, body = TaskResponse), (status = 400, body = ApiErrorResponse), (status = 409, body = ApiErrorResponse)))]
+#[allow(dead_code)]
+async fn doc_config_rollback() {}
+
+#[utoipa::path(get, path = "/services/{unit}/logs", tag = "operations", security(("session" = [])),
+    params(("unit" = String, Path, description = "Managed systemd unit name")),
+    responses((status = 200, body = ServiceLogsResponse), (status = 400, body = ApiErrorResponse)))]
+#[allow(dead_code)]
+async fn doc_service_logs() {}
+
+#[utoipa::path(get, path = "/audit", tag = "system", security(("session" = [])),
+    responses((status = 200, body = AuditLogsResponse), (status = 401, body = ApiErrorResponse)))]
+#[allow(dead_code)]
+async fn doc_audit() {}
+
 #[utoipa::path(get, path = "/services", tag = "operations", security(("session" = [])),
     responses((status = 200, body = Vec<ServiceInfo>)))]
 #[allow(dead_code)]
@@ -250,6 +279,11 @@ async fn doc_fleet_copy_preview() {}
 #[allow(dead_code)]
 async fn doc_backups_preview() {}
 
+#[utoipa::path(get, path = "/credentials", tag = "system", security(("session" = [])),
+    responses((status = 200, body = CredentialsInventoryResponse)))]
+#[allow(dead_code)]
+async fn doc_credentials_get() {}
+
 #[utoipa::path(post, path = "/credentials", tag = "system", security(("session" = []), ("csrf" = [])), request_body = CredentialsRequest,
     responses((status = 200, body = GenericPayloadResponse)))]
 #[allow(dead_code)]
@@ -285,7 +319,6 @@ async fn doc_openapi() {}
 #[openapi(
     info(
         title = "nodectl Admin API",
-        version = "0.14.0",
         description = "Transactional bare-metal node configuration, proxy access, and fleet control-plane API."
     ),
     servers((url = "/nc/api", description = "Shared HTTPS /nc/ console API")),
@@ -315,7 +348,12 @@ async fn doc_openapi() {}
         doc_dns,
         doc_dns_post,
         doc_dns_verify,
+        doc_dns_provision,
+        doc_config_revisions,
+        doc_config_rollback,
         doc_services,
+        doc_service_logs,
+        doc_audit,
         doc_operations_list,
         doc_operations_run,
         doc_job_status,
@@ -332,6 +370,7 @@ async fn doc_openapi() {}
         doc_fleet_remove,
         doc_fleet_copy_preview,
         doc_backups_preview,
+        doc_credentials_get,
         doc_credentials,
         doc_panel,
         doc_panel_password,
@@ -384,6 +423,19 @@ async fn doc_openapi() {}
         DnsVerifyRequest,
         DnsDomainZoneCheck,
         DnsVerifyResponse,
+        DnsPreflightCheck,
+        DnsProvisionRequest,
+        TlsCertInfo,
+        ConfigFieldMeta,
+        ConfigSectionMeta,
+        ConfigRevisionItem,
+        ConfigRevisionsResponse,
+        ConfigRollbackRequest,
+        AuditLogEntry,
+        AuditLogsResponse,
+        ServiceLogsResponse,
+        CredentialsInventoryItem,
+        CredentialsInventoryResponse,
         NodeInboundSummary,
         NodesData,
         NodesResponse,

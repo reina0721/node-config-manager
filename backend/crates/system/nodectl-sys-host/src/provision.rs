@@ -194,16 +194,36 @@ impl HostProvisionerPort for HostProvisioner {
             self.runner.run(&inst)?;
         }
 
-        let out = self
-            .runner
-            .run(&CommandSpec::new("unzip", ["-p", zip_s, "xray"]))?;
-        crate::artifacts::validate_service_elf(&out.stdout, &format!("linux_{arch}"))?;
-        atomic_write(target_path, &out.stdout)?;
+        let extract_dir = tmp.path().join("xray-extract");
+        fs::create_dir_all(&extract_dir)
+            .map_err(|e| DomainError::io("create xray extract dir", e))?;
+        let extract_s = extract_dir
+            .to_str()
+            .ok_or_else(|| DomainError::validation("non-UTF-8 extract dir"))?;
+        self.runner.run(&CommandSpec::new(
+            "unzip",
+            ["-q", "-o", zip_s, "xray", "-d", extract_s],
+        ))?;
+        let xray_bytes = fs::read(extract_dir.join("xray"))
+            .map_err(|e| DomainError::io("read extracted xray binary", e))?;
+        crate::artifacts::validate_service_elf(&xray_bytes, &format!("linux_{arch}"))?;
+        atomic_write(target_path, &xray_bytes)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(target_path, fs::Permissions::from_mode(0o755))
                 .map_err(|e| DomainError::io("chmod xray binary", e))?;
+        }
+        // Best-effort ensure locked geoip.dat & geosite.dat exist alongside Xray.
+        let geo_dir = Path::new("/usr/local/share/xray");
+        for (asset_key, filename) in [("geoip", "geoip.dat"), ("geosite", "geosite.dat")] {
+            let dest = geo_dir.join(filename);
+            if !dest.is_file()
+                && let Ok(bytes) = crate::artifacts::fetch_locked_asset("geodata", asset_key)
+            {
+                let _ = fs::create_dir_all(geo_dir);
+                let _ = atomic_write(&dest, &bytes);
+            }
         }
         Ok(())
     }

@@ -108,13 +108,15 @@ enum Action {
     Bootstrap {
         #[arg(long)]
         archive: PathBuf,
-        #[arg(long)]
+        #[arg(long, alias = "port")]
         bootstrap_port: Option<u16>,
         #[arg(long)]
         domain: Option<String>,
         #[arg(long, default_value = Assembly::default_admin_static_root())]
         static_root: PathBuf,
     },
+    /// Reload Nginx after ACME certificate renewal (invoked by acme.sh --reloadcmd).
+    RenewHook,
     /// Initialize node configuration with minimal inputs (domain required; IPs & preset defaults auto-filled).
     Setup {
         #[arg(long)]
@@ -233,6 +235,32 @@ fn run_bootstrap(
 
     if phase == NodePhase::Active {
         if cfg!(target_os = "linux") {
+            let unit_path = std::path::Path::new("/etc/systemd/system/nodectl-admin.service");
+            if let Ok(existing) = std::fs::read_to_string(unit_path) {
+                let desired_rw = format!(
+                    "ReadWritePaths=-{} -{} -/etc/systemd/system -/usr/local/bin -/usr/local/share/xray -/etc/nginx -/etc/xray -/etc/ssl/dmit -/etc/ssl/nodectl -/etc/nodectl-admin -/var/www -/var/log/xray -/var/lib/nodectl-geodata -/var/lib/nodectl-openlist -/var/lib/nodectl-openlist-files",
+                    app.store.config_dir.display(),
+                    app.store.state_dir.display()
+                );
+                let updated: String = existing
+                    .lines()
+                    .map(|line| {
+                        if line.starts_with("ReadWritePaths=") {
+                            desired_rw.as_str()
+                        } else {
+                            line
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    + "\n";
+                if updated != existing {
+                    let _ = app
+                        .provisioner
+                        .write_systemd_unit("nodectl-admin.service", &updated);
+                    let _ = app.systemd.daemon_reload();
+                }
+            }
             let _ = app.systemd.restart("nodectl-admin");
             let _ = app.systemd.restart("nodectl-share");
             let _ = app.systemd.restart("nodectl-proxy-access");
@@ -338,6 +366,14 @@ fn run() -> Result<()> {
             static_root,
         } => {
             run_bootstrap(&app, &archive, bootstrap_port, domain, &static_root)?;
+        }
+        Action::RenewHook => {
+            if cfg!(target_os = "linux") {
+                app.systemd
+                    .reload("nginx")
+                    .or_else(|_| app.systemd.restart("nginx"))?;
+            }
+            println!("renew-hook completed");
         }
         Action::Setup {
             domain,

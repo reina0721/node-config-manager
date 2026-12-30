@@ -12,24 +12,31 @@ use axum::{
 use nodectl_contracts::{
     JobStepStatus, NodePhase, OriginPolicy, PresetDescriptor,
     api_dto::{
+        AuditLogEntry, AuditLogsResponse, BackupPreviewRequest, CataloguePreviewRequest,
         ChangePasswordRequest, ConfigApplyRequest, ConfigCheckRequest, ConfigPreviewRequest,
-        ConfigPreviewResponse, ConfigResponse, DnsStatusData, DnsStatusResponse, DnsUpdateData,
-        DnsUpdateRequest, DnsUpdateResponse, DnsVerifyRequest, FleetData, FleetLocalNode,
-        FleetResponse, GenericPayloadResponse, LoginRequest, LoginResponse, NetworkData,
-        NetworkPortsData, NetworkResponse, NodeInboundSummary, NodesData, NodesResponse,
-        OperationsListData, OperationsListResponse, OperationsRequest, OverviewResponse,
+        ConfigPreviewResponse, ConfigResponse, ConfigRevisionItem, ConfigRevisionsResponse,
+        ConfigRollbackRequest, CredentialsInventoryItem, CredentialsInventoryResponse,
+        CredentialsRequest, DnsProvisionRequest, DnsStatusData, DnsStatusResponse, DnsUpdateData,
+        DnsUpdateRequest, DnsUpdateResponse, DnsVerifyRequest, FleetCopyPreviewRequest, FleetData,
+        FleetGrantRequest, FleetLocalNode, FleetRegisterRequest, FleetRemoveRequest, FleetResponse,
+        GenericPayloadResponse, LoginRequest, LoginResponse, NetworkData, NetworkPortsData,
+        NetworkResponse, NodeInboundSummary, NodesData, NodesResponse, OperationsListData,
+        OperationsListResponse, OperationsRequest, OutboundTestRequest, OverviewResponse,
         PanelStatusResponse, PresetsResponse, ProxyAccessActionRequest, ProxyAccessData,
         ProxyAccessResponse, RoutingMatchRequest, RoutingMatchResponse, ServiceInfo,
-        SessionResponse, SetupClaimRequest, SetupInitRequest, TaskResponse, UnlockRequest,
-        UnlockResponse, VersionsData, VersionsResponse, XraySnapshotResponse,
+        ServiceLogsResponse, SessionResponse, SetupClaimRequest, SetupInitRequest, TaskResponse,
+        UnlockRequest, UnlockResponse, VersionsData, VersionsResponse, XraySnapshotResponse,
     },
+    build_config_catalog,
     catalogue::inbound_capabilities,
     evaluate_mutation,
     ports::{DnsTlsProvisionPort, HostProvisionerPort, SetupPort, SystemdPort},
     spi::RenderContributor,
 };
 use nodectl_kernel::{DomainError, ErrorCode, ShutdownCoordinator};
-use nodectl_render::{mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles};
+use nodectl_render::{
+    json_to_yaml, mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles, render_qr_svg,
+};
 use nodectl_sys_host::HostMeter;
 use nodectl_sys_store::{AuditLog, ReleaseStore};
 use nodectl_tx::{
@@ -255,9 +262,18 @@ async fn handle_logout(State(state): State<Arc<AdminAppState>>, headers: HeaderM
         }
         auth.logout(&sid);
     }
-    json_ok(GenericPayloadResponse {
+    let mut resp = json_ok(GenericPayloadResponse {
         data: json!({ "logged_out": true }),
-    })
+    });
+    let clear_cookie = if state.development {
+        "nodectl_admin_dev=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+    } else {
+        "__Secure-nodectl_nc=; Path=/nc/; Max-Age=0; HttpOnly; SameSite=Strict; Secure"
+    };
+    if let Ok(val) = HeaderValue::from_str(clear_cookie) {
+        resp.headers_mut().append(header::SET_COOKIE, val);
+    }
+    resp
 }
 
 async fn handle_unlock(
@@ -302,26 +318,96 @@ fn require_get_auth(state: &AdminAppState, headers: &HeaderMap) -> Result<(), Do
     Ok(())
 }
 
+const ALLOWED_SYSTEMD_SERVICES: &[&str] = &[
+    "nginx",
+    "xray",
+    "nodectl-admin",
+    "nodectl-share",
+    "usque-warp",
+    "usque-cn",
+    "librespeed",
+    "openlist",
+    "nodectl-proxy-access",
+];
+
+fn collect_services(state: &AdminAppState) -> Vec<ServiceInfo> {
+    let mut services = Vec::new();
+    if let Some(systemd) = &state.systemd {
+        for name in ALLOWED_SYSTEMD_SERVICES {
+            if let Ok(st) = systemd.status(name)
+                && (st.load_state == "loaded"
+                    || matches!(*name, "nginx" | "xray" | "nodectl-admin"))
+            {
+                services.push(ServiceInfo {
+                    name: st.name,
+                    active: st.active_state == "active",
+                    active_state: st.active_state,
+                    sub_state: st.sub_state,
+                    enabled: st.enabled,
+                });
+            }
+        }
+    }
+    services
+}
+
 async fn handle_overview(State(state): State<Arc<AdminAppState>>, headers: HeaderMap) -> Response {
     if let Err(err) = require_get_auth(&state, &headers) {
         return error_response(err);
     }
     let telemetry = state.meter.lock().expect("meter mutex").sample_typed();
     let deployed = state.store.pointer_raw("current").ok().flatten();
-    let preset = state
-        .store
-        .load_raw_inputs()
-        .ok()
-        .and_then(|(c, _)| c.preset)
+    let raw_cfg = state.store.load_raw_inputs().ok().map(|(c, _)| c);
+    let preset = raw_cfg
+        .as_ref()
+        .and_then(|c| c.preset.clone())
         .unwrap_or_else(|| state.default_preset.clone());
+    let services = collect_services(&state);
+    let mut checks = Vec::new();
+    checks.push(nodectl_contracts::spi::HealthCheck {
+        component: "configuration".into(),
+        ok: raw_cfg.is_some(),
+        summary: raw_cfg
+            .as_ref()
+            .map(|c| c.node.domain.clone())
+            .unwrap_or_else(|| "not initialized".into()),
+    });
+    if let Some(cfg) = &raw_cfg {
+        let cert_ok = std::path::Path::new(&cfg.tls.domain_cert_dir)
+            .join("fullchain.pem")
+            .is_file();
+        checks.push(nodectl_contracts::spi::HealthCheck {
+            component: "tls_certificate".into(),
+            ok: cert_ok,
+            summary: if cert_ok {
+                cfg.tls.domain_cert_dir.clone()
+            } else {
+                "pending issuance".into()
+            },
+        });
+    }
+    for svc in &services {
+        if matches!(svc.name.as_str(), "nginx" | "xray" | "nodectl-admin") {
+            checks.push(nodectl_contracts::spi::HealthCheck {
+                component: format!("service:{}", svc.name),
+                ok: svc.active,
+                summary: format!("{} ({})", svc.active_state, svc.sub_state),
+            });
+        }
+    }
+    let healthy = deployed.is_some()
+        && services
+            .iter()
+            .filter(|s| matches!(s.name.as_str(), "nginx" | "xray"))
+            .all(|s| s.active);
     json_ok(OverviewResponse {
         version: env!("CARGO_PKG_VERSION").into(),
         preset,
-        deployed_release: deployed.clone(),
-        healthy: deployed.is_some(),
+        deployed_release: deployed,
+        healthy,
         telemetry,
-        services: Vec::new(),
-        checks: Vec::new(),
+        services,
+        checks,
     })
 }
 
@@ -355,12 +441,14 @@ async fn handle_config_get(
         .clone()
         .unwrap_or_else(|| state.default_preset.clone());
     let policy = config.effective_policy();
+    let catalog = build_config_catalog(&policy);
     json_ok(ConfigResponse {
         revision,
         preset,
         policy,
         config,
         capabilities: inbound_capabilities(),
+        catalog,
     })
 }
 
@@ -393,7 +481,8 @@ async fn handle_config_preview(
         Ok(v) => v,
         Err(err) => return error_response(err),
     };
-    let policy = req.config.effective_policy();
+    // Always evaluate mutation policy against persisted baseline `old_cfg`, NEVER caller-supplied `req.config`.
+    let policy = old_cfg.effective_policy();
     let changes = match evaluate_mutation(&old_cfg, &req.config, &policy, unlocked) {
         Ok(c) => c,
         Err(err) => return error_response(err),
@@ -401,6 +490,19 @@ async fn handle_config_preview(
     if let Err(err) = nodectl_contracts::config::validate_preview(&req.config, &secrets) {
         return error_response(err);
     }
+    let diff = changes
+        .iter()
+        .map(|c| {
+            format!(
+                "{} {}: {} -> {}",
+                if c.protected { "[protected]" } else { "[safe]" },
+                c.field,
+                c.before,
+                c.after
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let revision = match state.store.fingerprint() {
         Ok(r) => r,
         Err(err) => return error_response(err),
@@ -419,7 +521,7 @@ async fn handle_config_preview(
         plan: plan_id,
         revision,
         changes,
-        diff: String::new(),
+        diff,
     })
 }
 
@@ -855,21 +957,186 @@ async fn handle_services(State(state): State<Arc<AdminAppState>>, headers: Heade
     if let Err(err) = require_get_auth(&state, &headers) {
         return error_response(err);
     }
-    let mut services = Vec::new();
-    if let Some(systemd) = &state.systemd {
-        for name in ["nginx", "xray", "nodectl-admin", "nodectl-share"] {
-            if let Ok(st) = systemd.status(name) {
-                services.push(ServiceInfo {
-                    name: st.name,
-                    active: st.active_state == "active",
-                    active_state: st.active_state,
-                    sub_state: st.sub_state,
-                    enabled: st.load_state == "loaded",
-                });
+    json_ok(collect_services(&state))
+}
+
+async fn handle_service_logs(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Path(unit): Path<String>,
+) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    if !ALLOWED_SYSTEMD_SERVICES.contains(&unit.as_str()) {
+        return error_response(DomainError::validation(format!(
+            "unsupported systemd unit `{unit}`"
+        )));
+    }
+    let Some(systemd) = &state.systemd else {
+        return json_ok(ServiceLogsResponse {
+            unit,
+            lines: Vec::new(),
+        });
+    };
+    match systemd.journal_tail(&unit, 120) {
+        Ok(lines) => json_ok(ServiceLogsResponse { unit, lines }),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn handle_audit_get(State(state): State<Arc<AdminAppState>>, headers: HeaderMap) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let entries = state
+        .audit
+        .recent(100)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| AuditLogEntry {
+            timestamp: e.ts,
+            actor: e.actor,
+            action: e.action,
+            ok: e.ok,
+            detail: e.detail.map(|v| match v {
+                serde_json::Value::String(s) => s,
+                other => other.to_string(),
+            }),
+        })
+        .collect();
+    json_ok(AuditLogsResponse { entries })
+}
+
+async fn handle_config_revisions(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let current = state.store.pointer_raw("current").ok().flatten();
+    let previous = state.store.pointer_raw("previous").ok().flatten();
+    let mut ids = Vec::new();
+    let releases_dir = state.store.state_dir.join("releases");
+    if let Ok(read_dir) = std::fs::read_dir(&releases_dir) {
+        for entry in read_dir.flatten() {
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
+                && let Some(name) = entry.file_name().to_str()
+            {
+                ids.push(name.to_owned());
             }
         }
     }
-    json_ok(services)
+    ids.sort();
+    ids.reverse();
+    let revisions = ids
+        .into_iter()
+        .map(|id| ConfigRevisionItem {
+            current: current.as_deref() == Some(id.as_str()),
+            previous: previous.as_deref() == Some(id.as_str()),
+            id,
+        })
+        .collect();
+    json_ok(ConfigRevisionsResponse { revisions })
+}
+
+async fn handle_config_rollback(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ConfigRollbackRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    if req.release.trim().is_empty() || req.confirm != req.release {
+        return error_response(DomainError::validation(
+            "rollback confirmation must match target release id",
+        ));
+    }
+    let rel_dir = match state.store.release_path(&req.release) {
+        Ok(d) if d.is_dir() => d,
+        _ => {
+            return error_response(DomainError::new(
+                ErrorCode::NotFound,
+                format!("release `{}` not found", req.release),
+            ));
+        }
+    };
+    let job = {
+        let mut jobs = state.jobs.lock().expect("jobs mutex");
+        match jobs.start_with_steps("config_rollback", &["switch_pointer", "reload_services"]) {
+            Ok(j) => j,
+            Err(err) => return error_response(err),
+        }
+    };
+    let prev = state.store.pointer_raw("current").ok().flatten();
+    let outcome = state
+        .store
+        .set_pointer("previous", prev.as_deref())
+        .and_then(|()| state.store.set_pointer("current", Some(&req.release)))
+        .and_then(|()| {
+            if cfg!(target_os = "linux")
+                && let (Some(prov), Some(systemd)) = (&state.provisioner, &state.systemd)
+            {
+                for (src, dest) in [
+                    ("xray.json", "/etc/xray/config.json"),
+                    ("nginx.conf", "/etc/nginx/nginx.conf"),
+                ] {
+                    if let Ok(bytes) = std::fs::read(rel_dir.join(src)) {
+                        let _ = nodectl_kernel::fs_atomic::atomic_write(
+                            std::path::Path::new(dest),
+                            &bytes,
+                        );
+                    }
+                }
+                for (src, unit) in [
+                    ("systemd/xray.service", "xray.service"),
+                    ("systemd/nginx.service", "nginx.service"),
+                ] {
+                    if let Ok(content) = std::fs::read_to_string(rel_dir.join(src)) {
+                        let _ = prov.write_systemd_unit(unit, &content);
+                    }
+                }
+                systemd.daemon_reload()?;
+                systemd.restart("xray")?;
+                systemd
+                    .reload("nginx")
+                    .or_else(|_| systemd.restart("nginx"))?;
+            }
+            Ok(json!({ "release": req.release }))
+        });
+    if let Ok(mut jobs) = state.jobs.lock() {
+        match outcome {
+            Ok(val) => {
+                let _ = jobs.update_step(&job.id, "switch_pointer", JobStepStatus::Done, None);
+                let _ = jobs.update_step(&job.id, "reload_services", JobStepStatus::Done, None);
+                let _ = jobs.finish(&job.id, Ok(val));
+                let _ = state.audit.append(
+                    "admin",
+                    "config_rollback",
+                    true,
+                    Some(json!({ "release": req.release })),
+                );
+            }
+            Err(err) => {
+                let _ = jobs.update_step(
+                    &job.id,
+                    "reload_services",
+                    JobStepStatus::Failed,
+                    Some(err.detail.clone()),
+                );
+                let _ = jobs.finish(&job.id, Err(err));
+                let _ = state.audit.append(
+                    "admin",
+                    "config_rollback",
+                    false,
+                    Some(json!({ "release": req.release })),
+                );
+            }
+        }
+    }
+    json_ok(TaskResponse { job: job.id })
 }
 
 async fn handle_xray(State(state): State<Arc<AdminAppState>>, headers: HeaderMap) -> Response {
@@ -923,14 +1190,24 @@ async fn handle_clients_export(
     let payload = match format.as_str() {
         "xray" => render_profiles(c, s),
         "mihomo" => mihomo_proxies_yaml(c, s).and_then(|b| {
-            serde_json::from_slice(&b).map_err(|e| {
+            let mut val: serde_json::Value = serde_json::from_slice(&b).map_err(|e| {
                 DomainError::new(ErrorCode::Internal, "decode mihomo YAML").with_source(e)
-            })
+            })?;
+            let yaml = json_to_yaml(&val);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("yaml".into(), json!(yaml));
+            }
+            Ok(val)
         }),
         "mihomo-weighted" => mihomo_weighted_yaml(c, s, None).and_then(|b| {
-            serde_json::from_slice(&b).map_err(|e| {
+            let mut val: serde_json::Value = serde_json::from_slice(&b).map_err(|e| {
                 DomainError::new(ErrorCode::Internal, "decode mihomo weighted YAML").with_source(e)
-            })
+            })?;
+            let yaml = json_to_yaml(&val);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("yaml".into(), json!(yaml));
+            }
+            Ok(val)
         }),
         _ => Err(DomainError::validation(
             "format must be one of: xray, mihomo, mihomo-weighted",
@@ -966,6 +1243,30 @@ fn require_post_auth(state: &AdminAppState, headers: &HeaderMap) -> Result<(), D
         .map(|_| ())
 }
 
+fn sanitize_proxy_access_json(val: &mut serde_json::Value) {
+    match val {
+        serde_json::Value::Object(map) => {
+            for secret_key in [
+                "password_hash",
+                "password_salt",
+                "transit_uuid",
+                "portal_uuid",
+            ] {
+                map.remove(secret_key);
+            }
+            for child in map.values_mut() {
+                sanitize_proxy_access_json(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                sanitize_proxy_access_json(item);
+            }
+        }
+        _ => {}
+    }
+}
+
 async fn handle_proxy_access_get(
     State(state): State<Arc<AdminAppState>>,
     headers: HeaderMap,
@@ -975,10 +1276,11 @@ async fn handle_proxy_access_get(
     }
     let access_file = state.store.state_dir.join("proxy-access/access.json");
     let enabled = access_file.is_file();
-    let users = std::fs::read_to_string(&access_file)
+    let mut users = std::fs::read_to_string(&access_file)
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .unwrap_or_else(|| json!({ "users": [], "sessions": [] }));
+    sanitize_proxy_access_json(&mut users);
     json_ok(ProxyAccessResponse {
         data: ProxyAccessData {
             enabled,
@@ -1049,14 +1351,23 @@ async fn handle_operations_post(
         }
     };
     let outcome: Result<serde_json::Value, DomainError> = match req.operation.as_str() {
-        "restart" => {
+        "restart" | "start" | "stop" | "reload" => {
             let service = req.service.as_deref().unwrap_or("xray");
-            if let Some(systemd) = &state.systemd {
-                systemd
-                    .restart(service)
-                    .map(|()| json!({ "service": service, "restarted": true }))
+            if !ALLOWED_SYSTEMD_SERVICES.contains(&service) {
+                Err(DomainError::validation(format!(
+                    "service `{service}` is not in the managed systemd allowlist"
+                )))
+            } else if let Some(systemd) = &state.systemd {
+                let op_res = match req.operation.as_str() {
+                    "start" => systemd.start(service),
+                    "stop" => systemd.stop(service),
+                    "reload" => systemd.reload(service),
+                    _ => systemd.restart(service),
+                };
+                op_res
+                    .map(|()| json!({ "service": service, "operation": req.operation, "ok": true }))
             } else {
-                Ok(json!({ "service": service, "restarted": false }))
+                Ok(json!({ "service": service, "operation": req.operation, "ok": false }))
             }
         }
         "render" => nodectl_render::render_to_store(&state.store, &state.render_contributors)
@@ -1091,15 +1402,493 @@ async fn handle_operations_post(
     json_ok(TaskResponse { job: job.id })
 }
 
+async fn handle_catalogue_preview(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<CataloguePreviewRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let (old_cfg, mut secrets) = match state.store.load_raw_inputs() {
+        Ok(v) => v,
+        Err(err) => return error_response(err),
+    };
+    let mut next_cfg = old_cfg.clone();
+    if let Err(err) = req.edit.apply(&mut next_cfg, &mut secrets) {
+        return error_response(err);
+    }
+    let policy = old_cfg.effective_policy();
+    let changes = match evaluate_mutation(&old_cfg, &next_cfg, &policy, false) {
+        Ok(c) => c,
+        Err(err) => return error_response(err),
+    };
+    if let Err(err) = nodectl_contracts::config::validate_preview(&next_cfg, &secrets) {
+        return error_response(err);
+    }
+    let revision = state.store.fingerprint().unwrap_or_default();
+    let diff = changes
+        .iter()
+        .map(|c| format!("{}: {} -> {}", c.field, c.before, c.after))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let plan_id = Uuid::new_v4().simple().to_string();
+    state.plans.lock().expect("plans mutex").insert(StagedPlan {
+        id: plan_id.clone(),
+        created: 0,
+        revision: revision.clone(),
+        config: next_cfg,
+        secrets,
+        changes: changes.clone(),
+        checked_release: None,
+    });
+    json_ok(ConfigPreviewResponse {
+        plan: plan_id,
+        revision,
+        changes,
+        diff,
+    })
+}
+
+async fn handle_catalogue_copy_source(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let cat = state
+        .store
+        .load_raw_inputs()
+        .ok()
+        .and_then(|(c, _)| c.management)
+        .unwrap_or_default();
+    json_ok(GenericPayloadResponse {
+        data: serde_json::to_value(cat).unwrap_or_else(|_| json!({})),
+    })
+}
+
+async fn handle_copy_preview(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<FleetCopyPreviewRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let revision = state.store.fingerprint().unwrap_or_default();
+    let diff = req
+        .resources
+        .iter()
+        .map(|r| format!("copy {}:{}", r.kind, r.id))
+        .collect::<Vec<_>>()
+        .join("\n");
+    json_ok(ConfigPreviewResponse {
+        plan: req.request.simple().to_string(),
+        revision,
+        changes: Vec::new(),
+        diff,
+    })
+}
+
+async fn handle_outbounds_test(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<OutboundTestRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let job = {
+        let mut jobs = state.jobs.lock().expect("jobs mutex");
+        match jobs.start_with_steps("outbound_test", &["probe"]) {
+            Ok(j) => j,
+            Err(err) => return error_response(err),
+        }
+    };
+    let target = state
+        .store
+        .load_raw_inputs()
+        .ok()
+        .and_then(|(c, _)| c.management)
+        .and_then(|mut m| m.upstreams.remove(&req.id));
+    let outcome = match target {
+        Some(up) => {
+            let addr = format!("{}:{}", up.address, up.port);
+            let started = std::time::Instant::now();
+            match std::net::TcpStream::connect_timeout(
+                &addr
+                    .parse()
+                    .unwrap_or_else(|_| "127.0.0.1:0".parse().unwrap()),
+                std::time::Duration::from_secs(5),
+            ) {
+                Ok(_) => Ok(json!({
+                    "id": req.id,
+                    "reachable": true,
+                    "latency_ms": started.elapsed().as_millis() as u64,
+                })),
+                Err(e) => Ok(json!({
+                    "id": req.id,
+                    "reachable": false,
+                    "error": e.to_string(),
+                })),
+            }
+        }
+        None => Err(DomainError::new(
+            ErrorCode::NotFound,
+            format!("upstream outbound {} not found", req.id),
+        )),
+    };
+    if let Ok(mut jobs) = state.jobs.lock() {
+        let ok = outcome.is_ok();
+        let _ = jobs.update_step(
+            &job.id,
+            "probe",
+            if ok {
+                JobStepStatus::Done
+            } else {
+                JobStepStatus::Failed
+            },
+            None,
+        );
+        let _ = jobs.finish(&job.id, outcome);
+    }
+    json_ok(TaskResponse { job: job.id })
+}
+
+async fn handle_proxy_access_export(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let domain = state
+        .store
+        .load_raw_inputs()
+        .ok()
+        .map(|(c, _)| c.node.domain)
+        .unwrap_or_default();
+    let url = format!("https://{domain}/nodes/");
+    let qr_svg = render_qr_svg(&url).ok();
+    json_ok(GenericPayloadResponse {
+        data: json!({ "subscription_url": url, "qr_svg": qr_svg }),
+    })
+}
+
+async fn handle_proxy_access_client_links(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let domain = state
+        .store
+        .load_raw_inputs()
+        .ok()
+        .map(|(c, _)| c.node.domain)
+        .unwrap_or_default();
+    let url = format!("https://{domain}/nodes/?client={id}");
+    let qr_svg = render_qr_svg(&url).ok();
+    json_ok(GenericPayloadResponse {
+        data: json!({ "id": id, "url": url, "qr_svg": qr_svg }),
+    })
+}
+
+async fn handle_proxy_access_profile(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Path((_id, format)): Path<(Uuid, String)>,
+) -> Response {
+    handle_clients_export(State(state), headers, Path(format)).await
+}
+
+fn load_fleet_doc(state: &AdminAppState) -> serde_json::Value {
+    let path = state.store.state_dir.join("admin/fleet.json");
+    std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({ "peers": [], "grants": [] }))
+}
+
+fn save_fleet_doc(state: &AdminAppState, doc: &serde_json::Value) -> Result<(), DomainError> {
+    let dir = state.store.state_dir.join("admin");
+    nodectl_kernel::fs_atomic::private_dir(&dir)?;
+    let bytes = serde_json::to_vec_pretty(doc)
+        .map_err(|e| DomainError::new(ErrorCode::Internal, "encode fleet.json").with_source(e))?;
+    nodectl_kernel::fs_atomic::atomic_write(&dir.join("fleet.json"), &bytes)
+}
+
+async fn handle_fleet_grant(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<FleetGrantRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let mut doc = load_fleet_doc(&state);
+    let id = Uuid::new_v4();
+    let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    if let Some(grants) = doc["grants"].as_array_mut() {
+        grants.push(json!({ "id": id, "name": req.name, "scope": req.scope }));
+    }
+    if let Err(err) = save_fleet_doc(&state, &doc) {
+        return error_response(err);
+    }
+    let _ = state.audit.append("admin", "fleet_grant", true, None);
+    json_ok(GenericPayloadResponse {
+        data: json!({ "id": id, "name": req.name, "scope": req.scope, "token": token }),
+    })
+}
+
+async fn handle_fleet_register(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<FleetRegisterRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let mut doc = load_fleet_doc(&state);
+    let id = Uuid::new_v4();
+    if let Some(peers) = doc["peers"].as_array_mut() {
+        peers.push(json!({
+            "id": id,
+            "name": req.name,
+            "hostname": req.hostname,
+            "address": req.address,
+            "port": req.port,
+        }));
+    }
+    if let Err(err) = save_fleet_doc(&state, &doc) {
+        return error_response(err);
+    }
+    let _ = state.audit.append("admin", "fleet_register", true, None);
+    json_ok(GenericPayloadResponse {
+        data: json!({ "id": id, "registered": true }),
+    })
+}
+
+async fn handle_fleet_remove(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<FleetRemoveRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let mut doc = load_fleet_doc(&state);
+    let key = if req.grant { "grants" } else { "peers" };
+    let target = req.id.to_string();
+    if let Some(arr) = doc[key].as_array_mut() {
+        arr.retain(|item| item["id"].as_str() != Some(target.as_str()));
+    }
+    if let Err(err) = save_fleet_doc(&state, &doc) {
+        return error_response(err);
+    }
+    let _ = state.audit.append("admin", "fleet_remove", true, None);
+    json_ok(GenericPayloadResponse {
+        data: json!({ "removed": true, "id": req.id }),
+    })
+}
+
+async fn handle_backups_preview(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<BackupPreviewRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let Ok(rel_dir) = state.store.release_path(&req.snapshot) else {
+        return error_response(DomainError::new(
+            ErrorCode::NotFound,
+            format!("snapshot `{}` not found", req.snapshot),
+        ));
+    };
+    let target_toml = std::fs::read_to_string(rel_dir.join("source/node.toml")).unwrap_or_default();
+    let current_toml = state
+        .store
+        .load_raw_inputs()
+        .ok()
+        .and_then(|(c, _)| toml::to_string_pretty(&c).ok())
+        .unwrap_or_default();
+    let diff = if target_toml == current_toml {
+        "no configuration differences".to_owned()
+    } else {
+        format!(
+            "snapshot {} differs from active node.toml ({} bytes vs {} bytes)",
+            req.snapshot,
+            target_toml.len(),
+            current_toml.len()
+        )
+    };
+    let revision = state.store.fingerprint().unwrap_or_default();
+    json_ok(ConfigPreviewResponse {
+        plan: req.snapshot,
+        revision,
+        changes: Vec::new(),
+        diff,
+    })
+}
+
+async fn handle_credentials_get(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(err) = require_get_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let sid = extract_session_id(&headers, state.development).unwrap_or_default();
+    let unlocked = state
+        .auth
+        .lock()
+        .expect("auth mutex")
+        .validate_session(&state.store, &sid, None)
+        .ok()
+        .is_some_and(|s| {
+            s.unlock_ticket
+                .as_ref()
+                .is_some_and(|(_, exp)| *exp > now_secs())
+        });
+    let secrets = state.store.load_raw_inputs().ok().map(|(_, s)| s);
+    let cred_dir = state.store.config_dir.join("credentials");
+    let items = vec![
+        CredentialsInventoryItem {
+            key: "xhttp_uuid".into(),
+            kind: "vless_uuid".into(),
+            configured: secrets.as_ref().is_some_and(|s| !s.xhttp_uuid.is_empty()),
+            rotatable: true,
+            value: unlocked
+                .then(|| secrets.as_ref().map(|s| s.xhttp_uuid.clone()))
+                .flatten(),
+        },
+        CredentialsInventoryItem {
+            key: "ws_uuid".into(),
+            kind: "vless_uuid".into(),
+            configured: secrets.as_ref().is_some_and(|s| !s.ws_uuid.is_empty()),
+            rotatable: true,
+            value: unlocked
+                .then(|| secrets.as_ref().map(|s| s.ws_uuid.clone()))
+                .flatten(),
+        },
+        CredentialsInventoryItem {
+            key: "reality_uuid".into(),
+            kind: "vless_uuid".into(),
+            configured: secrets.as_ref().is_some_and(|s| !s.reality_uuid.is_empty()),
+            rotatable: true,
+            value: unlocked
+                .then(|| secrets.as_ref().map(|s| s.reality_uuid.clone()))
+                .flatten(),
+        },
+        CredentialsInventoryItem {
+            key: "reality_short_id".into(),
+            kind: "reality_short_id".into(),
+            configured: secrets
+                .as_ref()
+                .is_some_and(|s| !s.reality_short_id.is_empty()),
+            rotatable: true,
+            value: unlocked
+                .then(|| secrets.as_ref().map(|s| s.reality_short_id.clone()))
+                .flatten(),
+        },
+        CredentialsInventoryItem {
+            key: "cloudflare_token".into(),
+            kind: "api_token".into(),
+            configured: cred_dir.join("cloudflare-token").is_file(),
+            rotatable: false,
+            value: None,
+        },
+    ];
+    json_ok(CredentialsInventoryResponse { items })
+}
+
+async fn handle_credentials_post(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<CredentialsRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let sid = extract_session_id(&headers, state.development).unwrap_or_default();
+    let unlocked = state
+        .auth
+        .lock()
+        .expect("auth mutex")
+        .validate_session(&state.store, &sid, None)
+        .ok()
+        .is_some_and(|s| {
+            s.unlock_ticket
+                .as_ref()
+                .is_some_and(|(_, exp)| *exp > now_secs())
+        });
+    if !unlocked {
+        return error_response(DomainError::new(
+            ErrorCode::StepUpRequired,
+            "step-up unlock required to rotate credentials",
+        ));
+    }
+    if req.action != "rotate" {
+        return error_response(DomainError::validation(format!(
+            "unsupported credentials action `{}`",
+            req.action
+        )));
+    }
+    let (cfg, mut secrets) = match state.store.load_raw_inputs() {
+        Ok(v) => v,
+        Err(err) => return error_response(err),
+    };
+    let mut rotated = Vec::new();
+    for field in &req.fields {
+        match field.as_str() {
+            "xhttp_uuid" => {
+                secrets.xhttp_uuid = Uuid::new_v4().to_string();
+                rotated.push("xhttp_uuid");
+            }
+            "ws_uuid" => {
+                secrets.ws_uuid = Uuid::new_v4().to_string();
+                rotated.push("ws_uuid");
+            }
+            "reality_uuid" => {
+                secrets.reality_uuid = Uuid::new_v4().to_string();
+                rotated.push("reality_uuid");
+            }
+            "reality_short_id" => {
+                secrets.reality_short_id = Uuid::new_v4().simple().to_string()[..16].to_owned();
+                rotated.push("reality_short_id");
+            }
+            _ => {}
+        }
+    }
+    if !rotated.is_empty() {
+        let validated = match nodectl_contracts::ValidatedConfig::try_new(cfg, secrets) {
+            Ok(v) => v,
+            Err(err) => return error_response(err),
+        };
+        if let Err(err) = state.store.save_inputs(&validated) {
+            return error_response(err);
+        }
+    }
+    let _ = state.audit.append(
+        "admin",
+        "credentials_rotate",
+        true,
+        Some(json!({ "fields": rotated })),
+    );
+    json_ok(GenericPayloadResponse {
+        data: json!({ "rotated": rotated }),
+    })
+}
+
 async fn handle_fleet_get(State(state): State<Arc<AdminAppState>>, headers: HeaderMap) -> Response {
     if let Err(err) = require_get_auth(&state, &headers) {
         return error_response(err);
     }
-    let peers_path = state.store.state_dir.join("fleet/peers.json");
-    let peers = std::fs::read_to_string(&peers_path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .unwrap_or_else(|| json!([]));
+    let doc = load_fleet_doc(&state);
     json_ok(FleetResponse {
         data: FleetData {
             local: FleetLocalNode {
@@ -1111,7 +1900,7 @@ async fn handle_fleet_get(State(state): State<Arc<AdminAppState>>, headers: Head
                     .ok()
                     .map(|(c, _)| c.node.domain),
             },
-            peers,
+            peers: doc["peers"].clone(),
         },
     })
 }
@@ -1124,15 +1913,22 @@ async fn handle_versions_get(
         return error_response(err);
     }
     let locked = nodectl_kernel::versions_lock();
-    let components = ["xray", "mihomo", "sing-box", "usque", "acme.sh", "geodata"]
-        .into_iter()
-        .map(|name| {
-            (
-                name.to_owned(),
-                locked.version(name).unwrap_or("unknown").to_owned(),
-            )
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
+    let components = [
+        ("xray", "xray"),
+        ("mihomo", "mihomo"),
+        ("sing-box", "sing-box"),
+        ("usque", "usque"),
+        ("acme.sh", "acme"),
+        ("geodata", "geodata"),
+    ]
+    .into_iter()
+    .map(|(display, key)| {
+        (
+            display.to_owned(),
+            locked.version(key).unwrap_or("unknown").to_owned(),
+        )
+    })
+    .collect::<std::collections::BTreeMap<_, _>>();
     json_ok(VersionsResponse {
         data: VersionsData {
             nodectl: env!("CARGO_PKG_VERSION").into(),
@@ -1225,6 +2021,18 @@ async fn handle_dns_get(State(state): State<Arc<AdminAppState>>, headers: Header
             .join("fullchain.pem")
             .is_file()
     });
+    let cert_info = cfg.as_ref().and_then(|c| {
+        state
+            .dns_tls
+            .as_ref()
+            .and_then(|p| p.inspect_certificate(std::path::Path::new(&c.tls.domain_cert_dir)))
+    });
+    let preflight = state
+        .dns_tls
+        .as_ref()
+        .map(|p| p.preflight_checks())
+        .unwrap_or_default();
+    let acme_installed = state.store.state_dir.join("acme/acme.sh").is_file();
     json_ok(DnsStatusResponse {
         data: DnsStatusData {
             domain: cfg
@@ -1238,8 +2046,157 @@ async fn handle_dns_get(State(state): State<Arc<AdminAppState>>, headers: Header
             cloudflare_token_configured: cred_dir.join("cloudflare-token").is_file(),
             acme_email_configured: cred_dir.join("acme-email").is_file(),
             tls_cert_present: cert_exists,
+            acme_installed,
+            cert_info,
+            preflight,
         },
     })
+}
+
+async fn handle_dns_provision(
+    State(state): State<Arc<AdminAppState>>,
+    headers: HeaderMap,
+    Json(req): Json<DnsProvisionRequest>,
+) -> Response {
+    if let Err(err) = require_post_auth(&state, &headers) {
+        return error_response(err);
+    }
+    let Some(dns_tls) = state.dns_tls.clone() else {
+        return error_response(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "DNS/TLS provisioner is not enabled in this build",
+        ));
+    };
+    let cred_dir = state.store.config_dir.join("credentials");
+    if let Some(tok) = req
+        .cloudflare_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if tok.chars().any(char::is_control) {
+            return error_response(DomainError::validation("invalid Cloudflare API token"));
+        }
+        if let Err(err) = nodectl_kernel::fs_atomic::private_dir(&cred_dir).and_then(|()| {
+            nodectl_kernel::fs_atomic::atomic_write(
+                &cred_dir.join("cloudflare-token"),
+                tok.as_bytes(),
+            )
+        }) {
+            return error_response(err);
+        }
+    }
+    if let Some(email) = req
+        .acme_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && let Err(err) = nodectl_kernel::fs_atomic::private_dir(&cred_dir).and_then(|()| {
+            nodectl_kernel::fs_atomic::atomic_write(&cred_dir.join("acme-email"), email.as_bytes())
+        })
+    {
+        return error_response(err);
+    }
+
+    let validated = match state.store.load_validated_inputs() {
+        Ok(v) => v,
+        Err(err) => return error_response(err),
+    };
+    let job = {
+        let mut jobs = state.jobs.lock().expect("jobs mutex");
+        match jobs.start_with_steps(
+            "dns_tls_provision",
+            &[
+                "verify_token",
+                "sync_dns",
+                "install_acme",
+                "issue_cert",
+                "install_cert",
+                "verify_cert",
+                "reload_nginx",
+            ],
+        ) {
+            Ok(j) => j,
+            Err(err) => return error_response(err),
+        }
+    };
+    let job_id = job.id.clone();
+    let bg_state = Arc::clone(&state);
+    let bg_job_id = job_id.clone();
+    tokio::task::spawn_blocking(move || {
+        let _guard = bg_state.shutdown.try_admit();
+        let cfg = validated.config();
+        let cf_token = std::fs::read_to_string(cred_dir.join("cloudflare-token"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let acme_email = std::fs::read_to_string(cred_dir.join("acme-email"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let cert_dir = std::path::Path::new(&cfg.tls.domain_cert_dir);
+        let observer = |step: &str, status: JobStepStatus, detail: Option<&str>| {
+            if let Ok(mut jobs) = bg_state.jobs.lock() {
+                let _ = jobs.update_step(&bg_job_id, step, status, detail.map(str::to_owned));
+            }
+        };
+        let provision_res = if let Some(token) = cf_token {
+            dns_tls.provision_cloudflare_stepwise(
+                &cfg.node.domain,
+                &cfg.node.reality_domain,
+                &cfg.node.ipv4,
+                (!cfg.node.ipv6.is_empty()).then_some(cfg.node.ipv6.as_str()),
+                cert_dir,
+                &token,
+                acme_email.as_deref(),
+                &observer,
+            )
+        } else {
+            dns_tls.provision_http01_stepwise(
+                &cfg.node.domain,
+                cert_dir,
+                acme_email.as_deref(),
+                &observer,
+            )
+        };
+        let final_res: Result<serde_json::Value, DomainError> = provision_res.map(|msg| {
+            observer("reload_nginx", JobStepStatus::Running, None);
+            if cfg!(target_os = "linux")
+                && let Some(systemd) = &bg_state.systemd
+            {
+                if let Ok(rel_id) =
+                    nodectl_render::render_to_store(&bg_state.store, &bg_state.render_contributors)
+                    && let Ok(rel_dir) = bg_state.store.release_path(&rel_id)
+                    && let Ok(nginx_conf) = std::fs::read(rel_dir.join("nginx.conf"))
+                {
+                    let _ = nodectl_kernel::fs_atomic::atomic_write(
+                        std::path::Path::new("/etc/nginx/nginx.conf"),
+                        &nginx_conf,
+                    );
+                }
+                let _ = systemd
+                    .reload("nginx")
+                    .or_else(|_| systemd.restart("nginx"));
+                observer("reload_nginx", JobStepStatus::Done, Some("nginx reloaded"));
+            } else {
+                observer(
+                    "reload_nginx",
+                    JobStepStatus::Skipped,
+                    Some("non-Linux host"),
+                );
+            }
+            json!({
+                "message": msg,
+                "console_url": format!("https://{}/nc/", cfg.node.domain),
+            })
+        });
+        let ok = final_res.is_ok();
+        if let Ok(mut jobs) = bg_state.jobs.lock() {
+            let _ = jobs.finish(&bg_job_id, final_res);
+        }
+        let _ = bg_state.audit.append("admin", "dns_provision", ok, None);
+    });
+    json_ok(TaskResponse { job: job_id })
 }
 
 async fn handle_dns_verify(
@@ -1590,23 +2547,51 @@ fn api_routes() -> Router<Arc<AdminAppState>> {
         .route("/config", get(handle_config_get))
         .route("/config/preview", post(handle_config_preview))
         .route("/config/check", post(handle_config_check))
+        .route("/config/deploy-preview", post(handle_config_check))
         .route("/config/apply", post(handle_config_apply))
+        .route("/config/revisions", get(handle_config_revisions))
+        .route("/config/rollback", post(handle_config_rollback))
+        .route("/catalogue/preview", post(handle_catalogue_preview))
+        .route("/catalogue/copy-source", get(handle_catalogue_copy_source))
+        .route("/catalogue/copy-preview", post(handle_copy_preview))
+        .route("/outbounds/test", post(handle_outbounds_test))
         .route("/clients/{format}", get(handle_clients_export))
         .route(
             "/proxy-access",
             get(handle_proxy_access_get).post(handle_proxy_access_post),
         )
+        .route("/proxy-access/export", get(handle_proxy_access_export))
+        .route(
+            "/proxy-access/client-links/{id}",
+            get(handle_proxy_access_client_links),
+        )
+        .route(
+            "/proxy-access/profile/{id}/{format}",
+            get(handle_proxy_access_profile),
+        )
         .route("/services", get(handle_services))
+        .route("/services/{unit}/logs", get(handle_service_logs))
+        .route("/audit", get(handle_audit_get))
         .route(
             "/operations",
             get(handle_operations_get).post(handle_operations_post),
         )
         .route("/fleet", get(handle_fleet_get))
+        .route("/fleet/grant", post(handle_fleet_grant))
+        .route("/fleet/register", post(handle_fleet_register))
+        .route("/fleet/remove", post(handle_fleet_remove))
+        .route("/fleet/copy-preview", post(handle_copy_preview))
+        .route("/backups/preview", post(handle_backups_preview))
+        .route(
+            "/credentials",
+            get(handle_credentials_get).post(handle_credentials_post),
+        )
         .route("/versions", get(handle_versions_get))
         .route("/nodes", get(handle_nodes_get))
         .route("/network", get(handle_network_get))
         .route("/dns", get(handle_dns_get).post(handle_dns_post))
         .route("/dns/verify", post(handle_dns_verify))
+        .route("/dns/provision", post(handle_dns_provision))
         .route("/routing/match", post(handle_routing_match))
         .route("/xray", get(handle_xray))
         .route("/jobs/{job}", get(handle_job_status))
@@ -1679,5 +2664,73 @@ mod tests {
             .unwrap();
         let resp = svc.call(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn every_openapi_route_is_mounted_in_admin_router() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let state = Arc::new(AdminAppState::new(
+            store,
+            OriginPolicy::SameHost { allow_http: true },
+            true,
+            Vec::new(),
+            "dmit".into(),
+            Vec::new(),
+        ));
+        let svc = TowerToHyperService::new(build_router(state));
+        let doc = serde_json::to_value(AdminApiDoc::openapi()).unwrap();
+        let paths = doc["paths"].as_object().unwrap();
+        let mut unmounted = Vec::new();
+        for (raw_path, ops) in paths {
+            let concrete = raw_path
+                .replace(
+                    "{job}",
+                    "0000000000000000000000000000000000000000000000000000000000000000",
+                )
+                .replace("{id}", "00000000-0000-0000-0000-000000000000")
+                .replace("{format}", "xray")
+                .replace("{unit}", "nginx");
+            for method in ops.as_object().unwrap().keys() {
+                let m = method.to_ascii_uppercase();
+                let req = hyper::Request::builder()
+                    .method(m.as_str())
+                    .uri(format!("http://127.0.0.1/nc/api{concrete}"))
+                    .header(header::HOST, "127.0.0.1")
+                    .header(header::ORIGIN, "http://127.0.0.1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from("{}"))
+                    .unwrap();
+                let resp = svc.call(req).await.unwrap();
+                if resp.status() == StatusCode::NOT_FOUND
+                    || resp.status() == StatusCode::METHOD_NOT_ALLOWED
+                {
+                    unmounted.push(format!("{m} {raw_path} -> {}", resp.status()));
+                }
+            }
+        }
+        assert!(
+            unmounted.is_empty(),
+            "OpenAPI routes not mounted in Axum router: {unmounted:?}"
+        );
+    }
+
+    #[test]
+    fn proxy_access_sanitizer_strips_hashes_salts_and_device_uuids() {
+        let mut raw = json!({
+            "accounts": [{
+                "name": "alice",
+                "password_hash": "secret-hash",
+                "password_salt": "secret-salt",
+                "devices": [{ "id": "dev1", "transit_uuid": "u1", "portal_uuid": "u2" }]
+            }]
+        });
+        sanitize_proxy_access_json(&mut raw);
+        let serialized = raw.to_string();
+        assert!(!serialized.contains("password_hash"));
+        assert!(!serialized.contains("password_salt"));
+        assert!(!serialized.contains("transit_uuid"));
+        assert!(!serialized.contains("portal_uuid"));
+        assert!(serialized.contains("alice"));
     }
 }

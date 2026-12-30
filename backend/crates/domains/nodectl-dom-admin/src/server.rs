@@ -10,6 +10,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 pub struct TlsPaths {
@@ -23,8 +24,39 @@ pub struct ServerConfig {
     pub tls: Option<TlsPaths>,
 }
 
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        let ctrl_c = tokio::signal::ctrl_c();
+        match &mut sigterm {
+            Some(term) => {
+                tokio::select! {
+                    _ = ctrl_c => {}
+                    _ = term.recv() => {}
+                }
+            }
+            None => {
+                let _ = ctrl_c.await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+async fn drain_in_flight(shutdown: &ShutdownCoordinator) {
+    let deadline = tokio::time::Instant::now() + SHUTDOWN_DRAIN_TIMEOUT;
+    while shutdown.in_flight() > 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Serve the admin Axum router over HTTP or native `rustls` HTTPS (ALPN `h2`/`http/1.1`)
-/// with bounded TLS handshake timeouts and graceful `ShutdownCoordinator` drain.
+/// with bounded TLS handshake timeouts and graceful `SIGTERM`/`SIGINT` `ShutdownCoordinator` drain.
 pub async fn serve(
     router: Router,
     shutdown: ShutdownCoordinator,
@@ -35,13 +67,15 @@ pub async fn serve(
         .map_err(|e| DomainError::io(format!("bind {}", config.listen), e))?;
 
     let Some(tls) = config.tls else {
+        let sd = shutdown.clone();
         axum::serve(listener, router)
             .with_graceful_shutdown(async move {
-                let _ = tokio::signal::ctrl_c().await;
-                shutdown.begin_quiesce();
+                shutdown_signal().await;
+                sd.begin_quiesce();
             })
             .await
             .map_err(|e| DomainError::io("serve admin HTTP", e))?;
+        drain_in_flight(&shutdown).await;
         return Ok(());
     };
 
@@ -73,11 +107,11 @@ pub async fn serve(
     tls_cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_cfg));
 
-    let ctrl_c = tokio::signal::ctrl_c();
-    tokio::pin!(ctrl_c);
+    let stop = shutdown_signal();
+    tokio::pin!(stop);
     loop {
         tokio::select! {
-            _ = &mut ctrl_c => {
+            _ = &mut stop => {
                 shutdown.begin_quiesce();
                 break;
             }
@@ -85,7 +119,11 @@ pub async fn serve(
                 let (tcp, _) = accepted.map_err(|e| DomainError::io("accept TCP", e))?;
                 let acceptor = acceptor.clone();
                 let router = router.clone();
+                let sd = shutdown.clone();
                 tokio::spawn(async move {
+                    let Some(_guard) = sd.try_admit() else {
+                        return;
+                    };
                     let Ok(Ok(tls_stream)) =
                         tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await
                     else {
@@ -100,5 +138,6 @@ pub async fn serve(
             }
         }
     }
+    drain_in_flight(&shutdown).await;
     Ok(())
 }

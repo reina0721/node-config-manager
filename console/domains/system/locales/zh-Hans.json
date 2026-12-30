@@ -9,12 +9,13 @@
     },
     "nav": {
       "panel": "控制台与安全",
+      "secrets": "密钥与凭据轮换",
       "xray": "Xray 运行快照",
       "openapi": "OpenAPI 3.1 契约"
     },
     "panel": {
       "title": "控制台安全与会话策略",
-      "description": "查看管理员令牌配置状态、HttpOnly SameSite=Strict 会话寿命与二次解锁参数。",
+      "description": "查看管理员令牌配置状态、HttpOnly SameSite=Strict 会话寿命、二次解锁状态与管理审计日志。",
       "policyTitle": "控制台会话与安全策略",
       "adminAccount": "管理员账号",
       "configured": "管理员令牌已配置",
@@ -22,7 +23,7 @@
       "idleTimeout": "空闲超时",
       "browserTtl": "浏览器领取有效期",
       "passwordTitle": "修改管理员账号与密码",
-      "passwordDesc": "密码采用 PBKDF2-HMAC-SHA256 哈希保存，修改后自动吊销其他设备会话",
+      "passwordDesc": "密码采用 PBKDF2-HMAC-SHA256 哈希保存，修改后自动吊销其他设备会话并刷新当前 CSRF 令牌",
       "usernameLabel": "管理员用户名",
       "currentPasswordLabel": "当前密码",
       "currentPasswordPlaceholder": "输入当前管理员密码",
@@ -33,7 +34,37 @@
       "savePasswordAction": "保存新密码",
       "passwordTooShort": "新密码至少需要 8 位",
       "passwordMismatch": "两次输入的新密码不一致",
-      "passwordUpdated": "管理员密码已更新，旧会话已自动失效"
+      "passwordUpdated": "管理员密码已更新，旧会话已自动失效",
+      "auditTitle": "管理操作审计日志",
+      "auditDesc": "记录近期登录、解锁、配置变更、凭据轮换与服务运维事件",
+      "auditTime": "时间",
+      "auditActor": "操作者",
+      "auditAction": "动作与详情",
+      "auditOutcome": "结果",
+      "auditOk": "成功",
+      "auditFailed": "失败",
+      "auditEmpty": "暂无审计日志记录"
+    },
+    "secrets": {
+      "title": "密钥与凭据轮换",
+      "description": "仅在高安全二次解锁窗口内查看和轮换节点 UUID、REALITY 密钥与订阅令牌，锁定或离开页面时自动从内存清除。",
+      "unlockAction": "验证并解锁查看",
+      "lockedTitle": "需要高安全会话解锁",
+      "lockedDesc": "为防止敏感凭据常驻内存，请先通过管理员二次认证解锁 5 分钟高安全窗口。",
+      "inventoryTitle": "宿主机凭据清单（{count} 项）",
+      "inventoryDesc": "明文仅在点击「显示」后呈现，高安全会话过期时自动清空",
+      "colKey": "凭据键",
+      "colKind": "类别",
+      "colStatus": "状态",
+      "colValue": "凭据值",
+      "colActions": "操作",
+      "emptyTitle": "暂无凭据条目",
+      "revealAction": "显示",
+      "hideAction": "隐藏",
+      "rotateAction": "轮换",
+      "rotateDialogTitle": "确认轮换凭据",
+      "rotateDialogDesc": "轮换 {key} 将生成新密钥并触发配置重新渲染，现有客户端需同步更新配置。",
+      "rotateSubmitted": "已提交凭据轮换任务：{key}"
     },
     "xray": {
       "title": "Xray 实时发布快照",
@@ -54,7 +85,13 @@
       "downloadAction": "下载 OpenAPI 3.1 JSON",
       "downloadedToast": "已下载 nodectl-openapi-3.1.json",
       "endpointsTitle": "已注册控制面接口（{count} 条）",
-      "endpointsDesc": "由 Rust utoipa 编译期派生并驱动前端零漂移 SDK"
+      "endpointsDesc": "由 Rust utoipa 编译期派生并驱动前端零漂移 SDK",
+      "searchPlaceholder": "按路径、标签或摘要筛选接口...",
+      "colMethod": "方法",
+      "colPath": "路径",
+      "colTag": "分组",
+      "colSummary": "说明",
+      "emptyFilter": "没有匹配的接口条目"
     }
   }
 }

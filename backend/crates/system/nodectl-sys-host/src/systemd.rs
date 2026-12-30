@@ -41,8 +41,11 @@ impl SystemdPort for HostSystemd {
             "SubState",
             "-p",
             "MainPID",
+            "-p",
+            "UnitFileState",
         ])?;
         let fields: BTreeMap<&str, &str> = raw.lines().filter_map(|l| l.split_once('=')).collect();
+        let unit_file_state = fields.get("UnitFileState").copied().unwrap_or("disabled");
         Ok(UnitStatus {
             name: unit.to_owned(),
             load_state: fields.get("LoadState").copied().unwrap_or("unknown").into(),
@@ -56,7 +59,13 @@ impl SystemdPort for HostSystemd {
                 .get("MainPID")
                 .and_then(|v| v.parse::<u32>().ok())
                 .filter(|&pid| pid > 0),
+            enabled: matches!(unit_file_state, "enabled" | "enabled-runtime" | "static"),
         })
+    }
+
+    fn start(&self, unit: &str) -> Result<(), DomainError> {
+        self.systemctl(&["start", unit])?;
+        Ok(())
     }
 
     fn restart(&self, unit: &str) -> Result<(), DomainError> {
@@ -82,5 +91,20 @@ impl SystemdPort for HostSystemd {
     fn disable(&self, unit: &str) -> Result<(), DomainError> {
         self.systemctl(&["disable", unit])?;
         Ok(())
+    }
+
+    fn journal_tail(&self, unit: &str, lines: usize) -> Result<Vec<String>, DomainError> {
+        let count = lines.clamp(1, 500).to_string();
+        let out = self.runner.run(
+            &CommandSpec::new(
+                "journalctl",
+                ["-u", unit, "-n", &count, "--no-pager", "--output=short-iso"],
+            )
+            .with_allow_non_zero(true),
+        )?;
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(str::to_owned)
+            .collect())
     }
 }

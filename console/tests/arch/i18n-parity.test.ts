@@ -167,4 +167,34 @@ describe('Arch Guard 05: Bilingual (zh-Hans / en) i18n parity, duplicate-key & z
     }
     expect(violations).toEqual([])
   })
+
+  it('verifies every static t(...) key referenced in platform/ and domains/ exists in locales', () => {
+    const allKeys = new Set<string>()
+    for (const group of ['platform', 'domains']) {
+      const groupDir = path.join(consoleDir, group)
+      for (const entry of fs.readdirSync(groupDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue
+        const p = path.join(groupDir, entry.name, 'locales', 'en.json')
+        if (!fs.existsSync(p)) continue
+        const flat = flattenKeys(JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, unknown>)
+        for (const k of Object.keys(flat)) allKeys.add(k)
+      }
+    }
+
+    const violations: string[] = []
+    const callRe = /\bt\(\s*['"]([a-z][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)+)['"]/g
+    for (const group of ['platform', 'domains']) {
+      for (const file of walkVueFiles(path.join(consoleDir, group))) {
+        const rel = path.relative(consoleDir, file).replace(/\\/g, '/')
+        const content = fs.readFileSync(file, 'utf8')
+        for (const m of content.matchAll(callRe)) {
+          const key = m[1]!
+          if (!allKeys.has(key)) {
+            violations.push(`${rel}: missing i18n key "${key}"`)
+          }
+        }
+      }
+    }
+    expect(violations).toEqual([])
+  })
 })

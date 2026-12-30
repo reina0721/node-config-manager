@@ -23,6 +23,9 @@ export const useShellUiStore = defineStore('nodectl-shell-ui', {
       this.sidebarCollapsed = collapsed
       updateWorkbenchPreferences({ sidebarCollapsed: collapsed })
     },
+    setMobileSidebar(open: boolean) {
+      this.mobileSidebarOpen = open
+    },
     syncFromStorage() {
       this.sidebarCollapsed = readWorkbenchPreferences().sidebarCollapsed
     },

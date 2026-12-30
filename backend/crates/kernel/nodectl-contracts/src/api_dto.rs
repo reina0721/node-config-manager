@@ -118,6 +118,8 @@ pub struct ConfigResponse {
     pub policy: SafetyPolicy,
     pub config: Config,
     pub capabilities: Value,
+    #[serde(default)]
+    pub catalog: Vec<ConfigSectionMeta>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -391,6 +393,10 @@ pub struct DnsDomainZoneCheck {
     pub accessible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(default)]
+    pub current_a_records: Vec<String>,
+    #[serde(default)]
+    pub current_aaaa_records: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -405,6 +411,34 @@ pub struct DnsVerifyResponse {
     pub detail: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TlsCertInfo {
+    pub subject: String,
+    pub issuer: String,
+    pub not_before: String,
+    pub not_after: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days_remaining: Option<i64>,
+    #[serde(default)]
+    pub sans: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DnsPreflightCheck {
+    pub name: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct DnsProvisionRequest {
+    #[serde(default)]
+    pub cloudflare_token: Option<String>,
+    #[serde(default)]
+    pub acme_email: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct DnsStatusData {
     pub domain: String,
@@ -412,6 +446,12 @@ pub struct DnsStatusData {
     pub cloudflare_token_configured: bool,
     pub acme_email_configured: bool,
     pub tls_cert_present: bool,
+    #[serde(default)]
+    pub acme_installed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert_info: Option<TlsCertInfo>,
+    #[serde(default)]
+    pub preflight: Vec<DnsPreflightCheck>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -528,4 +568,77 @@ pub struct ProxyAccessData {
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct ProxyAccessResponse {
     pub data: ProxyAccessData,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigFieldMeta {
+    pub path: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    pub protected: bool,
+    pub reload_impact: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigSectionMeta {
+    pub id: String,
+    pub category: String,
+    pub icon: String,
+    pub optional_block: bool,
+    pub fields: Vec<ConfigFieldMeta>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigRevisionItem {
+    pub id: String,
+    pub current: bool,
+    pub previous: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigRevisionsResponse {
+    pub revisions: Vec<ConfigRevisionItem>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ConfigRollbackRequest {
+    pub release: String,
+    pub confirm: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct AuditLogEntry {
+    pub timestamp: u64,
+    pub actor: String,
+    pub action: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct AuditLogsResponse {
+    pub entries: Vec<AuditLogEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ServiceLogsResponse {
+    pub unit: String,
+    pub lines: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct CredentialsInventoryItem {
+    pub key: String,
+    pub kind: String,
+    pub configured: bool,
+    pub rotatable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct CredentialsInventoryResponse {
+    pub items: Vec<CredentialsInventoryItem>,
 }

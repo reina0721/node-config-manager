@@ -22,7 +22,18 @@
       "version": "Engine Version",
       "release": "Current Release",
       "disk": "Disk Usage",
+      "network": "Network I/O",
       "uptime": "Host Uptime"
+    },
+    "services": {
+      "emptyTitle": "No managed services running",
+      "emptyDesc": "Once deployed on Linux, nginx, xray, and usque systemd units will report live status here."
+    },
+    "checks": {
+      "title": "Host Health Checks",
+      "desc": "Live verification of release pointers, TLS certificates, and runtime components",
+      "pass": "OK",
+      "warn": "Action Needed"
     },
     "quick": {
       "nodeConfigTitle": "Node Configuration",

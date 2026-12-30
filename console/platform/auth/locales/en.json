@@ -18,6 +18,13 @@
     "unlockFailed": "Password verification failed",
     "stepUpActive": "Unlocked · {seconds}s",
     "stepUpLocked": "Protected Mode",
+    "highSec": {
+      "activeTitle": "High-Security Mode Temporarily Unlocked",
+      "activeDesc": "Protected ports, safety policies, and host secrets are accessible until the countdown expires.",
+      "lockedTitle": "300s Step-Up Unlock Required for Protected Actions",
+      "lockedDesc": "Verify your administrator password to modify protected fields or inspect host credentials.",
+      "lockNow": "Lock Now"
+    },
     "setup": {
       "title": "Initialize Node & Administrator Account",
       "subtitle": "Set your console administrator username, password, and node domain to finish setup and sign in immediately.",

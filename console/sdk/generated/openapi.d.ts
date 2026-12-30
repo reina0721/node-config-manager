@@ -6,6 +6,22 @@
  */
 
 export interface paths {
+    "/audit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["doc_audit"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/backups/preview": {
         parameters: {
             query?: never;
@@ -166,7 +182,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/credentials": {
+    "/config/revisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["doc_config_revisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/config/rollback": {
         parameters: {
             query?: never;
             header?: never;
@@ -174,6 +206,22 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
+        put?: never;
+        post: operations["doc_config_rollback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/credentials": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["doc_credentials_get"];
         put?: never;
         post: operations["doc_credentials"];
         delete?: never;
@@ -192,6 +240,22 @@ export interface paths {
         get: operations["doc_dns"];
         put?: never;
         post: operations["doc_dns_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/dns/provision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["doc_dns_provision"];
         delete?: never;
         options?: never;
         head?: never;
@@ -582,6 +646,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/services/{unit}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["doc_service_logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/session": {
         parameters: {
             query?: never;
@@ -718,6 +798,17 @@ export interface components {
             field: string;
             message: string;
         };
+        AuditLogEntry: {
+            action: string;
+            actor: string;
+            detail?: string | null;
+            ok: boolean;
+            /** Format: int64 */
+            timestamp: number;
+        };
+        AuditLogsResponse: {
+            entries: components["schemas"]["AuditLogEntry"][];
+        };
         AuthPortal: {
             prefix: string;
             root_domain: string;
@@ -845,6 +936,13 @@ export interface components {
         ConfigCheckRequest: {
             plan: string;
         };
+        ConfigFieldMeta: {
+            kind: string;
+            path: string;
+            protected: boolean;
+            reload_impact: string;
+            unit?: string | null;
+        };
         ConfigPreviewRequest: {
             config: components["schemas"]["Config"];
             unlock?: string | null;
@@ -857,10 +955,40 @@ export interface components {
         };
         ConfigResponse: {
             capabilities: unknown;
+            catalog?: components["schemas"]["ConfigSectionMeta"][];
             config: components["schemas"]["Config"];
             policy: components["schemas"]["SafetyPolicy"];
             preset: string;
             revision: string;
+        };
+        ConfigRevisionItem: {
+            current: boolean;
+            id: string;
+            previous: boolean;
+        };
+        ConfigRevisionsResponse: {
+            revisions: components["schemas"]["ConfigRevisionItem"][];
+        };
+        ConfigRollbackRequest: {
+            confirm: string;
+            release: string;
+        };
+        ConfigSectionMeta: {
+            category: string;
+            fields: components["schemas"]["ConfigFieldMeta"][];
+            icon: string;
+            id: string;
+            optional_block: boolean;
+        };
+        CredentialsInventoryItem: {
+            configured: boolean;
+            key: string;
+            kind: string;
+            rotatable: boolean;
+            value?: string | null;
+        };
+        CredentialsInventoryResponse: {
+            items: components["schemas"]["CredentialsInventoryItem"][];
         };
         CredentialsRequest: {
             action: string;
@@ -871,14 +999,28 @@ export interface components {
         };
         DnsDomainZoneCheck: {
             accessible: boolean;
+            current_a_records?: string[];
+            current_aaaa_records?: string[];
             detail?: string | null;
             hostname: string;
             zone_id?: string | null;
         };
+        DnsPreflightCheck: {
+            detail?: string | null;
+            name: string;
+            ok: boolean;
+        };
+        DnsProvisionRequest: {
+            acme_email?: string | null;
+            cloudflare_token?: string | null;
+        };
         DnsStatusData: {
             acme_email_configured: boolean;
+            acme_installed?: boolean;
+            cert_info?: null | components["schemas"]["TlsCertInfo"];
             cloudflare_token_configured: boolean;
             domain: string;
+            preflight?: components["schemas"]["DnsPreflightCheck"][];
             reality_domain: string;
             tls_cert_present: boolean;
         };
@@ -1253,6 +1395,10 @@ export interface components {
             name: string;
             sub_state: string;
         };
+        ServiceLogsResponse: {
+            lines: string[];
+            unit: string;
+        };
         SessionResponse: {
             csrf: string;
             /** Format: int64 */
@@ -1336,6 +1482,15 @@ export interface components {
          * @enum {string}
          */
         TlsBootstrapMode: "cloudflare_auto" | "manual_http01" | "config_only";
+        TlsCertInfo: {
+            /** Format: int64 */
+            days_remaining?: number | null;
+            issuer: string;
+            not_after: string;
+            not_before: string;
+            sans?: string[];
+            subject: string;
+        };
         Transport: {
             reality: components["schemas"]["Reality"];
             ws: components["schemas"]["Ws"];
@@ -1458,6 +1613,33 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    doc_audit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuditLogsResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
     doc_backups_preview: {
         parameters: {
             query?: never;
@@ -1735,6 +1917,91 @@ export interface operations {
             };
         };
     };
+    doc_config_revisions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigRevisionsResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    doc_config_rollback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigRollbackRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    doc_credentials_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CredentialsInventoryResponse"];
+                };
+            };
+        };
+    };
     doc_credentials: {
         parameters: {
             query?: never;
@@ -1799,6 +2066,45 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    doc_dns_provision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DnsProvisionRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2415,6 +2721,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServiceInfo"][];
+                };
+            };
+        };
+    };
+    doc_service_logs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Managed systemd unit name */
+                unit: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceLogsResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
         };

@@ -39,8 +39,67 @@ const reauthModalOpen = ref(false)
 
 const unlockTicket = ref<string | null>(null)
 const unlockExpiresAt = ref<number>(0)
+const nowTick = ref<number>(Date.now())
 const stepUpModalOpen = ref(false)
-let stepUpResolver: ((ticket: string | null) => void) | null = null
+const pendingStepUpWaiters: Array<(ticket: string | null) => void> = []
+const lockListeners = new Set<() => void>()
+let tickTimer: ReturnType<typeof setInterval> | null = null
+let highSecChannel: BroadcastChannel | null = null
+
+function notifyStepUpLocked() {
+  for (const fn of lockListeners) {
+    try {
+      fn()
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+function stopTicker() {
+  if (tickTimer !== null) {
+    clearInterval(tickTimer)
+    tickTimer = null
+  }
+}
+
+function ensureTicker() {
+  if (typeof window === 'undefined' || tickTimer !== null) return
+  tickTimer = setInterval(() => {
+    nowTick.value = Date.now()
+    if (unlockTicket.value && nowTick.value >= unlockExpiresAt.value) {
+      unlockTicket.value = null
+      unlockExpiresAt.value = 0
+      stopTicker()
+      notifyStepUpLocked()
+    }
+  }, 1000)
+}
+
+function ensureBroadcastChannel() {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined' || highSecChannel) return
+  highSecChannel = new BroadcastChannel('nodectl-console-highsec')
+  highSecChannel.onmessage = (ev: MessageEvent<{ type?: string; ticket?: string; expiresAt?: number }>) => {
+    const msg = ev.data
+    if (!msg) return
+    if (msg.type === 'lock') {
+      unlockTicket.value = null
+      unlockExpiresAt.value = 0
+      stopTicker()
+      notifyStepUpLocked()
+    } else if (msg.type === 'unlock' && msg.ticket && msg.expiresAt && msg.expiresAt > Date.now()) {
+      unlockTicket.value = msg.ticket
+      unlockExpiresAt.value = msg.expiresAt
+      nowTick.value = Date.now()
+      ensureTicker()
+    }
+  }
+}
+
+export function onStepUpLocked(listener: () => void): () => void {
+  lockListeners.add(listener)
+  return () => lockListeners.delete(listener)
+}
 
 const visualSettings = shallowRef<UserVisualSettings>({
   ...DEFAULT_VISUAL_SETTINGS,
@@ -149,17 +208,19 @@ export function triggerInPlaceReauth(): void {
 export function promptStepUpUnlock(): Promise<string | null> {
   const active = getActiveUnlockTicket()
   if (active) return Promise.resolve(active)
+  ensureBroadcastChannel()
   stepUpModalOpen.value = true
   return new Promise<string | null>((resolve) => {
-    stepUpResolver = resolve
+    pendingStepUpWaiters.push(resolve)
   })
 }
 
 export function resolveStepUpPrompt(ticket: string | null): void {
   stepUpModalOpen.value = false
-  const resolver = stepUpResolver
-  stepUpResolver = null
-  resolver?.(ticket)
+  const waiters = pendingStepUpWaiters.splice(0)
+  for (const resolve of waiters) {
+    resolve(ticket)
+  }
 }
 
 export function useAuth() {
@@ -184,13 +245,17 @@ export function useAuth() {
     }
   }
 
-  async function login(creds: LoginRequest): Promise<LoginResponse> {
-    const res = await client.post<LoginResponse>('/login', creds, { localOnly: true })
+  function applySessionResponse(res: LoginResponse): void {
     csrfToken.value = res.csrf
     sessionExpiresIn.value = res.expires_in
     authenticated.value = true
     initialized.value = true
     reauthModalOpen.value = false
+  }
+
+  async function login(creds: LoginRequest): Promise<LoginResponse> {
+    const res = await client.post<LoginResponse>('/login', creds, { localOnly: true })
+    applySessionResponse(res)
     return res
   }
 
@@ -251,20 +316,29 @@ export function useAuth() {
   }
 
   async function unlock(creds: UnlockRequest): Promise<UnlockResponse> {
+    ensureBroadcastChannel()
     const res = await client.post<UnlockResponse>('/unlock', creds, { localOnly: true })
+    const expiresAt = Date.now() + res.expires_in * 1000
     unlockTicket.value = res.unlock
-    unlockExpiresAt.value = Date.now() + res.expires_in * 1000
+    unlockExpiresAt.value = expiresAt
+    nowTick.value = Date.now()
+    ensureTicker()
+    highSecChannel?.postMessage({ type: 'unlock', ticket: res.unlock, expiresAt })
     resolveStepUpPrompt(res.unlock)
     return res
   }
 
   function lockStepUp(): void {
+    ensureBroadcastChannel()
     unlockTicket.value = null
     unlockExpiresAt.value = 0
+    stopTicker()
+    highSecChannel?.postMessage({ type: 'lock' })
+    notifyStepUpLocked()
   }
 
   const stepUpRemainingSeconds = computed(() => {
-    const delta = Math.ceil((unlockExpiresAt.value - Date.now()) / 1000)
+    const delta = Math.ceil((unlockExpiresAt.value - nowTick.value) / 1000)
     return unlockTicket.value && delta > 0 ? delta : 0
   })
 
@@ -288,10 +362,12 @@ export function useAuth() {
     fetchSetupJob,
     verifyCloudflareToken,
     initializeNodeSetup,
+    applySessionResponse,
     login,
     logout,
     unlock,
     lockStepUp,
+    onStepUpLocked,
     promptStepUpUnlock,
     resolveStepUpPrompt,
     updateVisualSettings,

@@ -1,27 +1,36 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
+import { HighSecSessionBanner, useAuth } from '~/platform/auth'
 import { reportApiErrorToast } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
   DkBadge,
   DkButton,
+  DkDataTable,
   DkField,
   DkKeyValue,
   DkSettingGroup,
   DkSettingRow,
   DkWorkPage,
   useToast,
+  type DkTableColumn,
 } from '~/ui'
-import { ref } from 'vue'
-import { changeAdminPassword, fetchPanelStatus } from '../../api/systemApi.ts'
+import { computed, ref } from 'vue'
+import { changeAdminPassword, fetchAuditLogs, fetchPanelStatus, type AuditLogEntry } from '../../api/systemApi.ts'
 
-const { t } = useConsoleI18n()
+const { t, formatDateTime } = useConsoleI18n()
 const toast = useToast()
+const auth = useAuth()
 
 const query = useQuery({
   queryKey: ['nodectl', 'panel'],
   queryFn: fetchPanelStatus,
+})
+
+const auditQuery = useQuery({
+  queryKey: ['nodectl', 'audit'],
+  queryFn: () => fetchAuditLogs(100),
 })
 
 const username = ref('admin')
@@ -41,26 +50,61 @@ async function onChangePassword() {
   }
   busy.value = true
   try {
-    await changeAdminPassword({
+    const res = await changeAdminPassword({
       username: username.value.trim() || 'admin',
       current_password: currentPassword.value,
       new_password: newPassword.value,
+    })
+    auth.applySessionResponse({
+      csrf: res.csrf,
+      expires_in: res.expires_in,
+      idle_timeout: res.idle_timeout,
     })
     currentPassword.value = ''
     newPassword.value = ''
     confirmPassword.value = ''
     toast.success(t('system.panel.passwordUpdated'))
+    void auditQuery.refetch()
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
     busy.value = false
   }
 }
+
+const auditColumns = computed<DkTableColumn[]>(() => [
+  { key: 'timestamp', label: t('system.panel.auditTime'), width: '180px' },
+  { key: 'actor', label: t('system.panel.auditActor'), width: '130px' },
+  { key: 'action', label: t('system.panel.auditAction') },
+  { key: 'ok', label: t('system.panel.auditOutcome'), width: '110px' },
+])
+
+const auditRows = computed<Array<AuditLogEntry & { id: string }>>(() =>
+  (auditQuery.data.value?.entries ?? []).map((entry, idx) => ({
+    ...entry,
+    id: `${entry.timestamp}-${entry.action}-${idx}`,
+  })),
+)
 </script>
 
 <template>
   <DkWorkPage :title="t('system.panel.title')" :description="t('system.panel.description')">
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <template #actions>
+      <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value || auditQuery.isFetching.value" @click="query.refetch(); auditQuery.refetch()">
+        {{ t('system.common.refresh') }}
+      </DkButton>
+    </template>
+
+    <HighSecSessionBanner />
+
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkSettingGroup v-if="query.data.value" icon="shield-check" :title="t('system.panel.policyTitle')">
         <template #badge>
           <DkBadge :tone="query.data.value.subscription_enabled ? 'success' : 'neutral'" size="sm">
@@ -115,6 +159,37 @@ async function onChangePassword() {
           </DkButton>
         </div>
       </DkSettingGroup>
+
+      <DkSettingGroup
+        icon="activity"
+        :title="t('system.panel.auditTitle')"
+        :description="t('system.panel.auditDesc')"
+      >
+        <DkDataTable
+          :columns="auditColumns"
+          :rows="auditRows"
+          row-key="id"
+          :empty-title="t('system.panel.auditEmpty')"
+        >
+          <template #cell-timestamp="{ row }">
+            <span class="nc-mono">{{ formatDateTime(Number(row.timestamp) * 1000) }}</span>
+          </template>
+          <template #cell-actor="{ row }">
+            <span class="nc-mono">{{ row.actor }}</span>
+          </template>
+          <template #cell-action="{ row }">
+            <div class="nc-audit-action">
+              <span class="nc-mono">{{ row.action }}</span>
+              <span v-if="row.detail" class="nc-audit-detail">{{ row.detail }}</span>
+            </div>
+          </template>
+          <template #cell-ok="{ row }">
+            <DkBadge :tone="row.ok ? 'success' : 'danger'" size="sm">
+              {{ row.ok ? t('system.panel.auditOk') : t('system.panel.auditFailed') }}
+            </DkBadge>
+          </template>
+        </DkDataTable>
+      </DkSettingGroup>
     </DkAsyncBoundary>
   </DkWorkPage>
 </template>
@@ -124,5 +199,19 @@ async function onChangePassword() {
   display: flex;
   justify-content: flex-end;
   margin-top: 12px;
+}
+.nc-mono {
+  font-family: var(--dk-font-mono);
+  font-size: var(--dk-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+.nc-audit-action {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nc-audit-detail {
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
 }
 </style>

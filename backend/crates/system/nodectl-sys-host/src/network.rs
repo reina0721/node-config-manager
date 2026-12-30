@@ -2,11 +2,40 @@ use crate::exec::HostProcessRunner;
 use nodectl_contracts::ports::{CommandSpec, DetectedHostIps, HostNetworkPort, ProcessRunner};
 use nodectl_kernel::DomainError;
 use serde_json::Value;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const VIRTUAL_IFACE_PREFIXES: &[&str] = &["tun", "warp", "docker", "br-", "veth", "lo", "virbr"];
 
-/// Discovers global unicast IPv4/IPv6 addresses via `ip -j address show scope global`,
-/// excluding virtual tunnel/container interfaces.
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    let is_cgnat = octets[0] == 100 && (64..=127).contains(&octets[1]);
+    !ip.is_private()
+        && !ip.is_loopback()
+        && !ip.is_link_local()
+        && !ip.is_broadcast()
+        && !ip.is_documentation()
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !is_cgnat
+}
+
+fn is_public_ipv6(ip: Ipv6Addr) -> bool {
+    let seg0 = ip.segments()[0];
+    let is_ula = (seg0 & 0xfe00) == 0xfc00;
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast() && !is_ula && !is_link_local
+}
+
+fn is_globally_routable(raw: &str) -> bool {
+    match raw.parse::<IpAddr>() {
+        Ok(IpAddr::V4(v4)) => is_public_ipv4(v4),
+        Ok(IpAddr::V6(v6)) => is_public_ipv6(v6),
+        Err(_) => false,
+    }
+}
+
+/// Discovers globally routable unicast IPv4/IPv6 addresses via `ip -j address show scope global`,
+/// excluding virtual interfaces, RFC1918/CGNAT/ULA private ranges, and deprecated/temporary IPv6.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct HostNetworkDetector;
 
@@ -27,8 +56,14 @@ impl HostNetworkDetector {
             }
             if let Some(addrs) = iface["addr_info"].as_array() {
                 for entry in addrs {
+                    if entry["deprecated"].as_bool() == Some(true)
+                        || entry["temporary"].as_bool() == Some(true)
+                    {
+                        continue;
+                    }
                     if let Some(ip) = entry["local"].as_str()
                         && !ip.is_empty()
+                        && is_globally_routable(ip)
                     {
                         found.push(ip.to_owned());
                     }
@@ -64,14 +99,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filters_virtual_interfaces_and_deduplicates_global_ips() {
+    fn filters_virtual_interfaces_private_ranges_and_deduplicates_global_ips() {
         let sample = br#"[
             {"ifname":"lo","addr_info":[{"local":"127.0.0.1"}]},
             {"ifname":"warp-cn","addr_info":[{"local":"172.16.0.2"}]},
             {"ifname":"docker0","addr_info":[{"local":"172.17.0.1"}]},
-            {"ifname":"eth0","addr_info":[{"local":"203.0.113.10"},{"local":"203.0.113.10"}]}
+            {"ifname":"eth0","addr_info":[
+                {"local":"10.0.0.5"},
+                {"local":"100.64.0.10"},
+                {"local":"192.168.1.20"},
+                {"local":"fd00::1"},
+                {"local":"2606:4700::1","deprecated":true},
+                {"local":"2606:4700::2","temporary":true},
+                {"local":"1.1.1.1"},
+                {"local":"1.1.1.1"}
+            ]}
         ]"#;
         let ips = HostNetworkDetector::parse_ip_json(sample);
-        assert_eq!(ips, vec!["203.0.113.10".to_owned()]);
+        assert_eq!(ips, vec!["1.1.1.1".to_owned()]);
     }
 }

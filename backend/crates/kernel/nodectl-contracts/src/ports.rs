@@ -67,17 +67,25 @@ pub struct UnitStatus {
     pub active_state: String,
     pub sub_state: String,
     pub main_pid: Option<u32>,
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 /// Narrow systemd lifecycle port implemented by `nodectl-sys-host`.
 pub trait SystemdPort: Send + Sync {
     fn daemon_reload(&self) -> Result<(), DomainError>;
     fn status(&self, unit: &str) -> Result<UnitStatus, DomainError>;
+    fn start(&self, unit: &str) -> Result<(), DomainError> {
+        self.restart(unit)
+    }
     fn restart(&self, unit: &str) -> Result<(), DomainError>;
     fn reload(&self, unit: &str) -> Result<(), DomainError>;
     fn stop(&self, unit: &str) -> Result<(), DomainError>;
     fn enable(&self, unit: &str) -> Result<(), DomainError>;
     fn disable(&self, unit: &str) -> Result<(), DomainError>;
+    fn journal_tail(&self, _unit: &str, _lines: usize) -> Result<Vec<String>, DomainError> {
+        Ok(Vec::new())
+    }
 }
 
 /// Interactive terminal prompt port implemented ONLY by `crates/app/nodectl`.
@@ -186,6 +194,17 @@ pub trait DnsTlsProvisionPort: Send + Sync {
         domains: &[String],
     ) -> Result<crate::api_dto::DnsVerifyResponse, DomainError>;
 
+    fn inspect_certificate(
+        &self,
+        _cert_dir: &std::path::Path,
+    ) -> Option<crate::api_dto::TlsCertInfo> {
+        None
+    }
+
+    fn preflight_checks(&self) -> Vec<crate::api_dto::DnsPreflightCheck> {
+        Vec::new()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn provision_cloudflare(
         &self,
@@ -198,12 +217,45 @@ pub trait DnsTlsProvisionPort: Send + Sync {
         acme_email: Option<&str>,
     ) -> Result<String, DomainError>;
 
+    #[allow(clippy::too_many_arguments)]
+    fn provision_cloudflare_stepwise(
+        &self,
+        domain: &str,
+        reality_domain: &str,
+        ipv4: &str,
+        ipv6: Option<&str>,
+        cert_dir: &std::path::Path,
+        cloudflare_token: &str,
+        acme_email: Option<&str>,
+        _on_step: &StepObserver<'_>,
+    ) -> Result<String, DomainError> {
+        self.provision_cloudflare(
+            domain,
+            reality_domain,
+            ipv4,
+            ipv6,
+            cert_dir,
+            cloudflare_token,
+            acme_email,
+        )
+    }
+
     fn provision_http01(
         &self,
         domain: &str,
         cert_dir: &std::path::Path,
         acme_email: Option<&str>,
     ) -> Result<String, DomainError>;
+
+    fn provision_http01_stepwise(
+        &self,
+        domain: &str,
+        cert_dir: &std::path::Path,
+        acme_email: Option<&str>,
+        _on_step: &StepObserver<'_>,
+    ) -> Result<String, DomainError> {
+        self.provision_http01(domain, cert_dir, acme_email)
+    }
 }
 
 /// Progress callback invoked by multi-step setup/apply pipelines.

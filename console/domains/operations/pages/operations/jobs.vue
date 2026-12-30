@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
+import { useRouteQueryState } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
   DkBadge,
   DkButton,
+  DkCopyable,
   DkDrawer,
   DkEmptyState,
   DkKeyValue,
@@ -12,19 +14,24 @@ import {
   DkTonalRow,
   DkWorkPage,
 } from '~/ui'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { fetchOperations, type JobStatusResponse } from '../../api/operationsApi.ts'
 
 const { t, formatDateTime } = useConsoleI18n()
 
+const selectedJobId = useRouteQueryState<string>('id', '')
+
 const query = useQuery({
   queryKey: ['nodectl', 'operations'],
   queryFn: fetchOperations,
-  refetchInterval: 8_000,
+  refetchInterval: 4_000,
 })
 
 const jobs = computed<JobStatusResponse[]>(() => query.data.value?.data.jobs ?? [])
-const selectedJob = ref<JobStatusResponse | null>(null)
+const selectedJob = computed<JobStatusResponse | null>(() => {
+  if (!selectedJobId.value) return null
+  return jobs.value.find(j => j.id === selectedJobId.value) ?? null
+})
 
 function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
   if (ok === true) return 'success'
@@ -41,7 +48,14 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
       </DkButton>
     </template>
 
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkSettingGroup
         v-if="jobs.length > 0"
         icon="activity"
@@ -59,7 +73,7 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
               <DkBadge :tone="jobTone(job.ok)" size="sm">
                 {{ job.ok === true ? t('operations.jobs.statusSuccess') : job.ok === false ? t('operations.jobs.statusFailed') : t('operations.jobs.statusRunning') }}
               </DkBadge>
-              <DkButton variant="text" size="sm" @click="selectedJob = job">
+              <DkButton variant="text" size="sm" @click="selectedJobId = job.id">
                 {{ t('operations.jobs.detailAction') }}
               </DkButton>
             </div>
@@ -77,12 +91,15 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
       <DkDrawer
         :open="Boolean(selectedJob)"
         :title="selectedJob ? t('operations.jobs.drawerTitle', { kind: selectedJob.kind }) : ''"
-        @update:open="v => { if (!v) selectedJob = null }"
+        @update:open="v => { if (!v) selectedJobId = '' }"
       >
         <template v-if="selectedJob">
+          <div class="nc-job-id-box">
+            <span class="nc-job-id-label">{{ t('operations.jobs.jobIdLabel') }}</span>
+            <DkCopyable :value="selectedJob.id" mono />
+          </div>
           <DkKeyValue
             :items="[
-              { key: 'id', label: t('operations.jobs.jobIdLabel'), value: selectedJob.id },
               { key: 'started', label: t('operations.jobs.startedAtLabel'), value: formatDateTime(selectedJob.started * 1000) },
               ...(selectedJob.message ? [{ key: 'msg', label: t('operations.jobs.errorMessageLabel'), value: selectedJob.message }] : []),
             ]"
@@ -95,7 +112,7 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
               :description="step.detail || '—'"
             >
               <DkBadge
-                :tone="step.status === 'done' ? 'success' : step.status === 'failed' ? 'danger' : 'neutral'"
+                :tone="step.status === 'done' ? 'success' : step.status === 'failed' ? 'danger' : step.status === 'running' ? 'info' : 'neutral'"
                 size="sm"
               >
                 {{ step.status }}
@@ -122,5 +139,15 @@ function jobTone(ok?: boolean | null): 'success' | 'danger' | 'info' {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.nc-job-id-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.nc-job-id-label {
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
 }
 </style>

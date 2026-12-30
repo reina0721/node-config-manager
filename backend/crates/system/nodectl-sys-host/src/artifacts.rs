@@ -120,12 +120,20 @@ pub fn fetch_locked_asset(component: &str, asset: &str) -> Result<Vec<u8>, Domai
         .and_then(toml::Value::as_str)
         .ok_or_else(|| DomainError::new(ErrorCode::Internal, "pinned archive member missing"))?;
 
-    let out = HostProcessRunner.run(&CommandSpec::new(
+    let extract_dir = tmp.path().join("extract");
+    fs::create_dir_all(&extract_dir).map_err(|e| DomainError::io("create extract dir", e))?;
+    let extract_str = extract_dir
+        .to_str()
+        .ok_or_else(|| DomainError::new(ErrorCode::InvalidInput, "non-UTF-8 extract dir"))?;
+    HostProcessRunner.run(&CommandSpec::new(
         "tar",
-        ["-xOzf", archive_str, "--", member],
+        ["-xzf", archive_str, "-C", extract_str, "--", member],
     ))?;
-    validate_service_elf(&out.stdout, asset)?;
-    Ok(out.stdout)
+    let extracted_path = extract_dir.join(member);
+    let binary =
+        fs::read(&extracted_path).map_err(|e| DomainError::io("read extracted artifact", e))?;
+    validate_service_elf(&binary, asset)?;
+    Ok(binary)
 }
 
 pub fn install_component(component: &str, path: &Path) -> Result<(), DomainError> {

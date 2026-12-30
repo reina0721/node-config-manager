@@ -6,19 +6,22 @@ import {
   DkAsyncBoundary,
   DkBadge,
   DkButton,
+  DkConfirmDangerDialog,
   DkKeyValue,
   DkSettingGroup,
   DkWorkPage,
   useToast,
 } from '~/ui'
 import { computed, ref } from 'vue'
-import { fetchOperations, runOperation } from '../../api/operationsApi.ts'
+import { fetchOperations, rollbackRelease, runOperation } from '../../api/operationsApi.ts'
 
 const { t } = useConsoleI18n()
 const toast = useToast()
 const queryClient = useQueryClient()
 const jobTracker = useJobTracker()
 const busy = ref(false)
+const rollbackOpen = ref(false)
+const rollbackBusy = ref(false)
 
 const query = useQuery({
   queryKey: ['nodectl', 'operations'],
@@ -40,17 +43,49 @@ async function onRenderSnapshot() {
     busy.value = false
   }
 }
+
+async function onConfirmRollback() {
+  const prev = payload.value?.previous_release
+  if (!prev) return
+  rollbackBusy.value = true
+  try {
+    const task = await rollbackRelease({ release: prev, confirm: prev })
+    rollbackOpen.value = false
+    void jobTracker.pollJob(task.job)
+    toast.success(t('operations.backups.rollbackSubmitted', { release: prev }))
+    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'operations'] })
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    rollbackBusy.value = false
+  }
+}
 </script>
 
 <template>
   <DkWorkPage :title="t('operations.backups.title')" :description="t('operations.backups.description')">
     <template #actions>
+      <DkButton
+        v-if="payload?.previous_release"
+        variant="tonal"
+        icon="rotate-ccw"
+        @click="rollbackOpen = true"
+      >
+        {{ t('operations.backups.rollbackAction') }}
+      </DkButton>
       <DkButton variant="filled" icon="archive" :loading="busy" @click="onRenderSnapshot">
         {{ t('operations.backups.renderAction') }}
       </DkButton>
     </template>
 
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkSettingGroup
         icon="archive"
         :title="t('operations.backups.releasesTitle')"
@@ -69,5 +104,15 @@ async function onRenderSnapshot() {
         />
       </DkSettingGroup>
     </DkAsyncBoundary>
+
+    <DkConfirmDangerDialog
+      :open="rollbackOpen"
+      :title="t('operations.backups.rollbackDialogTitle')"
+      :description="t('operations.backups.rollbackDialogDesc', { release: payload?.previous_release ?? '' })"
+      :confirm-text="payload?.previous_release ?? 'rollback'"
+      :loading="rollbackBusy"
+      @update:open="v => { rollbackOpen = v }"
+      @confirm="onConfirmRollback"
+    />
   </DkWorkPage>
 </template>

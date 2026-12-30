@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { isApiError } from '~/sdk'
-import { reportApiErrorToast } from '~/platform/data'
+import { reportApiErrorToast, useJobTracker } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
   DkBadge,
   DkBanner,
   DkButton,
+  DkCopyable,
   DkField,
   DkKeyValue,
   DkSettingGroup,
@@ -16,17 +17,21 @@ import {
   DkWorkPage,
   useToast,
 } from '~/ui'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import {
   fetchDns,
+  fetchDnsJob,
+  startDnsProvision,
   updateDns,
   verifyDnsToken,
   type DnsVerifyResponse,
+  type JobStatusResponse,
 } from '../../api/trafficApi.ts'
 
 const { t, tError, formatDateTime } = useConsoleI18n()
 const toast = useToast()
 const queryClient = useQueryClient()
+const jobTracker = useJobTracker()
 
 const query = useQuery({
   queryKey: ['nodectl', 'dns'],
@@ -39,9 +44,19 @@ const cloudflareToken = ref('')
 const acmeEmail = ref('')
 const busy = ref(false)
 const verifying = ref(false)
-const lastMessage = ref<string | null>(null)
+const activeJob = ref<JobStatusResponse | null>(null)
 const lastError = ref<{ title: string; detail?: string } | null>(null)
 const verifyResult = ref<DnsVerifyResponse | null>(null)
+let pollTimer: ReturnType<typeof setTimeout> | null = null
+
+function stopPolling() {
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+}
+
+onBeforeUnmount(() => stopPolling())
 
 function recordError(err: unknown) {
   if (isApiError(err)) {
@@ -77,23 +92,17 @@ async function onVerifyToken() {
   }
 }
 
-async function save(provision: boolean) {
+async function onSaveCredentials() {
   busy.value = true
-  lastMessage.value = null
   lastError.value = null
   try {
-    const res = await updateDns({
+    await updateDns({
       cloudflare_token: cloudflareToken.value.trim() || null,
       acme_email: acmeEmail.value.trim() || null,
-      provision,
+      provision: false,
     })
     cloudflareToken.value = ''
-    if (provision && res.data.provisioned) {
-      lastMessage.value = res.data.provisioned
-      toast.success(t('traffic.dns.provisionSuccess'))
-    } else {
-      toast.success(t('traffic.dns.credentialsSaved'))
-    }
+    toast.success(t('traffic.dns.credentialsSaved'))
     await queryClient.invalidateQueries({ queryKey: ['nodectl', 'dns'] })
   } catch (err) {
     recordError(err)
@@ -101,24 +110,92 @@ async function save(provision: boolean) {
     busy.value = false
   }
 }
+
+async function pollProvisionJob(jobId: string) {
+  stopPolling()
+  try {
+    const status = await fetchDnsJob(jobId)
+    activeJob.value = status
+    if (status.finished === null || status.finished === undefined) {
+      pollTimer = setTimeout(() => void pollProvisionJob(jobId), 1500)
+      return
+    }
+    busy.value = false
+    if (status.ok) {
+      toast.success(t('traffic.dns.provisionSuccess'))
+      await queryClient.invalidateQueries({ queryKey: ['nodectl', 'dns'] })
+      await queryClient.invalidateQueries({ queryKey: ['nodectl', 'overview'] })
+    } else {
+      lastError.value = {
+        title: tError(status.error || 'runtime_failed', status.message || undefined),
+        detail: status.message ?? undefined,
+      }
+      toast.error(lastError.value.title, lastError.value.detail)
+    }
+  } catch (err) {
+    busy.value = false
+    recordError(err)
+  }
+}
+
+async function onStartProvision() {
+  busy.value = true
+  lastError.value = null
+  activeJob.value = null
+  try {
+    const task = await startDnsProvision({
+      cloudflare_token: cloudflareToken.value.trim() || null,
+      acme_email: acmeEmail.value.trim() || null,
+    })
+    cloudflareToken.value = ''
+    void jobTracker.pollJob(task.job)
+    await pollProvisionJob(task.job)
+  } catch (err) {
+    busy.value = false
+    recordError(err)
+  }
+}
+
+function stepLabel(stepId: string): string {
+  return t(`traffic.dns.step.${stepId}`)
+}
+
+function stepTone(status: string): 'success' | 'danger' | 'info' | 'neutral' | 'warning' {
+  if (status === 'done') return 'success'
+  if (status === 'failed') return 'danger'
+  if (status === 'running') return 'info'
+  if (status === 'skipped') return 'neutral'
+  return 'warning'
+}
+
+const domainConsoleUrl = computed(() => {
+  const result = activeJob.value?.result as { console_url?: string } | null | undefined
+  if (result?.console_url) return result.console_url
+  return payload.value?.domain ? `https://${payload.value.domain}/nc/` : null
+})
+function openDomainConsole() {
+  if (domainConsoleUrl.value) {
+    window.open(domainConsoleUrl.value, '_blank', 'noopener')
+  }
+}
 </script>
 
 <template>
   <DkWorkPage :title="t('traffic.dns.title')" :description="t('traffic.dns.description')">
     <template #actions>
-      <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
+      <DkButton variant="tonal" size="sm" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
         {{ t('traffic.common.refresh') }}
       </DkButton>
     </template>
 
-    <DkAsyncBoundary :loading="query.isPending.value" :error="query.error.value" @retry="query.refetch()">
-      <DkBanner
-        v-if="lastMessage"
-        tone="success"
-        :title="t('traffic.dns.syncSuccessTitle')"
-        :description="lastMessage"
-      />
-
+    <DkAsyncBoundary
+      :loading="query.isFetching.value"
+      :has-data="Boolean(query.data.value)"
+      :resolved="query.isSuccess.value"
+      :error="query.error.value"
+      show-progress
+      @retry="query.refetch()"
+    >
       <DkBanner
         v-if="lastError"
         tone="danger"
@@ -127,14 +204,52 @@ async function save(provision: boolean) {
       />
 
       <DkSettingGroup
+        v-if="activeJob"
+        icon="activity"
+        :title="t('traffic.dns.jobTitle')"
+        :description="activeJob.id.slice(0, 16)"
+      >
+        <template #badge>
+          <DkBadge
+            :tone="activeJob.ok === true ? 'success' : activeJob.ok === false ? 'danger' : 'info'"
+            size="sm"
+          >
+            {{ activeJob.ok === true ? t('traffic.dns.jobDone') : activeJob.ok === false ? t('traffic.dns.jobFailed') : t('traffic.dns.jobRunning') }}
+          </DkBadge>
+        </template>
+        <template v-if="activeJob.ok && domainConsoleUrl" #actions>
+          <DkButton
+            variant="filled"
+            size="sm"
+            icon="external-link"
+            @click="openDomainConsole"
+          >
+            {{ t('traffic.dns.openDomainConsole') }}
+          </DkButton>
+        </template>
+        <div class="nc-status-rows">
+          <DkTonalRow
+            v-for="step in activeJob.steps"
+            :key="step.id"
+            :label="stepLabel(step.id)"
+            :description="step.detail || '—'"
+          >
+            <DkBadge :tone="stepTone(step.status)" size="sm">
+              {{ step.status }}
+            </DkBadge>
+          </DkTonalRow>
+        </div>
+      </DkSettingGroup>
+
+      <DkSettingGroup
         icon="globe"
         :title="t('traffic.dns.statusTitle')"
         :description="t('traffic.dns.statusDesc')"
       >
         <DkKeyValue
           :items="[
-            { key: 'domain', label: t('traffic.dns.primaryDomain'), value: payload?.domain || '—' },
-            { key: 'reality', label: t('traffic.dns.realityDomain'), value: payload?.reality_domain || '—' },
+            { key: 'domain', label: t('traffic.dns.primaryDomain'), value: payload?.domain || '—', mono: true },
+            { key: 'reality', label: t('traffic.dns.realityDomain'), value: payload?.reality_domain || '—', mono: true },
           ]"
         />
         <div class="nc-status-rows">
@@ -162,6 +277,40 @@ async function save(provision: boolean) {
               {{ payload?.tls_cert_present ? t('traffic.dns.certReady') : t('traffic.dns.certPending') }}
             </DkBadge>
           </DkTonalRow>
+        </div>
+      </DkSettingGroup>
+
+      <DkSettingGroup
+        v-if="payload?.cert_info"
+        icon="shield-check"
+        :title="t('traffic.dns.certInfoTitle')"
+        :description="payload.cert_info.issuer"
+      >
+        <DkKeyValue
+          :items="[
+            { key: 'subject', label: t('traffic.dns.certSubject'), value: payload.cert_info.subject || '—', mono: true },
+            { key: 'notBefore', label: t('traffic.dns.certNotBefore'), value: payload.cert_info.not_before || '—', mono: true },
+            { key: 'notAfter', label: t('traffic.dns.certNotAfter'), value: payload.cert_info.not_after || '—', mono: true },
+            { key: 'sans', label: 'SANs', value: payload.cert_info.sans?.join(', ') || '—', mono: true },
+          ]"
+        />
+      </DkSettingGroup>
+
+      <DkSettingGroup
+        v-if="payload?.preflight?.length"
+        icon="cpu"
+        :title="t('traffic.dns.preflightTitle')"
+        :description="t('traffic.dns.preflightDesc')"
+      >
+        <div class="nc-preflight-strip">
+          <DkBadge
+            v-for="item in payload.preflight"
+            :key="item.name"
+            :tone="item.ok ? 'success' : 'warning'"
+            size="sm"
+          >
+            {{ item.name }}: {{ item.ok ? 'OK' : (item.detail || 'missing') }}
+          </DkBadge>
         </div>
       </DkSettingGroup>
 
@@ -201,10 +350,10 @@ async function save(provision: boolean) {
           >
             {{ t('traffic.dns.verifyAction') }}
           </DkButton>
-          <DkButton variant="tonal" :loading="busy" :disabled="verifying" @click="save(false)">
+          <DkButton variant="tonal" :loading="busy" :disabled="verifying" @click="onSaveCredentials">
             {{ t('traffic.dns.saveOnlyAction') }}
           </DkButton>
-          <DkButton variant="filled" icon="shield-check" :loading="busy" :disabled="verifying" @click="save(true)">
+          <DkButton variant="filled" icon="shield-check" :loading="busy" :disabled="verifying" @click="onStartProvision">
             {{ t('traffic.dns.provisionAction') }}
           </DkButton>
         </div>
@@ -226,11 +375,14 @@ async function save(provision: boolean) {
               v-for="item in verifyResult.domains"
               :key="item.hostname"
               :label="item.hostname"
-              :description="item.detail || (item.zone_id ? `Zone ID: ${item.zone_id}` : '—')"
+              :description="item.detail || [item.zone_id ? `Zone: ${item.zone_id}` : '', item.current_a_records?.length ? `A: ${item.current_a_records.join(', ')}` : '', item.current_aaaa_records?.length ? `AAAA: ${item.current_aaaa_records.join(', ')}` : ''].filter(Boolean).join(' · ') || '—'"
             >
-              <DkBadge :tone="item.accessible ? 'success' : 'danger'" size="sm">
-                {{ item.accessible ? t('traffic.dns.zoneAccessible') : t('traffic.dns.zoneUnavailable') }}
-              </DkBadge>
+              <div class="nc-row-badges">
+                <DkCopyable v-if="item.zone_id" :value="item.zone_id" size="xs" />
+                <DkBadge :tone="item.accessible ? 'success' : 'danger'" size="sm">
+                  {{ item.accessible ? t('traffic.dns.zoneAccessible') : t('traffic.dns.zoneUnavailable') }}
+                </DkBadge>
+              </div>
             </DkTonalRow>
           </div>
         </div>
@@ -246,6 +398,11 @@ async function save(provision: boolean) {
   gap: 8px;
   margin-top: 12px;
 }
+.nc-preflight-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .nc-actions {
   display: flex;
   flex-wrap: wrap;
@@ -258,5 +415,10 @@ async function save(provision: boolean) {
   flex-direction: column;
   gap: 10px;
   margin-top: 16px;
+}
+.nc-row-badges {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

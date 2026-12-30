@@ -7,6 +7,12 @@ export type ChangePasswordRequest = ApiSchemas['ChangePasswordRequest']
 export type LoginResponse = ApiSchemas['LoginResponse']
 export type XraySnapshotResponse = ApiSchemas['XraySnapshotResponse']
 export type GenericPayloadResponse = ApiSchemas['GenericPayloadResponse']
+export type AuditLogEntry = ApiSchemas['AuditLogEntry']
+export type AuditLogsResponse = ApiSchemas['AuditLogsResponse']
+export type CredentialsInventoryItem = ApiSchemas['CredentialsInventoryItem']
+export type CredentialsInventoryResponse = ApiSchemas['CredentialsInventoryResponse']
+export type CredentialsRequest = ApiSchemas['CredentialsRequest']
+export type TaskResponse = ApiSchemas['TaskResponse']
 
 export function fetchPanelStatus(): Promise<PanelStatusResponse> {
   return useApiClient().get<PanelStatusResponse>('/panel')
@@ -22,4 +28,16 @@ export function fetchXraySnapshot(): Promise<XraySnapshotResponse> {
 
 export function fetchOpenApiSpec(): Promise<Record<string, unknown>> {
   return useApiClient().get<Record<string, unknown>>('/openapi')
+}
+
+export function fetchAuditLogs(limit = 100): Promise<AuditLogsResponse> {
+  return useApiClient().get<AuditLogsResponse>(`/audit?limit=${limit}`)
+}
+
+export function fetchCredentials(): Promise<CredentialsInventoryResponse> {
+  return useApiClient().get<CredentialsInventoryResponse>('/credentials')
+}
+
+export function rotateCredentials(req: CredentialsRequest): Promise<TaskResponse> {
+  return useApiClient().post<TaskResponse>('/credentials', req)
 }

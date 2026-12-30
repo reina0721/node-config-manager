@@ -172,7 +172,10 @@ impl ProcessRunner for HostProcessRunner {
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args)
             .env_clear()
-            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .env(
+                "PATH",
+                "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            )
             .env("LC_ALL", "C");
         for (k, v) in &spec.env {
             cmd.env(k, v);

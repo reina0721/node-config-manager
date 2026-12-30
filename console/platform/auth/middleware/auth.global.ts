@@ -18,14 +18,19 @@ export default defineNuxtRouteMiddleware(async (to) => {
   if (to.path === '/setup') {
     return navigateTo('/')
   }
-  if (to.path === '/login') {
-    return
-  }
 
   if (!auth.initialized.value) {
     await auth.hydrateSession()
   }
+
+  if (to.path === '/login') {
+    if (auth.authenticated.value) {
+      return navigateTo('/')
+    }
+    return
+  }
+
   if (!auth.authenticated.value) {
-    return navigateTo({ path: '/login', query: { redirect: to.path } })
+    return navigateTo({ path: '/login', query: { redirect: to.fullPath } })
   }
 })
