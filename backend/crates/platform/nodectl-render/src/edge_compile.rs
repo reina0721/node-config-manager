@@ -2,7 +2,8 @@ use nodectl_contracts::{
     Config,
     edge::{
         EdgeBackend, EdgeCertRef, EdgeLocation, EdgeLogPolicy, EdgeMatchKind, EdgeSite,
-        EdgeSiteKind, LoopbackProxyProfile, adapt_legacy_v1_to_edge, match_priority_rank,
+        EdgeSiteKind, LoopbackProxyProfile, LoopbackProxyProtocol, adapt_legacy_v1_to_edge,
+        match_priority_rank,
     },
     spi::NginxFragments,
 };
@@ -43,8 +44,37 @@ fn location_header(match_kind: EdgeMatchKind, path: &str) -> String {
     }
 }
 
+fn location_has_extras(loc: &EdgeLocation) -> bool {
+    !loc.ip_allow.is_empty()
+        || !loc.ip_deny.is_empty()
+        || loc.gzip_override.is_some()
+        || !loc.custom_headers.is_empty()
+}
+
+fn push_location_extras(lines: &mut Vec<String>, loc: &EdgeLocation) {
+    for cidr in &loc.ip_allow {
+        lines.push(format!("            allow {cidr};"));
+    }
+    for entry in &loc.ip_deny {
+        lines.push(format!("            deny {entry};"));
+    }
+    if let Some(gzip) = loc.gzip_override {
+        lines.push(format!(
+            "            gzip {};",
+            if gzip { "on" } else { "off" }
+        ));
+    }
+    for hdr in &loc.custom_headers {
+        lines.push(format!(
+            "            add_header {} \"{}\" always;",
+            hdr.name, hdr.value
+        ));
+    }
+}
+
 fn render_location(loc: &EdgeLocation) -> String {
     let hdr = location_header(loc.match_kind, &loc.path);
+    let has_extras = location_has_extras(loc);
     match &loc.backend {
         EdgeBackend::StaticDir {
             root,
@@ -56,7 +86,8 @@ fn render_location(loc: &EdgeLocation) -> String {
             max_ranges,
             disable_gzip,
         } => {
-            if let Some(f) = file
+            if !has_extras
+                && let Some(f) = file
                 && attachment_filename.is_none()
                 && max_ranges.is_none()
                 && !*disable_gzip
@@ -95,7 +126,7 @@ fn render_location(loc: &EdgeLocation) -> String {
                 };
                 lines.push(format!("            try_files $uri $uri/ {fallback};"));
             }
-            if *disable_gzip {
+            if *disable_gzip && loc.gzip_override.is_none() {
                 lines.push("            gzip off;".into());
             }
             if let Some(mr) = max_ranges {
@@ -111,11 +142,13 @@ fn render_location(loc: &EdgeLocation) -> String {
                     "            add_header Content-Disposition 'attachment; filename=\"{att}\"';"
                 ));
             }
+            push_location_extras(&mut lines, loc);
             lines.push("        }".into());
             lines.join("\n")
         }
         EdgeBackend::LoopbackProxy {
             upstream_port,
+            protocol,
             strip_prefix,
             websocket,
             streaming,
@@ -134,7 +167,7 @@ fn render_location(loc: &EdgeLocation) -> String {
             match profile {
                 LoopbackProxyProfile::Librespeed => {
                     let prefix = loc.path.trim_end_matches('/');
-                    let lines = vec![
+                    let mut lines = vec![
                         format!("        location = {prefix}/getIP.php {{ return 404; }}"),
                         format!("        location = {prefix}/getIP {{ return 404; }}"),
                         format!("        location = {prefix}/backend/getIP.php {{ return 404; }}"),
@@ -155,10 +188,13 @@ fn render_location(loc: &EdgeLocation) -> String {
                         format!("            client_body_timeout {timeout}s;"),
                         format!("            proxy_read_timeout {timeout}s;"),
                         format!("            proxy_send_timeout {timeout}s;"),
-                        "            gzip off;".into(),
-                        "            add_header Cache-Control no-store always;".into(),
-                        "        }".into(),
                     ];
+                    if loc.gzip_override.is_none() {
+                        lines.push("            gzip off;".into());
+                    }
+                    lines.push("            add_header Cache-Control no-store always;".into());
+                    push_location_extras(&mut lines, loc);
+                    lines.push("        }".into());
                     lines.join("\n")
                 }
                 LoopbackProxyProfile::Openlist => {
@@ -167,6 +203,13 @@ fn render_location(loc: &EdgeLocation) -> String {
                         Some(m) => format!("{m}m"),
                     };
                     let ol_timeout = read_timeout_secs.unwrap_or(3600).clamp(5, 3600);
+                    let mut extra_lines = Vec::new();
+                    push_location_extras(&mut extra_lines, loc);
+                    let extra_block = if extra_lines.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\n{}", extra_lines.join("\n"))
+                    };
                     format!(
                         r#"        {hdr} {{
             if (-f /var/lib/nodectl-web-guard/active) {{ return 503; }}
@@ -186,7 +229,7 @@ fn render_location(loc: &EdgeLocation) -> String {
             proxy_read_timeout {ol_timeout}s;
             proxy_send_timeout {ol_timeout}s;
             add_header Referrer-Policy no-referrer always;
-            add_header X-Content-Type-Options nosniff always;
+            add_header X-Content-Type-Options nosniff always;{extra_block}
             location ~ ^/(d|p|ad|ap|ae|sd|sad|dav|s3)(/|$) {{
                 if (-f /var/lib/nodectl-web-guard/active) {{ return 503; }}
                 proxy_pass http://127.0.0.1:{upstream_port};
@@ -208,51 +251,133 @@ fn render_location(loc: &EdgeLocation) -> String {
                 LoopbackProxyProfile::Standard => {
                     let mut lines = Vec::new();
                     lines.push(format!("        {hdr} {{"));
-                    lines.push(format!(
-                        "            proxy_pass http://127.0.0.1:{upstream_port}{pass_suffix};"
-                    ));
-                    lines.push("            proxy_http_version 1.1;".into());
-                    lines.push("            proxy_set_header Host $host;".into());
-                    lines.push("            proxy_set_header X-Real-IP $remote_addr;".into());
-                    lines.push(
-                        "            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
-                            .into(),
-                    );
-                    lines.push("            proxy_set_header X-Forwarded-Proto $scheme;".into());
-                    if *websocket {
-                        lines.push("            proxy_set_header Upgrade $http_upgrade;".into());
-                        lines.push("            proxy_set_header Connection \"upgrade\";".into());
+                    match protocol {
+                        LoopbackProxyProtocol::Http => {
+                            lines.push(format!(
+                                "            proxy_pass http://127.0.0.1:{upstream_port}{pass_suffix};"
+                            ));
+                            lines.push("            proxy_http_version 1.1;".into());
+                            lines.push("            proxy_set_header Host $host;".into());
+                            lines.push(
+                                "            proxy_set_header X-Real-IP $remote_addr;".into(),
+                            );
+                            lines.push(
+                                "            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+                                    .into(),
+                            );
+                            lines.push(
+                                "            proxy_set_header X-Forwarded-Proto $scheme;".into(),
+                            );
+                            if *websocket {
+                                lines.push(
+                                    "            proxy_set_header Upgrade $http_upgrade;".into(),
+                                );
+                                lines.push(
+                                    "            proxy_set_header Connection \"upgrade\";".into(),
+                                );
+                            }
+                            if *streaming {
+                                lines.push("            proxy_buffering off;".into());
+                                lines.push("            proxy_request_buffering off;".into());
+                            }
+                            lines.push(format!("            client_max_body_size {max_body};"));
+                            lines.push(format!("            proxy_read_timeout {timeout}s;"));
+                            lines.push(format!("            proxy_send_timeout {timeout}s;"));
+                        }
+                        LoopbackProxyProtocol::Https => {
+                            lines.push(format!(
+                                "            proxy_pass https://127.0.0.1:{upstream_port}{pass_suffix};"
+                            ));
+                            lines.push("            proxy_ssl_verify off;".into());
+                            lines.push("            proxy_http_version 1.1;".into());
+                            lines.push("            proxy_set_header Host $host;".into());
+                            lines.push(
+                                "            proxy_set_header X-Real-IP $remote_addr;".into(),
+                            );
+                            lines.push(
+                                "            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+                                    .into(),
+                            );
+                            lines.push(
+                                "            proxy_set_header X-Forwarded-Proto $scheme;".into(),
+                            );
+                            if *websocket {
+                                lines.push(
+                                    "            proxy_set_header Upgrade $http_upgrade;".into(),
+                                );
+                                lines.push(
+                                    "            proxy_set_header Connection \"upgrade\";".into(),
+                                );
+                            }
+                            if *streaming {
+                                lines.push("            proxy_buffering off;".into());
+                                lines.push("            proxy_request_buffering off;".into());
+                            }
+                            lines.push(format!("            client_max_body_size {max_body};"));
+                            lines.push(format!("            proxy_read_timeout {timeout}s;"));
+                            lines.push(format!("            proxy_send_timeout {timeout}s;"));
+                        }
+                        LoopbackProxyProtocol::Grpc => {
+                            lines.push(format!(
+                                "            grpc_pass grpc://127.0.0.1:{upstream_port};"
+                            ));
+                            lines.push("            grpc_set_header Host $host;".into());
+                            lines
+                                .push("            grpc_set_header X-Real-IP $remote_addr;".into());
+                            lines.push(
+                                "            grpc_set_header X-Forwarded-For $proxy_add_x_forwarded_for;"
+                                    .into(),
+                            );
+                            lines.push(format!("            client_max_body_size {max_body};"));
+                            lines.push(format!("            grpc_read_timeout {timeout}s;"));
+                            lines.push(format!("            grpc_send_timeout {timeout}s;"));
+                        }
                     }
-                    if *streaming {
-                        lines.push("            proxy_buffering off;".into());
-                        lines.push("            proxy_request_buffering off;".into());
-                    }
-                    lines.push(format!("            client_max_body_size {max_body};"));
-                    lines.push(format!("            proxy_read_timeout {timeout}s;"));
-                    lines.push(format!("            proxy_send_timeout {timeout}s;"));
+                    push_location_extras(&mut lines, loc);
                     lines.push("        }".into());
                     lines.join("\n")
                 }
             }
         }
         EdgeBackend::Redirect { status, target_url } => {
-            format!("        {hdr} {{ return {status} {target_url}; }}")
+            if !has_extras {
+                return format!("        {hdr} {{ return {status} {target_url}; }}");
+            }
+            let mut lines = vec![format!("        {hdr} {{")];
+            push_location_extras(&mut lines, loc);
+            lines.push(format!("            return {status} {target_url};"));
+            lines.push("        }".into());
+            lines.join("\n")
         }
         EdgeBackend::Status {
             code,
             body,
             content_type,
         } => {
-            let mut parts = Vec::new();
+            if !has_extras {
+                let mut parts = Vec::new();
+                if let Some(ct) = content_type {
+                    parts.push(format!("default_type {ct};"));
+                }
+                if let Some(b) = body {
+                    parts.push(format!("return {code} '{b}';"));
+                } else {
+                    parts.push(format!("return {code};"));
+                }
+                return format!("        {hdr} {{ {} }}", parts.join(" "));
+            }
+            let mut lines = vec![format!("        {hdr} {{")];
+            push_location_extras(&mut lines, loc);
             if let Some(ct) = content_type {
-                parts.push(format!("default_type {ct};"));
+                lines.push(format!("            default_type {ct};"));
             }
             if let Some(b) = body {
-                parts.push(format!("return {code} '{b}';"));
+                lines.push(format!("            return {code} '{b}';"));
             } else {
-                parts.push(format!("return {code};"));
+                lines.push(format!("            return {code};"));
             }
-            format!("        {hdr} {{ {} }}", parts.join(" "))
+            lines.push("        }".into());
+            lines.join("\n")
         }
     }
 }
@@ -581,7 +706,10 @@ mod tests {
             WebServices, Website, Ws, Xhttp, XrayDnsConfig, XrayDnsQueryStrategy, XrayDnsServer,
             XrayDomainMatcher, XrayDomainStrategy, XrayLogLevel, XrayRuntimeConfig,
         },
-        edge::{EdgeEdit, apply_edge_edits, materialize_legacy_v1_into_edge, seed_edge_site_uuid},
+        edge::{
+            EdgeEdit, EdgeResponseHeader, apply_edge_edits, materialize_legacy_v1_into_edge,
+            seed_edge_location_uuid, seed_edge_site_uuid,
+        },
     };
     use std::collections::BTreeMap;
 
@@ -768,5 +896,111 @@ mod tests {
         );
         // Single quic reuseport per address family remains on IpDefault only.
         assert_eq!(nginx.matches("quic reuseport").count(), 2);
+    }
+
+    #[test]
+    fn compiles_typed_location_controls_https_and_grpc_proxies_deterministically() {
+        let (mut cfg, secrets) = sample_cfg_and_secrets();
+        let baseline_val = ValidatedConfig::try_new(cfg.clone(), secrets.clone()).unwrap();
+        let baseline_v8 = render_files(&baseline_val, &[], "8").unwrap();
+        let baseline_v7 = render_files(&baseline_val, &[], "7").unwrap();
+
+        // Materializing defaults with empty new fields preserves byte-identical v7/v8 parity.
+        materialize_legacy_v1_into_edge(&mut cfg);
+        let mat_val = ValidatedConfig::try_new(cfg.clone(), secrets.clone()).unwrap();
+        assert_eq!(
+            render_files(&mat_val, &[], "7").unwrap()["nginx.conf"],
+            baseline_v7["nginx.conf"]
+        );
+        assert_eq!(
+            render_files(&mat_val, &[], "8").unwrap()["nginx.conf"],
+            baseline_v8["nginx.conf"]
+        );
+
+        let primary_id = seed_edge_site_uuid("primary");
+        apply_edge_edits(
+            &mut cfg,
+            &[
+                EdgeEdit::UpsertLocation {
+                    site_id: primary_id,
+                    location: EdgeLocation {
+                        id: seed_edge_location_uuid("test-https-proxy"),
+                        enabled: true,
+                        match_kind: EdgeMatchKind::PrefixPriority,
+                        path: "/secure-app/".into(),
+                        backend: EdgeBackend::LoopbackProxy {
+                            upstream_port: 18443,
+                            protocol: LoopbackProxyProtocol::Https,
+                            strip_prefix: true,
+                            websocket: true,
+                            streaming: false,
+                            max_body_mib: Some(32),
+                            read_timeout_secs: Some(90),
+                            profile: LoopbackProxyProfile::Standard,
+                        },
+                        custom_headers: vec![EdgeResponseHeader {
+                            name: "X-Frame-Options".into(),
+                            value: "SAMEORIGIN".into(),
+                        }],
+                        ip_allow: vec!["10.0.0.0/8".into(), "192.168.1.10".into()],
+                        ip_deny: vec!["all".into()],
+                        gzip_override: Some(true),
+                    },
+                },
+                EdgeEdit::UpsertLocation {
+                    site_id: primary_id,
+                    location: EdgeLocation {
+                        id: seed_edge_location_uuid("test-grpc-proxy"),
+                        enabled: true,
+                        match_kind: EdgeMatchKind::PrefixPriority,
+                        path: "/grpc.v1.Service/".into(),
+                        backend: EdgeBackend::LoopbackProxy {
+                            upstream_port: 19090,
+                            protocol: LoopbackProxyProtocol::Grpc,
+                            strip_prefix: false,
+                            websocket: true, // Must be omitted on gRPC
+                            streaming: false,
+                            max_body_mib: Some(16),
+                            read_timeout_secs: Some(120),
+                            profile: LoopbackProxyProfile::Standard,
+                        },
+                        custom_headers: vec![],
+                        ip_allow: vec![],
+                        ip_deny: vec![],
+                        gzip_override: Some(false),
+                    },
+                },
+            ],
+        )
+        .unwrap();
+
+        let val = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let files = render_files(&val, &[], "8").unwrap();
+        let nginx = std::str::from_utf8(&files["nginx.conf"]).unwrap();
+
+        // HTTPS upstream + ordered allow/deny + gzip on + custom header
+        let https_idx = nginx
+            .find("location ^~ /secure-app/")
+            .expect("https proxy location");
+        let https_slice = &nginx[https_idx..https_idx + 900.min(nginx.len() - https_idx)];
+        assert!(https_slice.contains("proxy_pass https://127.0.0.1:18443/;"));
+        assert!(https_slice.contains("proxy_ssl_verify off;"));
+        let allow1 = https_slice.find("allow 10.0.0.0/8;").unwrap();
+        let allow2 = https_slice.find("allow 192.168.1.10;").unwrap();
+        let deny_all = https_slice.find("deny all;").unwrap();
+        assert!(allow1 < allow2 && allow2 < deny_all);
+        assert!(https_slice.contains("gzip on;"));
+        assert!(https_slice.contains("add_header X-Frame-Options \"SAMEORIGIN\" always;"));
+
+        // gRPC upstream omits HTTP/1.1 websocket headers and emits grpc_pass + gzip off
+        let grpc_idx = nginx
+            .find("location ^~ /grpc.v1.Service/")
+            .expect("grpc proxy location");
+        let grpc_end = nginx[grpc_idx..].find("        }").unwrap() + grpc_idx;
+        let grpc_block = &nginx[grpc_idx..grpc_end];
+        assert!(grpc_block.contains("grpc_pass grpc://127.0.0.1:19090;"));
+        assert!(grpc_block.contains("gzip off;"));
+        assert!(!grpc_block.contains("proxy_http_version 1.1;"));
+        assert!(!grpc_block.contains("Upgrade $http_upgrade"));
     }
 }
