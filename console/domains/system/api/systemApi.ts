@@ -12,6 +12,19 @@ export type RevokeSessionResponse = ApiSchemas['RevokeSessionResponse']
 export type ChangePasswordRequest = ApiSchemas['ChangePasswordRequest']
 export type LoginResponse = ApiSchemas['LoginResponse']
 export type XraySnapshotResponse = ApiSchemas['XraySnapshotResponse']
+export type ConfigResponse = ApiSchemas['ConfigResponse']
+export type ConfigPreviewRequest = ApiSchemas['ConfigPreviewRequest']
+export type ConfigPreviewResponse = ApiSchemas['ConfigPreviewResponse']
+export type ConfigApplyRequest = ApiSchemas['ConfigApplyRequest']
+export type DiagnosticActionRequest = ApiSchemas['DiagnosticActionRequest']
+export type SafeAdminActionResult = ApiSchemas['SafeAdminActionResult']
+export type XrayRuntimeConfig = ApiSchemas['XrayRuntimeConfig']
+export type XrayLogLevel = ApiSchemas['XrayLogLevel']
+export type XrayDomainStrategy = ApiSchemas['XrayDomainStrategy']
+export type XrayDomainMatcher = ApiSchemas['XrayDomainMatcher']
+export type XrayDnsConfig = ApiSchemas['XrayDnsConfig']
+export type XrayDnsQueryStrategy = ApiSchemas['XrayDnsQueryStrategy']
+export type XrayDnsServer = ApiSchemas['XrayDnsServer']
 export type GenericPayloadResponse = ApiSchemas['GenericPayloadResponse']
 export type AuditLogEntry = ApiSchemas['AuditLogEntry']
 export type AuditLogsResponse = ApiSchemas['AuditLogsResponse']
@@ -75,6 +88,22 @@ export function disableTotp(): Promise<TotpDisableResponse> {
 
 export function fetchXraySnapshot(): Promise<XraySnapshotResponse> {
   return useApiClient().get<XraySnapshotResponse>('/xray')
+}
+
+export function fetchNodeConfigForXray(): Promise<ConfigResponse> {
+  return useApiClient().get<ConfigResponse>('/config')
+}
+
+export function previewXrayConfig(req: ConfigPreviewRequest): Promise<ConfigPreviewResponse> {
+  return useApiClient().post<ConfigPreviewResponse>('/config/preview', req, { injectUnlock: true })
+}
+
+export function applyXrayConfig(req: ConfigApplyRequest): Promise<TaskResponse> {
+  return useApiClient().post<TaskResponse>('/config/apply', req)
+}
+
+export function runDiagnosticAction(req: DiagnosticActionRequest): Promise<SafeAdminActionResult> {
+  return useApiClient().post<SafeAdminActionResult>('/diagnostics/actions', req)
 }
 
 export function fetchOpenApiSpec(): Promise<Record<string, unknown>> {

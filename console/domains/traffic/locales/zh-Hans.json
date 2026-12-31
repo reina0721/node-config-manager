@@ -152,6 +152,7 @@
       "poolMemberCount": "{count} 个成员节点",
       "refCountHint": "被 {count} 处引用",
       "testAction": "测速",
+      "testAllAction": "全部测速",
       "probeUnreachable": "不可达",
       "probePoolNa": "负载均衡池",
       "deleteTitle": "确认删除出站代理",
@@ -227,6 +228,9 @@
     "dns": {
       "title": "站点与证书",
       "description": "集中管理域名 DNS 同步、ACME TLS 证书签发，以及 443 伪装站点与宿主机引擎配置入口。",
+      "redirectTitle": "已迁移至「站点与 Nginx」",
+      "redirectDesc": "TLS 证书管理与 Cloudflare DNS-01 自动签发已整合至「站点与 Nginx → TLS 与证书」标签页。",
+      "goToSitesTls": "前往站点与证书",
       "quickLinksTitle": "443 伪装站点与宿主机配置",
       "quickLinksDesc": "快速前往 443 伪装与伴生站点总览、node.toml 底层引擎编辑器或部署预设。",
       "webServicesCardTitle": "443 伪装与伴生站点",

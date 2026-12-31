@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reportApiErrorToast, useJobTracker, useScopedQuery } from '~/platform/data'
+import { reportApiErrorToast, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -24,9 +24,9 @@ import { useRouter } from 'vue-router'
 import {
   fetchNetwork,
   fetchTrafficStats,
-  testOutbound,
+  probeEgress,
+  type EgressProbeResponse,
   type EgressProtocol,
-  type OutboundProbeResult,
   type TrafficCounterDto,
   type Upstream,
 } from '../../api/trafficApi.ts'
@@ -47,7 +47,6 @@ type UpstreamRow = {
 const { t } = useConsoleI18n()
 const router = useRouter()
 const toast = useToast()
-const jobTracker = useJobTracker()
 
 const networkQuery = useScopedQuery({
   queryKey: ['nodectl', 'network'],
@@ -239,37 +238,94 @@ async function confirmDelete() {
   }
 }
 
-// Live connectivity probe state
-const probingIds = ref<Record<string, boolean>>({})
-const probeResults = ref<Record<string, OutboundProbeResult>>({})
+// Live latency probe state (POST /catalogue/egress/probe)
+const probingKeys = ref<Record<string, boolean>>({})
+const probeResults = ref<Record<string, EgressProbeResponse>>({})
+const probingAll = ref(false)
 
-async function runProbe(row: UpstreamRow) {
-  if (row.upstream.protocol === 'round-robin') return
-  probingIds.value = { ...probingIds.value, [row.id]: true }
+function latencyTone(result: EgressProbeResponse): 'success' | 'warning' | 'danger' {
+  if (!result.reachable || result.tcp_latency_ms === null || result.tcp_latency_ms === undefined) {
+    return 'danger'
+  }
+  if (result.tcp_latency_ms < 150) return 'success'
+  if (result.tcp_latency_ms <= 400) return 'warning'
+  return 'danger'
+}
+
+function latencyLabel(result: EgressProbeResponse): string {
+  if (result.reachable && result.tcp_latency_ms !== null && result.tcp_latency_ms !== undefined) {
+    return `${result.tcp_latency_ms} ms`
+  }
+  if (result.error_code) {
+    return `${t('traffic.egress.probeUnreachable')} (${result.error_code})`
+  }
+  return t('traffic.egress.probeUnreachable')
+}
+
+function isBuiltinProbeable(tag: string): boolean {
+  return tag === 'direct' || tag === 'warp' || tag === 'cn-warp'
+}
+
+async function runBuiltinProbe(tag: string) {
+  if (!isBuiltinProbeable(tag)) return
+  const key = `builtin:${tag}`
+  probingKeys.value = { ...probingKeys.value, [key]: true }
   try {
-    const task = await testOutbound({ id: row.id })
-    const status = await jobTracker.pollJob(task.job, 500, 40)
-    const rawResult = status.result as OutboundProbeResult | undefined
-    if (rawResult && typeof rawResult.reachable === 'boolean') {
-      probeResults.value = { ...probeResults.value, [row.id]: rawResult }
-    } else {
-      probeResults.value = {
-        ...probeResults.value,
-        [row.id]: {
-          id: row.id,
-          address: row.upstream.address,
-          port: row.upstream.port,
-          reachable: Boolean(status.ok),
-          resolved_ip: null,
-          latency_ms: null,
-          error_code: status.error ?? null,
-        },
-      }
-    }
+    const res = await probeEgress({
+      target: { kind: 'builtin', tag },
+    })
+    probeResults.value = { ...probeResults.value, [key]: res }
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
-    probingIds.value = { ...probingIds.value, [row.id]: false }
+    probingKeys.value = { ...probingKeys.value, [key]: false }
+  }
+}
+
+async function runProbe(row: UpstreamRow) {
+  if (row.upstream.protocol === 'round-robin') return
+  probingKeys.value = { ...probingKeys.value, [row.id]: true }
+  try {
+    const res = await probeEgress({
+      target: { kind: 'upstream', id: row.id },
+    })
+    probeResults.value = { ...probeResults.value, [row.id]: res }
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    probingKeys.value = { ...probingKeys.value, [row.id]: false }
+  }
+}
+
+async function runProbeAll() {
+  if (probingAll.value) return
+  const tasks: Array<() => Promise<void>> = []
+  for (const item of builtinOutbounds.value) {
+    if (item.enabled && isBuiltinProbeable(item.tag)) {
+      tasks.push(() => runBuiltinProbe(item.tag))
+    }
+  }
+  for (const row of upstreamRows.value) {
+    if (row.upstream.enabled && row.upstream.protocol !== 'round-robin') {
+      tasks.push(() => runProbe(row))
+    }
+  }
+  if (tasks.length === 0) return
+
+  probingAll.value = true
+  try {
+    const concurrency = Math.min(4, tasks.length)
+    let cursor = 0
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (cursor < tasks.length) {
+        const idx = cursor
+        cursor += 1
+        await tasks[idx]!()
+      }
+    })
+    await Promise.allSettled(workers)
+  } finally {
+    probingAll.value = false
   }
 }
 
@@ -310,6 +366,14 @@ const listeningPortsSummary = computed(() => {
 <template>
   <DkWorkPage wide :title="t('traffic.egress.title')" :description="t('traffic.egress.description')">
     <template #actions>
+      <DkButton
+        variant="tonal"
+        icon="activity"
+        :loading="probingAll"
+        @click="runProbeAll"
+      >
+        {{ t('traffic.egress.testAllAction') }}
+      </DkButton>
       <DkButton variant="filled" icon="plus" @click="openCreate">
         {{ t('traffic.egress.addOutbound') }}
       </DkButton>
@@ -361,15 +425,35 @@ const listeningPortsSummary = computed(() => {
                   {{ t('traffic.egress.nonHijackingBadge') }}
                 </DkBadge>
               </div>
-              <DkButton
-                v-if="builtinConfigRoute(item.tag)"
-                variant="text"
-                size="sm"
-                icon="sliders"
-                @click="router.push(builtinConfigRoute(item.tag)!)"
-              >
-                {{ item.tag === 'warp' ? t('traffic.egress.configureWarpAction') : t('traffic.egress.configureCnWarpAction') }}
-              </DkButton>
+              <div class="nc-builtin-card__actions">
+                <DkBadge
+                  v-if="probeResults[`builtin:${item.tag}`]"
+                  :tone="latencyTone(probeResults[`builtin:${item.tag}`]!)"
+                  size="sm"
+                >
+                  {{ latencyLabel(probeResults[`builtin:${item.tag}`]!) }}
+                </DkBadge>
+                <DkButton
+                  v-if="isBuiltinProbeable(item.tag)"
+                  variant="tonal"
+                  size="sm"
+                  icon="activity"
+                  :disabled="!item.enabled"
+                  :loading="Boolean(probingKeys[`builtin:${item.tag}`])"
+                  @click="runBuiltinProbe(item.tag)"
+                >
+                  {{ t('traffic.egress.testAction') }}
+                </DkButton>
+                <DkButton
+                  v-if="builtinConfigRoute(item.tag)"
+                  variant="text"
+                  size="sm"
+                  icon="sliders"
+                  @click="router.push(builtinConfigRoute(item.tag)!)"
+                >
+                  {{ item.tag === 'warp' ? t('traffic.egress.configureWarpAction') : t('traffic.egress.configureCnWarpAction') }}
+                </DkButton>
+              </div>
             </div>
           </DkElevatedCard>
         </DkGrid>
@@ -461,21 +545,17 @@ const listeningPortsSummary = computed(() => {
                 variant="tonal"
                 size="sm"
                 icon="activity"
-                :loading="Boolean(probingIds[row.id])"
+                :loading="Boolean(probingKeys[row.id])"
                 @click="runProbe(row)"
               >
                 {{ t('traffic.egress.testAction') }}
               </DkButton>
               <DkBadge
                 v-if="probeResults[row.id]"
-                :tone="probeResults[row.id]!.reachable ? 'success' : 'danger'"
+                :tone="latencyTone(probeResults[row.id]!)"
                 size="sm"
               >
-                {{
-                  probeResults[row.id]!.reachable
-                    ? `${probeResults[row.id]!.latency_ms ?? 0} ms`
-                    : t('traffic.egress.probeUnreachable')
-                }}
+                {{ latencyLabel(probeResults[row.id]!) }}
               </DkBadge>
             </div>
           </template>
@@ -622,5 +702,12 @@ const listeningPortsSummary = computed(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.nc-builtin-card__actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 </style>

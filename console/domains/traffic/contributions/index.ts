@@ -17,15 +17,6 @@ export const trafficNavContributions: readonly NavContribution[] = [
     to: '/traffic/routing',
     order: 60,
   },
-  {
-    id: 'traffic.dns',
-    group: 'infra',
-    labelKey: 'traffic.nav.sitesTls',
-    icon: 'globe',
-    to: '/traffic/dns',
-    order: 20,
-    matchPaths: ['/traffic/dns', '/config/node', '/config/presets'],
-  },
 ]
 
 export const trafficCommandContributions: readonly CommandContribution[] = [
@@ -47,7 +38,7 @@ export const trafficCommandContributions: readonly CommandContribution[] = [
     id: 'traffic.cmd.dns',
     titleKey: 'traffic.nav.dns',
     icon: 'radar',
-    to: '/traffic/dns',
+    to: '/web/sites?tab=tls',
     keywords: ['dns', 'tls', 'cloudflare', 'acme', 'certificate', 'domain'],
   },
 ]

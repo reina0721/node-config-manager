@@ -1,0 +1,930 @@
+<script setup lang="ts">
+import { useConsoleI18n } from '~/platform/i18n'
+import {
+  DkBadge,
+  DkBanner,
+  DkButton,
+  DkDrawer,
+  DkField,
+  DkIconButton,
+  DkSegmentedControl,
+  DkSelect,
+  DkSettingGroup,
+  DkSettingRow,
+  DkSwitch,
+  DkText,
+  type DkSegmentOption,
+  type DkSelectOption,
+} from '~/ui'
+import { computed, ref, watch } from 'vue'
+import type {
+  EdgeBackend,
+  EdgeCertRef,
+  EdgeLocation,
+  EdgeLogPolicy,
+  EdgeMatchKind,
+  EdgeSite,
+  EdgeSiteKind,
+  LoopbackProxyProfile,
+  NginxSitesCommitResponse,
+} from '../api/nginxApi.ts'
+
+interface LocationDraft {
+  id: string
+  enabled: boolean
+  match_kind: EdgeMatchKind
+  path: string
+  backendKind: EdgeBackend['kind']
+  // static-dir
+  root: string
+  file: string
+  index: string
+  spa_fallback: boolean
+  cache_control: string
+  attachment_filename: string
+  max_ranges: string
+  disable_gzip: boolean
+  // loopback-proxy
+  upstream_port: string
+  profile: LoopbackProxyProfile
+  strip_prefix: boolean
+  websocket: boolean
+  streaming: boolean
+  max_body_mib: string
+  read_timeout_secs: string
+  // redirect
+  redirect_status: string
+  target_url: string
+  // status
+  status_code: string
+  status_content_type: string
+  status_body: string
+}
+
+const props = defineProps<{
+  open: boolean
+  site: EdgeSite | null
+  busy: boolean
+  defaultDomain: string
+  http3Enabled: boolean
+  onDryRun: (site: EdgeSite) => Promise<NginxSitesCommitResponse | null>
+  onSave: (site: EdgeSite) => Promise<boolean>
+}>()
+
+const emit = defineEmits<{
+  'update:open': [value: boolean]
+}>()
+
+const { t } = useConsoleI18n()
+
+function newUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, ch => {
+    const r = Math.floor(Math.random() * 16)
+    const v = ch === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
+}
+
+function locationToDraft(loc: EdgeLocation): LocationDraft {
+  const base: LocationDraft = {
+    id: loc.id,
+    enabled: loc.enabled,
+    match_kind: loc.match_kind,
+    path: loc.path,
+    backendKind: loc.backend.kind,
+    root: '/var/www/html',
+    file: '',
+    index: 'index.html',
+    spa_fallback: false,
+    cache_control: '',
+    attachment_filename: '',
+    max_ranges: '',
+    disable_gzip: false,
+    upstream_port: '8080',
+    profile: 'standard',
+    strip_prefix: false,
+    websocket: false,
+    streaming: false,
+    max_body_mib: '',
+    read_timeout_secs: '',
+    redirect_status: '302',
+    target_url: 'https://example.com',
+    status_code: '404',
+    status_content_type: 'text/plain',
+    status_body: '',
+  }
+  if (loc.backend.kind === 'static-dir') {
+    base.root = loc.backend.root
+    base.file = loc.backend.file ?? ''
+    base.index = loc.backend.index ?? 'index.html'
+    base.spa_fallback = Boolean(loc.backend.spa_fallback)
+    base.cache_control = loc.backend.cache_control ?? ''
+    base.attachment_filename = loc.backend.attachment_filename ?? ''
+    base.max_ranges = loc.backend.max_ranges != null ? String(loc.backend.max_ranges) : ''
+    base.disable_gzip = Boolean(loc.backend.disable_gzip)
+  } else if (loc.backend.kind === 'loopback-proxy') {
+    base.upstream_port = String(loc.backend.upstream_port)
+    base.profile = loc.backend.profile ?? 'standard'
+    base.strip_prefix = Boolean(loc.backend.strip_prefix)
+    base.websocket = Boolean(loc.backend.websocket)
+    base.streaming = Boolean(loc.backend.streaming)
+    base.max_body_mib = loc.backend.max_body_mib != null ? String(loc.backend.max_body_mib) : ''
+    base.read_timeout_secs = loc.backend.read_timeout_secs != null ? String(loc.backend.read_timeout_secs) : ''
+  } else if (loc.backend.kind === 'redirect') {
+    base.redirect_status = String(loc.backend.status)
+    base.target_url = loc.backend.target_url
+  } else if (loc.backend.kind === 'status') {
+    base.status_code = String(loc.backend.code)
+    base.status_content_type = loc.backend.content_type ?? 'text/plain'
+    base.status_body = loc.backend.body ?? ''
+  }
+  return base
+}
+
+function createDefaultLocationDraft(): LocationDraft {
+  return {
+    id: newUuid(),
+    enabled: true,
+    match_kind: 'prefix',
+    path: '/',
+    backendKind: 'static-dir',
+    root: '/var/www/html',
+    file: '',
+    index: 'index.html',
+    spa_fallback: true,
+    cache_control: '',
+    attachment_filename: '',
+    max_ranges: '',
+    disable_gzip: false,
+    upstream_port: '8080',
+    profile: 'standard',
+    strip_prefix: false,
+    websocket: false,
+    streaming: false,
+    max_body_mib: '',
+    read_timeout_secs: '',
+    redirect_status: '302',
+    target_url: 'https://',
+    status_code: '404',
+    status_content_type: 'text/plain',
+    status_body: '',
+  }
+}
+
+const isEdit = computed(() => Boolean(props.site))
+const siteId = ref(newUuid())
+const enabled = ref(true)
+const name = ref('')
+const siteKind = ref<EdgeSiteKind>('custom')
+const hostnamesText = ref('')
+const certificateRef = ref<EdgeCertRef>('domain')
+const logPolicy = ref<EdgeLogPolicy>('safe')
+const attachSharedInbounds = ref(false)
+const http3AltSvc = ref(true)
+const locations = ref<LocationDraft[]>([])
+const expandedLocId = ref<string | null>(null)
+const validationError = ref<string | null>(null)
+const dryRunResult = ref<NginxSitesCommitResponse | null>(null)
+const dryRunning = ref(false)
+
+function hydrateFromProps() {
+  validationError.value = null
+  dryRunResult.value = null
+  if (props.site) {
+    siteId.value = props.site.id
+    enabled.value = props.site.enabled
+    name.value = props.site.name
+    siteKind.value = props.site.site_kind
+    hostnamesText.value = props.site.hostnames.join('\n')
+    certificateRef.value = props.site.certificate_ref
+    logPolicy.value = props.site.log_policy ?? 'standard'
+    attachSharedInbounds.value = props.site.attach_shared_inbounds
+    http3AltSvc.value = props.site.http3_alt_svc
+    locations.value = (props.site.locations ?? []).map(locationToDraft)
+    expandedLocId.value = locations.value[0]?.id ?? null
+  } else {
+    siteId.value = newUuid()
+    enabled.value = true
+    name.value = ''
+    siteKind.value = 'custom'
+    hostnamesText.value = props.defaultDomain ? `app.${props.defaultDomain}` : ''
+    certificateRef.value = 'domain'
+    logPolicy.value = 'safe'
+    attachSharedInbounds.value = false
+    http3AltSvc.value = props.http3Enabled
+    const initialLoc = createDefaultLocationDraft()
+    locations.value = [initialLoc]
+    expandedLocId.value = initialLoc.id
+  }
+}
+
+watch(
+  () => [props.open, props.site] as const,
+  ([isOpen]) => {
+    if (isOpen) hydrateFromProps()
+  },
+  { immediate: true },
+)
+
+watch(siteKind, nextKind => {
+  if (nextKind === 'ip-default') {
+    hostnamesText.value = '_'
+    certificateRef.value = 'ip'
+    attachSharedInbounds.value = false
+  }
+})
+
+const siteKindOptions = computed<DkSelectOption[]>(() => [
+  { value: 'primary', label: t('config.nginx.kind.primary') },
+  { value: 'companion', label: t('config.nginx.kind.companion') },
+  { value: 'custom', label: t('config.nginx.kind.custom') },
+  { value: 'ip-default', label: t('config.nginx.kind.ipDefault') },
+])
+
+const certOptions = computed<DkSelectOption[]>(() => [
+  { value: 'domain', label: t('config.nginx.cert.domain') },
+  { value: 'ip', label: t('config.nginx.cert.ip') },
+  { value: 'reject-handshake', label: t('config.nginx.cert.rejectHandshake') },
+])
+
+const logPolicyOptions = computed<DkSelectOption[]>(() => [
+  { value: 'standard', label: t('config.nginx.logPolicy.standard') },
+  { value: 'safe', label: t('config.nginx.logPolicy.safe') },
+  { value: 'off', label: t('config.nginx.logPolicy.off') },
+])
+
+const matchKindOptions = computed<DkSelectOption[]>(() => [
+  { value: 'exact', label: t('config.nginx.matchKind.exact') },
+  { value: 'prefix-priority', label: t('config.nginx.matchKind.prefixPriority') },
+  { value: 'prefix', label: t('config.nginx.matchKind.prefix') },
+])
+
+const backendKindOptions = computed<DkSegmentOption[]>(() => [
+  { value: 'static-dir', label: t('config.nginx.backend.staticDir') },
+  { value: 'loopback-proxy', label: t('config.nginx.backend.loopbackProxy') },
+  { value: 'redirect', label: t('config.nginx.backend.redirect') },
+  { value: 'status', label: t('config.nginx.backend.status') },
+])
+
+const proxyProfileOptions = computed<DkSelectOption[]>(() => [
+  { value: 'standard', label: t('config.nginx.proxyProfile.standard') },
+  { value: 'librespeed', label: t('config.nginx.proxyProfile.librespeed') },
+  { value: 'openlist', label: t('config.nginx.proxyProfile.openlist') },
+])
+
+const redirectStatusOptions: DkSelectOption[] = [
+  { value: '301', label: '301 Moved Permanently' },
+  { value: '302', label: '302 Found' },
+  { value: '307', label: '307 Temporary Redirect' },
+  { value: '308', label: '308 Permanent Redirect' },
+]
+
+const statusCodeOptions: DkSelectOption[] = [
+  { value: '200', label: '200 OK' },
+  { value: '204', label: '204 No Content' },
+  { value: '403', label: '403 Forbidden' },
+  { value: '404', label: '404 Not Found' },
+  { value: '410', label: '410 Gone' },
+  { value: '421', label: '421 Misdirected Request' },
+  { value: '451', label: '451 Unavailable For Legal Reasons' },
+  { value: '503', label: '503 Service Unavailable' },
+]
+
+const contentTypeOptions: DkSelectOption[] = [
+  { value: 'text/plain', label: 'text/plain' },
+  { value: 'text/html', label: 'text/html' },
+  { value: 'application/json', label: 'application/json' },
+]
+
+function addLocation() {
+  const loc = createDefaultLocationDraft()
+  loc.path = '/app/'
+  loc.backendKind = 'loopback-proxy'
+  locations.value = [...locations.value, loc]
+  expandedLocId.value = loc.id
+}
+
+function removeLocation(index: number) {
+  const next = [...locations.value]
+  const [removed] = next.splice(index, 1)
+  locations.value = next
+  if (removed && expandedLocId.value === removed.id) {
+    expandedLocId.value = next[0]?.id ?? null
+  }
+}
+
+function moveLocation(index: number, delta: -1 | 1) {
+  const target = index + delta
+  if (target < 0 || target >= locations.value.length) return
+  const next = [...locations.value]
+  const item = next[index]!
+  next[index] = next[target]!
+  next[target] = item
+  locations.value = next
+}
+
+function buildSitePayload(): EdgeSite | null {
+  validationError.value = null
+  const trimmedName = name.value.trim()
+  if (!trimmedName) {
+    validationError.value = t('config.nginx.drawer.errNameRequired')
+    return null
+  }
+
+  const parsedHostnames =
+    siteKind.value === 'ip-default'
+      ? ['_']
+      : hostnamesText.value
+          .split(/[\s,]+/)
+          .map(s => s.trim().toLowerCase())
+          .filter(Boolean)
+
+  if (parsedHostnames.length === 0) {
+    validationError.value = t('config.nginx.drawer.errHostnamesRequired')
+    return null
+  }
+
+  const compiledLocations: EdgeLocation[] = []
+  for (let idx = 0; idx < locations.value.length; idx += 1) {
+    const loc = locations.value[idx]!
+    const cleanPath = loc.path.trim()
+    if (!cleanPath.startsWith('/') || cleanPath.includes('..') || cleanPath.includes('//')) {
+      validationError.value = t('config.nginx.drawer.errLocationPath', { index: idx + 1 })
+      expandedLocId.value = loc.id
+      return null
+    }
+
+    let backend: EdgeBackend
+    if (loc.backendKind === 'static-dir') {
+      const root = loc.root.trim()
+      if (root !== '/var/www' && !root.startsWith('/var/www/')) {
+        validationError.value = t('config.nginx.drawer.errStaticRoot', { index: idx + 1 })
+        expandedLocId.value = loc.id
+        return null
+      }
+      const maxRangesNum = loc.max_ranges.trim() ? Number(loc.max_ranges.trim()) : null
+      if (maxRangesNum !== null && (!Number.isInteger(maxRangesNum) || maxRangesNum < 1 || maxRangesNum > 255)) {
+        validationError.value = t('config.nginx.drawer.errMaxRanges', { index: idx + 1 })
+        expandedLocId.value = loc.id
+        return null
+      }
+      backend = {
+        kind: 'static-dir',
+        root,
+        file: loc.match_kind === 'exact' && loc.file.trim() ? loc.file.trim() : null,
+        index: loc.index.trim() || 'index.html',
+        spa_fallback: loc.spa_fallback,
+        cache_control: loc.cache_control.trim() || null,
+        attachment_filename: loc.attachment_filename.trim() || null,
+        max_ranges: maxRangesNum,
+        disable_gzip: loc.disable_gzip,
+      }
+    } else if (loc.backendKind === 'loopback-proxy') {
+      const port = Number(loc.upstream_port.trim())
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+        validationError.value = t('config.nginx.drawer.errProxyPort', { index: idx + 1 })
+        expandedLocId.value = loc.id
+        return null
+      }
+      const maxBody = loc.max_body_mib.trim() !== '' ? Number(loc.max_body_mib.trim()) : null
+      if (maxBody !== null && (!Number.isInteger(maxBody) || maxBody < 0)) {
+        validationError.value = t('config.nginx.drawer.errMaxBody', { index: idx + 1 })
+        expandedLocId.value = loc.id
+        return null
+      }
+      const readTimeout = loc.read_timeout_secs.trim() !== '' ? Number(loc.read_timeout_secs.trim()) : null
+      if (readTimeout !== null && (!Number.isInteger(readTimeout) || readTimeout < 5 || readTimeout > 3600)) {
+        validationError.value = t('config.nginx.drawer.errReadTimeout', { index: idx + 1 })
+        expandedLocId.value = loc.id
+        return null
+      }
+      backend = {
+        kind: 'loopback-proxy',
+        upstream_port: port,
+        profile: loc.profile,
+        strip_prefix: loc.strip_prefix,
+        websocket: loc.websocket,
+        streaming: loc.streaming,
+        max_body_mib: maxBody,
+        read_timeout_secs: readTimeout,
+      }
+    } else if (loc.backendKind === 'redirect') {
+      const url = loc.target_url.trim()
+      if (!url.startsWith('https://') && !url.startsWith('/')) {
+        validationError.value = t('config.nginx.drawer.errRedirectUrl', { index: idx + 1 })
+        expandedLocId.value = loc.id
+        return null
+      }
+      backend = {
+        kind: 'redirect',
+        status: Number(loc.redirect_status) || 302,
+        target_url: url,
+      }
+    } else {
+      backend = {
+        kind: 'status',
+        code: Number(loc.status_code) || 404,
+        content_type: loc.status_body.trim() ? loc.status_content_type : null,
+        body: loc.status_body.trim() || null,
+      }
+    }
+
+    compiledLocations.push({
+      id: loc.id,
+      enabled: loc.enabled,
+      match_kind: loc.match_kind,
+      path: cleanPath,
+      backend,
+    })
+  }
+
+  return {
+    id: siteId.value,
+    enabled: enabled.value,
+    name: trimmedName,
+    site_kind: siteKind.value,
+    hostnames: parsedHostnames,
+    certificate_ref: certificateRef.value,
+    log_policy: logPolicy.value,
+    attach_shared_inbounds: siteKind.value === 'ip-default' ? false : attachSharedInbounds.value,
+    http3_alt_svc: http3AltSvc.value,
+    locations: compiledLocations,
+  }
+}
+
+async function handleDryRun() {
+  const payload = buildSitePayload()
+  if (!payload) return
+  dryRunning.value = true
+  try {
+    dryRunResult.value = await props.onDryRun(payload)
+  } finally {
+    dryRunning.value = false
+  }
+}
+
+async function handleSave() {
+  const payload = buildSitePayload()
+  if (!payload) return
+  const ok = await props.onSave(payload)
+  if (ok) {
+    emit('update:open', false)
+  }
+}
+
+function matchPrefixBadge(kind: EdgeMatchKind): string {
+  if (kind === 'exact') return '='
+  if (kind === 'prefix-priority') return '^~'
+  return '/'
+}
+
+function backendSummary(loc: LocationDraft): string {
+  if (loc.backendKind === 'static-dir') return `${loc.root}${loc.file ? `/${loc.file}` : ''}`
+  if (loc.backendKind === 'loopback-proxy') return `127.0.0.1:${loc.upstream_port || '?'} (${loc.profile})`
+  if (loc.backendKind === 'redirect') return `${loc.redirect_status} → ${loc.target_url}`
+  return `HTTP ${loc.status_code}`
+}
+</script>
+
+<template>
+  <DkDrawer
+    :open="open"
+    width="xl"
+    :title="isEdit ? t('config.nginx.drawer.editTitle') : t('config.nginx.drawer.createTitle')"
+    :subtitle="t('config.nginx.drawer.subtitle')"
+    @update:open="v => emit('update:open', v)"
+  >
+    <div class="nc-edge-drawer">
+      <DkBanner
+        v-if="validationError"
+        tone="danger"
+        :title="validationError"
+      />
+
+      <DkSettingGroup icon="globe" :title="t('config.nginx.drawer.basicSection')">
+        <DkSettingRow :title="t('config.nginx.drawer.nameLabel')">
+          <DkField
+            v-model="name"
+            :placeholder="t('config.nginx.drawer.namePlaceholder')"
+            autocomplete="off"
+          />
+        </DkSettingRow>
+
+        <DkSettingRow :title="t('config.nginx.drawer.siteKindLabel')">
+          <DkSelect
+            v-model="siteKind"
+            :options="siteKindOptions"
+            :aria-label="t('config.nginx.drawer.siteKindLabel')"
+          />
+        </DkSettingRow>
+
+        <DkSettingRow
+          :title="t('config.nginx.drawer.hostnamesLabel')"
+          :description="t('config.nginx.drawer.hostnamesHint')"
+        >
+          <DkField
+            v-model="hostnamesText"
+            multiline
+            :rows="2"
+            :disabled="siteKind === 'ip-default'"
+            :placeholder="t('config.nginx.drawer.hostnamesPlaceholder')"
+          />
+        </DkSettingRow>
+
+        <DkSettingRow :title="t('config.nginx.drawer.certRefLabel')">
+          <DkSelect
+            v-model="certificateRef"
+            :options="certOptions"
+            :aria-label="t('config.nginx.drawer.certRefLabel')"
+          />
+        </DkSettingRow>
+
+        <DkSettingRow :title="t('config.nginx.drawer.logPolicyLabel')">
+          <DkSelect
+            v-model="logPolicy"
+            :options="logPolicyOptions"
+            :aria-label="t('config.nginx.drawer.logPolicyLabel')"
+          />
+        </DkSettingRow>
+
+        <DkSettingRow
+          :title="t('config.nginx.drawer.attachInboundsLabel')"
+          :description="t('config.nginx.drawer.attachInboundsHint')"
+        >
+          <DkSwitch
+            v-model="attachSharedInbounds"
+            :disabled="siteKind === 'ip-default'"
+            :aria-label="t('config.nginx.drawer.attachInboundsLabel')"
+          />
+        </DkSettingRow>
+
+        <DkSettingRow
+          :title="t('config.nginx.drawer.http3AltSvcLabel')"
+          :description="t('config.nginx.drawer.http3AltSvcHint')"
+        >
+          <DkSwitch
+            v-model="http3AltSvc"
+            :aria-label="t('config.nginx.drawer.http3AltSvcLabel')"
+          />
+        </DkSettingRow>
+
+        <DkSettingRow :title="t('config.nginx.drawer.enabledLabel')">
+          <DkSwitch
+            v-model="enabled"
+            :aria-label="t('config.nginx.drawer.enabledLabel')"
+          />
+        </DkSettingRow>
+      </DkSettingGroup>
+
+      <DkSettingGroup
+        icon="git-branch"
+        :title="t('config.nginx.drawer.locationsSection', { count: locations.length })"
+        :description="t('config.nginx.drawer.locationsHint')"
+      >
+        <template #actions>
+          <DkButton variant="tonal" size="sm" icon="plus" @click="addLocation">
+            {{ t('config.nginx.drawer.addLocation') }}
+          </DkButton>
+        </template>
+
+        <div v-if="locations.length === 0" class="nc-empty-locs">
+          <DkText variant="body" tone="muted">{{ t('config.nginx.drawer.emptyLocations') }}</DkText>
+        </div>
+
+        <div v-else class="nc-loc-list">
+          <div
+            v-for="(loc, idx) in locations"
+            :key="loc.id"
+            class="nc-loc-card"
+            :class="{ 'nc-loc-card--expanded': expandedLocId === loc.id }"
+          >
+            <div class="nc-loc-card__head">
+              <div class="nc-loc-card__info">
+                <DkIconButton
+                  :icon="expandedLocId === loc.id ? 'chevron-up' : 'chevron-down'"
+                  size="sm"
+                  :label="loc.path || '/'"
+                  @click="expandedLocId = expandedLocId === loc.id ? null : loc.id"
+                />
+                <DkBadge tone="info" size="sm">{{ matchPrefixBadge(loc.match_kind) }}</DkBadge>
+                <DkText as="code" variant="mono">{{ loc.path || '/' }}</DkText>
+                <DkText as="span" variant="caption" tone="muted" class="nc-loc-card__summary">
+                  {{ backendSummary(loc) }}
+                </DkText>
+              </div>
+              <div class="nc-loc-card__controls">
+                <DkSwitch
+                  v-model="loc.enabled"
+                  :aria-label="loc.path || '/'"
+                />
+                <DkIconButton
+                  icon="arrow-up"
+                  size="sm"
+                  :disabled="idx === 0"
+                  :label="t('config.nginx.drawer.moveUp')"
+                  @click="moveLocation(idx, -1)"
+                />
+                <DkIconButton
+                  icon="arrow-down"
+                  size="sm"
+                  :disabled="idx === locations.length - 1"
+                  :label="t('config.nginx.drawer.moveDown')"
+                  @click="moveLocation(idx, 1)"
+                />
+                <DkIconButton
+                  icon="trash-2"
+                  size="sm"
+                  :label="t('config.nginx.drawer.removeLocation')"
+                  @click="removeLocation(idx)"
+                />
+              </div>
+            </div>
+
+            <div v-if="expandedLocId === loc.id" class="nc-loc-card__body">
+              <div class="nc-loc-grid">
+                <DkSelect
+                  v-model="loc.match_kind"
+                  :label="t('config.nginx.drawer.matchKindLabel')"
+                  :options="matchKindOptions"
+                />
+                <DkField
+                  v-model="loc.path"
+                  :label="t('config.nginx.drawer.pathLabel')"
+                  placeholder="/app/"
+                  autocomplete="off"
+                />
+              </div>
+
+              <DkSegmentedControl
+                v-model="loc.backendKind"
+                :label="t('config.nginx.drawer.backendKindLabel')"
+                :options="backendKindOptions"
+              />
+
+              <!-- STATIC DIR -->
+              <template v-if="loc.backendKind === 'static-dir'">
+                <div class="nc-loc-grid">
+                  <DkField
+                    v-model="loc.root"
+                    :label="t('config.nginx.drawer.staticRootLabel')"
+                    placeholder="/var/www/html"
+                  />
+                  <DkField
+                    v-model="loc.index"
+                    :label="t('config.nginx.drawer.staticIndexLabel')"
+                    placeholder="index.html"
+                  />
+                </div>
+                <div class="nc-loc-grid">
+                  <DkField
+                    v-if="loc.match_kind === 'exact'"
+                    v-model="loc.file"
+                    :label="t('config.nginx.drawer.staticFileLabel')"
+                    placeholder="downloads/test.bin"
+                  />
+                  <DkField
+                    v-model="loc.cache_control"
+                    :label="t('config.nginx.drawer.cacheControlLabel')"
+                    placeholder="public, max-age=3600"
+                  />
+                </div>
+                <div class="nc-loc-grid">
+                  <DkField
+                    v-model="loc.attachment_filename"
+                    :label="t('config.nginx.drawer.attachmentLabel')"
+                    placeholder="test.bin"
+                  />
+                  <DkField
+                    v-model="loc.max_ranges"
+                    :label="t('config.nginx.drawer.maxRangesLabel')"
+                    placeholder="1"
+                  />
+                </div>
+                <div class="nc-loc-switches">
+                  <label class="nc-inline-switch">
+                    <DkSwitch v-model="loc.spa_fallback" :aria-label="t('config.nginx.drawer.spaFallbackLabel')" />
+                    <span>{{ t('config.nginx.drawer.spaFallbackLabel') }}</span>
+                  </label>
+                  <label class="nc-inline-switch">
+                    <DkSwitch v-model="loc.disable_gzip" :aria-label="t('config.nginx.drawer.disableGzipLabel')" />
+                    <span>{{ t('config.nginx.drawer.disableGzipLabel') }}</span>
+                  </label>
+                </div>
+              </template>
+
+              <!-- LOOPBACK PROXY -->
+              <template v-else-if="loc.backendKind === 'loopback-proxy'">
+                <div class="nc-loc-grid">
+                  <DkField
+                    v-model="loc.upstream_port"
+                    :label="t('config.nginx.drawer.upstreamPortLabel')"
+                    placeholder="8080"
+                  />
+                  <DkSelect
+                    v-model="loc.profile"
+                    :label="t('config.nginx.drawer.proxyProfileLabel')"
+                    :options="proxyProfileOptions"
+                  />
+                </div>
+                <div class="nc-loc-grid">
+                  <DkField
+                    v-model="loc.max_body_mib"
+                    :label="t('config.nginx.drawer.maxBodyLabel')"
+                    :placeholder="t('config.nginx.drawer.maxBodyPlaceholder')"
+                  />
+                  <DkField
+                    v-model="loc.read_timeout_secs"
+                    :label="t('config.nginx.drawer.readTimeoutLabel')"
+                    placeholder="60"
+                  />
+                </div>
+                <div class="nc-loc-switches">
+                  <label class="nc-inline-switch">
+                    <DkSwitch v-model="loc.websocket" :aria-label="t('config.nginx.drawer.websocketLabel')" />
+                    <span>{{ t('config.nginx.drawer.websocketLabel') }}</span>
+                  </label>
+                  <label class="nc-inline-switch">
+                    <DkSwitch v-model="loc.streaming" :aria-label="t('config.nginx.drawer.streamingLabel')" />
+                    <span>{{ t('config.nginx.drawer.streamingLabel') }}</span>
+                  </label>
+                  <label class="nc-inline-switch">
+                    <DkSwitch v-model="loc.strip_prefix" :aria-label="t('config.nginx.drawer.stripPrefixLabel')" />
+                    <span>{{ t('config.nginx.drawer.stripPrefixLabel') }}</span>
+                  </label>
+                </div>
+              </template>
+
+              <!-- REDIRECT -->
+              <template v-else-if="loc.backendKind === 'redirect'">
+                <div class="nc-loc-grid">
+                  <DkSelect
+                    v-model="loc.redirect_status"
+                    :label="t('config.nginx.drawer.redirectStatusLabel')"
+                    :options="redirectStatusOptions"
+                  />
+                  <DkField
+                    v-model="loc.target_url"
+                    :label="t('config.nginx.drawer.redirectTargetLabel')"
+                    placeholder="https://example.com/"
+                  />
+                </div>
+              </template>
+
+              <!-- STATUS -->
+              <template v-else>
+                <div class="nc-loc-grid">
+                  <DkSelect
+                    v-model="loc.status_code"
+                    :label="t('config.nginx.drawer.statusCodeLabel')"
+                    :options="statusCodeOptions"
+                  />
+                  <DkSelect
+                    v-model="loc.status_content_type"
+                    :label="t('config.nginx.drawer.contentTypeLabel')"
+                    :options="contentTypeOptions"
+                  />
+                </div>
+                <DkField
+                  v-model="loc.status_body"
+                  :label="t('config.nginx.drawer.statusBodyLabel')"
+                  :placeholder="t('config.nginx.drawer.statusBodyPlaceholder')"
+                />
+              </template>
+            </div>
+          </div>
+        </div>
+      </DkSettingGroup>
+
+      <DkBanner
+        v-if="dryRunResult"
+        :tone="dryRunResult.route_map.conflicts.some(c => c.severity === 'error') ? 'danger' : 'info'"
+        :title="t('config.nginx.drawer.dryRunTitle', { count: dryRunResult.changes.length })"
+        :description="dryRunResult.impact_actions.join(' · ') || t('config.nginx.drawer.dryRunNoImpact')"
+      />
+    </div>
+
+    <template #footer>
+      <div class="nc-drawer-footer">
+        <DkButton variant="text" :disabled="busy || dryRunning" @click="emit('update:open', false)">
+          {{ t('config.common.cancel') }}
+        </DkButton>
+        <div class="nc-drawer-footer__right">
+          <DkButton variant="tonal" icon="search" :loading="dryRunning" :disabled="busy" @click="handleDryRun">
+            {{ t('config.nginx.drawer.dryRunAction') }}
+          </DkButton>
+          <DkButton variant="filled" icon="check" :loading="busy" :disabled="dryRunning" @click="handleSave">
+            {{ t('config.nginx.drawer.saveAction') }}
+          </DkButton>
+        </div>
+      </div>
+    </template>
+  </DkDrawer>
+</template>
+
+<style scoped>
+.nc-edge-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.nc-empty-locs {
+  padding: 16px;
+  text-align: center;
+  border-radius: var(--dk-radius-md);
+  background: var(--dk-surface-inset);
+}
+
+.nc-loc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nc-loc-card {
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--dk-radius-md);
+  background: var(--md-sys-color-surface-container-low);
+  overflow: hidden;
+}
+
+.nc-loc-card--expanded {
+  border-color: var(--md-sys-color-primary);
+}
+
+.nc-loc-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+}
+
+.nc-loc-card__info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nc-loc-card__summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nc-loc-card__controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.nc-loc-card__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface);
+}
+
+.nc-loc-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.nc-loc-switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-top: 4px;
+}
+
+.nc-inline-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--dk-text-sm);
+  color: var(--md-sys-color-on-surface);
+}
+
+.nc-drawer-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+.nc-drawer-footer__right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+</style>
