@@ -20,6 +20,7 @@ import {
 } from '~/ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useRuntimeConfig } from '#imports'
 import SettingsAppearancePanel from '../../components/settings/SettingsAppearancePanel.vue'
 import SettingsLayoutMotionPanel from '../../components/settings/SettingsLayoutMotionPanel.vue'
 import SettingsSystemPanels from '../../components/settings/SettingsSystemPanels.vue'
@@ -49,9 +50,12 @@ const SECTION_META: ReadonlyArray<{ id: SettingsSectionId; icon: string }> = [
 
 const route = useRoute()
 const router = useRouter()
+const runtimeConfig = useRuntimeConfig()
 const shellUi = useShellUiStore()
 const auth = useAuth()
 const { t } = useConsoleI18n()
+
+const basePrefix = computed(() => String(runtimeConfig.app.baseURL || '/').replace(/\/+$/, ''))
 
 const searchQuery = ref('')
 const saveFailed = ref(false)
@@ -69,15 +73,13 @@ const navItems = computed<DkVerticalTabItem[]>(() =>
     id: item.id,
     label: t(`shell.settings.nav.${item.id}`),
     icon: item.icon,
-    href: `/settings/${item.id}`,
+    href: `${basePrefix.value}/settings/${item.id}`,
   })),
 )
 
 function onNavigateSection(item: DkVerticalTabItem) {
   searchQuery.value = ''
-  if (item.href) {
-    void router.push(item.href)
-  }
+  void router.push(`/settings/${item.id}`)
 }
 
 const currentHeading = computed(() =>

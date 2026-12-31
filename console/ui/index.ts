@@ -136,6 +136,7 @@ export { default as DkSparkline, type SparklineSize as DkSparklineSize, type Spa
 export { default as DkAvatar } from './components/DkAvatar.vue'
 export { default as DkActorBadge } from './components/DkActorBadge.vue'
 export { default as DkBadge } from './components/DkBadge.vue'
+export { default as DkTrafficPill, formatBytesCompact } from './components/DkTrafficPill.vue'
 export { default as DkMediaThumb } from './components/DkMediaThumb.vue'
 
 // Layer 10: Managed Overlays & Preview Sanitation
