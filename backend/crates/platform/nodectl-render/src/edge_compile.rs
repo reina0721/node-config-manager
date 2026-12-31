@@ -735,4 +735,38 @@ mod tests {
         assert_eq!(v8_xray["dns"]["servers"][0], "https://1.1.1.1/dns-query");
         assert_eq!(v8_xray["dns"]["hosts"]["example.internal"], "127.0.0.1");
     }
+
+    #[test]
+    fn reorder_sites_controls_compiled_nginx_server_block_order() {
+        let (mut cfg, secrets) = sample_cfg_and_secrets();
+        materialize_legacy_v1_into_edge(&mut cfg);
+        let primary_id = seed_edge_site_uuid("primary");
+        let companion_id = seed_edge_site_uuid("companion-openlist");
+        let ip_default_id = seed_edge_site_uuid("ip-default");
+
+        apply_edge_edits(
+            &mut cfg,
+            &[EdgeEdit::ReorderSites {
+                order: vec![companion_id, primary_id, ip_default_id],
+            }],
+        )
+        .unwrap();
+
+        let val = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let files = render_files(&val, &[], "8").unwrap();
+        let nginx = std::str::from_utf8(&files["nginx.conf"]).unwrap();
+
+        let companion_pos = nginx
+            .find("server_name files.example.com;")
+            .expect("companion server block");
+        let primary_pos = nginx
+            .find("server_name speedtest.example.com;")
+            .expect("primary server block");
+        assert!(
+            companion_pos < primary_pos,
+            "reordered companion site must appear before primary site in compiled nginx.conf"
+        );
+        // Single quic reuseport per address family remains on IpDefault only.
+        assert_eq!(nginx.matches("quic reuseport").count(), 2);
+    }
 }

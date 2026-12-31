@@ -1,8 +1,9 @@
 use crate::{
     WebServicesDomain,
     dto::{
-        NginxCertificatesSummary, NginxOverviewResponse, NginxRenderedQuery, NginxRenderedResponse,
-        NginxSitesCommitRequest, NginxSitesCommitResponse, NginxTestRequest, NginxTestResponse,
+        NginxCertificatesSummary, NginxOverviewResponse, NginxReloadResponse, NginxRenderedQuery,
+        NginxRenderedResponse, NginxSitesCommitRequest, NginxSitesCommitResponse, NginxTestRequest,
+        NginxTestResponse,
     },
 };
 use axum::{
@@ -12,7 +13,7 @@ use axum::{
     routing::{get, post},
 };
 use nodectl_contracts::{
-    Config, FieldDiff, JobStepStatus, Secrets, ValidatedConfig,
+    Config, FieldDiff, JobStepStatus, RenderContributor, Secrets, ValidatedConfig,
     api_dto::ApiErrorResponse,
     edge::{
         EdgeBackend, EdgeCertRef, EdgeConfig, EdgeEdit, EdgeLocation, EdgeLogPolicy, EdgeMatchKind,
@@ -21,6 +22,7 @@ use nodectl_contracts::{
         adapt_legacy_v1_to_edge, apply_edge_edits, compute_effective_443_routes,
     },
     evaluate_mutation,
+    ports::{HostProvisionerPort, SystemdPort},
     spi::{NginxFragments, RenderContext},
 };
 use nodectl_http::{
@@ -549,6 +551,227 @@ async fn handle_nginx_rendered(
     }
 }
 
+fn execute_nginx_test(
+    mut cfg: Config,
+    secrets: Secrets,
+    draft_edge: Option<EdgeConfig>,
+    contributors: &[Arc<dyn RenderContributor>],
+    state_dir: &Path,
+    provisioner: Option<&dyn HostProvisionerPort>,
+    skip_exec: bool,
+) -> Result<NginxTestResponse, DomainError> {
+    let started = Instant::now();
+    let source = if let Some(mut draft) = draft_edge {
+        draft.materialized_edge = true;
+        cfg.edge = Some(draft);
+        "draft".to_owned()
+    } else {
+        "active".to_owned()
+    };
+    let nginx_binary = cfg.runtime.nginx_binary.clone();
+    let route_map = compute_effective_443_routes(&cfg);
+
+    if route_map
+        .conflicts
+        .iter()
+        .any(|cf| cf.severity == RouteConflictSeverity::Error)
+    {
+        return Ok(NginxTestResponse {
+            ok: false,
+            source,
+            skipped: false,
+            nginx_binary,
+            exit_code: 1,
+            duration_ms: started.elapsed().as_millis() as u64,
+            summary: "edge route conflicts detected".into(),
+            stdout: String::new(),
+            stderr: String::new(),
+            conflicts: route_map.conflicts,
+        });
+    }
+
+    let validated = ValidatedConfig::try_new(cfg, secrets)?;
+    let files = render_files(&validated, contributors, TEMPLATE_VERSION)?;
+    let nginx_bytes = files.get("nginx.conf").ok_or_else(|| {
+        DomainError::new(ErrorCode::Internal, "rendered bundle missing nginx.conf")
+    })?;
+
+    if skip_exec {
+        return Ok(NginxTestResponse {
+            ok: true,
+            source,
+            skipped: true,
+            nginx_binary,
+            exit_code: 0,
+            duration_ms: started.elapsed().as_millis() as u64,
+            summary: "nginx -t skipped in non-Linux dev mode".into(),
+            stdout: String::new(),
+            stderr: String::new(),
+            conflicts: route_map.conflicts,
+        });
+    }
+
+    let tmp_dir = state_dir.join("tmp");
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| {
+        DomainError::new(ErrorCode::Internal, "create nginx test temp dir").with_source(e)
+    })?;
+    let tmp_path = tmp_dir.join(format!("nginx-test-{}.conf", Uuid::new_v4()));
+    let _cleanup = TempFileGuard(tmp_path.clone());
+    std::fs::write(&tmp_path, nginx_bytes).map_err(|e| {
+        DomainError::new(ErrorCode::Internal, "write temp nginx config").with_source(e)
+    })?;
+
+    let Some(provisioner) = provisioner else {
+        return Err(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "host provisioner port unavailable",
+        ));
+    };
+
+    match provisioner.test_nginx_config(Path::new(&nginx_binary), &tmp_path) {
+        Ok(()) => Ok(NginxTestResponse {
+            ok: true,
+            source,
+            skipped: false,
+            nginx_binary,
+            exit_code: 0,
+            duration_ms: started.elapsed().as_millis() as u64,
+            summary: "nginx configuration syntax is ok".into(),
+            stdout: String::new(),
+            stderr: String::new(),
+            conflicts: route_map.conflicts,
+        }),
+        Err(err) => Ok(NginxTestResponse {
+            ok: false,
+            source,
+            skipped: false,
+            nginx_binary,
+            exit_code: 1,
+            duration_ms: started.elapsed().as_millis() as u64,
+            summary: "nginx configuration test failed".into(),
+            stdout: String::new(),
+            stderr: err.detail,
+            conflicts: route_map.conflicts,
+        }),
+    }
+}
+
+fn execute_nginx_reload(
+    cfg: Config,
+    secrets: Secrets,
+    contributors: &[Arc<dyn RenderContributor>],
+    state_dir: &Path,
+    provisioner: Option<&dyn HostProvisionerPort>,
+    systemd: Option<&dyn SystemdPort>,
+    skip_exec: bool,
+) -> Result<NginxReloadResponse, DomainError> {
+    let started = Instant::now();
+    let nginx_binary = cfg.runtime.nginx_binary.clone();
+    let route_map = compute_effective_443_routes(&cfg);
+
+    if let Some(conflict) = route_map
+        .conflicts
+        .iter()
+        .find(|cf| cf.severity == RouteConflictSeverity::Error)
+    {
+        return Ok(NginxReloadResponse {
+            ok: false,
+            skipped: false,
+            preflight_ok: false,
+            reloaded: false,
+            duration_ms: started.elapsed().as_millis() as u64,
+            summary: "edge route conflicts detected; nginx reload aborted".into(),
+            error_detail: Some(format!(
+                "{} on {} {}",
+                conflict.detail_code, conflict.hostname, conflict.path
+            )),
+        });
+    }
+
+    let validated = ValidatedConfig::try_new(cfg, secrets)?;
+    let files = render_files(&validated, contributors, TEMPLATE_VERSION)?;
+    let nginx_bytes = files.get("nginx.conf").ok_or_else(|| {
+        DomainError::new(ErrorCode::Internal, "rendered bundle missing nginx.conf")
+    })?;
+
+    if skip_exec {
+        return Ok(NginxReloadResponse {
+            ok: true,
+            skipped: true,
+            preflight_ok: true,
+            reloaded: false,
+            duration_ms: started.elapsed().as_millis() as u64,
+            summary: "nginx reload skipped in non-Linux dev mode".into(),
+            error_detail: None,
+        });
+    }
+
+    let Some(provisioner) = provisioner else {
+        return Err(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "host provisioner port unavailable",
+        ));
+    };
+    let Some(systemd) = systemd else {
+        return Err(DomainError::new(
+            ErrorCode::DependencyMissing,
+            "systemd port unavailable",
+        ));
+    };
+
+    // Preflight `nginx -t` on the live `/etc/nginx/nginx.conf` if present, otherwise on an
+    // isolated RAII-cleaned temporary render of the active configuration.
+    let live_conf = Path::new("/etc/nginx/nginx.conf");
+    let preflight_res = if live_conf.is_file() {
+        provisioner.test_nginx_config(Path::new(&nginx_binary), live_conf)
+    } else {
+        let tmp_dir = state_dir.join("tmp");
+        std::fs::create_dir_all(&tmp_dir).map_err(|e| {
+            DomainError::new(ErrorCode::Internal, "create nginx reload temp dir").with_source(e)
+        })?;
+        let tmp_path = tmp_dir.join(format!("nginx-reload-preflight-{}.conf", Uuid::new_v4()));
+        let _cleanup = TempFileGuard(tmp_path.clone());
+        std::fs::write(&tmp_path, nginx_bytes).map_err(|e| {
+            DomainError::new(ErrorCode::Internal, "write temp nginx reload config").with_source(e)
+        })?;
+        provisioner.test_nginx_config(Path::new(&nginx_binary), &tmp_path)
+    };
+
+    if let Err(err) = preflight_res {
+        return Ok(NginxReloadResponse {
+            ok: false,
+            skipped: false,
+            preflight_ok: false,
+            reloaded: false,
+            duration_ms: started.elapsed().as_millis() as u64,
+            summary: "nginx -t preflight failed; reload aborted".into(),
+            error_detail: Some(err.detail),
+        });
+    }
+
+    // Safe zero-downtime Nginx reload ONLY (never restarts Xray).
+    match systemd.reload("nginx") {
+        Ok(()) => Ok(NginxReloadResponse {
+            ok: true,
+            skipped: false,
+            preflight_ok: true,
+            reloaded: true,
+            duration_ms: started.elapsed().as_millis() as u64,
+            summary: "nginx reloaded cleanly".into(),
+            error_detail: None,
+        }),
+        Err(err) => Ok(NginxReloadResponse {
+            ok: false,
+            skipped: false,
+            preflight_ok: true,
+            reloaded: false,
+            duration_ms: started.elapsed().as_millis() as u64,
+            summary: "nginx reload failed".into(),
+            error_detail: Some(err.detail),
+        }),
+    }
+}
+
 #[utoipa::path(
     post,
     path = "/web/nginx/test",
@@ -570,101 +793,59 @@ async fn handle_nginx_test(
         .http
         .blocking
         .run(move || {
-            let started = Instant::now();
-            let (mut cfg, secrets) = http.store.load_raw_inputs()?;
-            let source = if let Some(mut draft) = req.draft_edge {
-                draft.materialized_edge = true;
-                cfg.edge = Some(draft);
-                "draft".to_owned()
-            } else {
-                "active".to_owned()
-            };
-            let nginx_binary = cfg.runtime.nginx_binary.clone();
-            let route_map = compute_effective_443_routes(&cfg);
+            let (cfg, secrets) = http.store.load_raw_inputs()?;
+            let skip_exec = http.development || !cfg!(target_os = "linux");
+            execute_nginx_test(
+                cfg,
+                secrets,
+                req.draft_edge,
+                &http.render_contributors,
+                &http.store.state_dir,
+                http.provisioner.as_deref(),
+                skip_exec,
+            )
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
 
-            if route_map
-                .conflicts
-                .iter()
-                .any(|cf| cf.severity == RouteConflictSeverity::Error)
-            {
-                return Ok(NginxTestResponse {
-                    ok: false,
-                    source,
-                    skipped: false,
-                    nginx_binary,
-                    exit_code: 1,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    summary: "edge route conflicts detected".into(),
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    conflicts: route_map.conflicts,
-                });
-            }
-
-            let validated = ValidatedConfig::try_new(cfg, secrets)?;
-            let files = render_files(&validated, &http.render_contributors, TEMPLATE_VERSION)?;
-            let nginx_bytes = files.get("nginx.conf").ok_or_else(|| {
-                DomainError::new(ErrorCode::Internal, "rendered bundle missing nginx.conf")
-            })?;
-
-            if http.development || !cfg!(target_os = "linux") {
-                return Ok(NginxTestResponse {
-                    ok: true,
-                    source,
-                    skipped: true,
-                    nginx_binary,
-                    exit_code: 0,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    summary: "nginx -t skipped in non-Linux dev mode".into(),
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    conflicts: route_map.conflicts,
-                });
-            }
-
-            let tmp_dir = http.store.state_dir.join("tmp");
-            std::fs::create_dir_all(&tmp_dir).map_err(|e| {
-                DomainError::new(ErrorCode::Internal, "create nginx test temp dir").with_source(e)
-            })?;
-            let tmp_path = tmp_dir.join(format!("nginx-test-{}.conf", Uuid::new_v4()));
-            let _cleanup = TempFileGuard(tmp_path.clone());
-            std::fs::write(&tmp_path, nginx_bytes).map_err(|e| {
-                DomainError::new(ErrorCode::Internal, "write temp nginx config").with_source(e)
-            })?;
-
-            let Some(provisioner) = &http.provisioner else {
-                return Err(DomainError::new(
-                    ErrorCode::DependencyMissing,
-                    "host provisioner port unavailable",
-                ));
-            };
-
-            match provisioner.test_nginx_config(Path::new(&nginx_binary), &tmp_path) {
-                Ok(()) => Ok(NginxTestResponse {
-                    ok: true,
-                    source,
-                    skipped: false,
-                    nginx_binary,
-                    exit_code: 0,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    summary: "nginx configuration syntax is ok".into(),
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    conflicts: route_map.conflicts,
-                }),
-                Err(err) => Ok(NginxTestResponse {
-                    ok: false,
-                    source,
-                    skipped: false,
-                    nginx_binary,
-                    exit_code: 1,
-                    duration_ms: started.elapsed().as_millis() as u64,
-                    summary: "nginx configuration test failed".into(),
-                    stdout: String::new(),
-                    stderr: err.detail,
-                    conflicts: route_map.conflicts,
-                }),
-            }
+#[utoipa::path(
+    post,
+    path = "/web/nginx/reload",
+    tag = "web",
+    security(("session" = []), ("csrf" = [])),
+    responses(
+        (status = 200, body = NginxReloadResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse)
+    )
+)]
+async fn handle_nginx_reload(
+    _auth: AuthedWrite,
+    State(state): State<DomainState<WebServicesDomain>>,
+) -> Response {
+    let http = Arc::clone(&state.http);
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let (cfg, secrets) = http.store.load_raw_inputs()?;
+            let skip_exec = http.development || !cfg!(target_os = "linux");
+            let outcome = execute_nginx_reload(
+                cfg,
+                secrets,
+                &http.render_contributors,
+                &http.store.state_dir,
+                http.provisioner.as_deref(),
+                http.systemd.as_deref(),
+                skip_exec,
+            )?;
+            // best-effort: append-only audit trail for operator-triggered nginx reload.
+            let _ = http.audit.append("admin", "nginx_reload", outcome.ok, None);
+            Ok(outcome)
         })
         .await;
     match res {
@@ -680,6 +861,7 @@ async fn handle_nginx_test(
         handle_nginx_sites_commit,
         handle_nginx_rendered,
         handle_nginx_test,
+        handle_nginx_reload,
     ),
     components(schemas(
         NginxCertificatesSummary,
@@ -690,6 +872,7 @@ async fn handle_nginx_test(
         NginxRenderedResponse,
         NginxTestRequest,
         NginxTestResponse,
+        NginxReloadResponse,
         EdgeConfig,
         EdgeSite,
         EdgeSiteKind,
@@ -735,10 +918,309 @@ impl DomainHttpContributor for WebServicesHttpContributor {
             .route("/web/nginx/sites/commit", post(handle_nginx_sites_commit))
             .route("/web/nginx/rendered", get(handle_nginx_rendered))
             .route("/web/nginx/test", post(handle_nginx_test))
+            .route("/web/nginx/reload", post(handle_nginx_reload))
             .with_state(state)
     }
 
     fn openapi(&self) -> utoipa::openapi::OpenApi {
         WebServicesApiDoc::openapi()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodectl_contracts::{
+        config::{
+            Clients, Distribution, Node, Ports, Reality, Runtime, Tls, Transport, Warp,
+            WebServices, Website, Ws, Xhttp,
+        },
+        ports::UnitStatus,
+    };
+    use std::{collections::BTreeMap, sync::Mutex};
+
+    struct MockProvisioner {
+        captured_path: Mutex<Option<PathBuf>>,
+        captured_conf: Mutex<Option<String>>,
+        fail_with: Option<String>,
+    }
+
+    impl HostProvisionerPort for MockProvisioner {
+        fn is_port_available(&self, _: u16) -> bool {
+            true
+        }
+        fn ensure_bootstrap_tls_cert(
+            &self,
+            _: &Path,
+            _: Option<&str>,
+        ) -> Result<(PathBuf, PathBuf), DomainError> {
+            Ok((PathBuf::new(), PathBuf::new()))
+        }
+        fn ensure_xray_binary(&self, _: &Path) -> Result<(), DomainError> {
+            Ok(())
+        }
+        fn ensure_nginx_with_h3(&self, _: &Path) -> Result<(), DomainError> {
+            Ok(())
+        }
+        fn test_nginx_config(&self, _: &Path, conf_path: &Path) -> Result<(), DomainError> {
+            *self.captured_path.lock().unwrap() = Some(conf_path.to_path_buf());
+            let content = std::fs::read_to_string(conf_path).unwrap_or_default();
+            *self.captured_conf.lock().unwrap() = Some(content);
+            if let Some(msg) = &self.fail_with {
+                return Err(DomainError::validation(msg.clone()));
+            }
+            Ok(())
+        }
+        fn test_xray_config(&self, _: &Path, _: &Path) -> Result<(), DomainError> {
+            Ok(())
+        }
+        fn write_systemd_unit(&self, _: &str, _: &str) -> Result<(), DomainError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct MockSystemd {
+        reloaded: Mutex<Vec<String>>,
+        restarted: Mutex<Vec<String>>,
+    }
+
+    impl SystemdPort for MockSystemd {
+        fn daemon_reload(&self) -> Result<(), DomainError> {
+            Ok(())
+        }
+        fn status(&self, unit: &str) -> Result<UnitStatus, DomainError> {
+            Ok(UnitStatus {
+                name: unit.to_owned(),
+                load_state: "loaded".into(),
+                active_state: "active".into(),
+                sub_state: "running".into(),
+                main_pid: Some(1234),
+                enabled: true,
+            })
+        }
+        fn restart(&self, unit: &str) -> Result<(), DomainError> {
+            self.restarted.lock().unwrap().push(unit.to_owned());
+            Ok(())
+        }
+        fn reload(&self, unit: &str) -> Result<(), DomainError> {
+            self.reloaded.lock().unwrap().push(unit.to_owned());
+            Ok(())
+        }
+        fn stop(&self, _: &str) -> Result<(), DomainError> {
+            Ok(())
+        }
+        fn enable(&self, _: &str) -> Result<(), DomainError> {
+            Ok(())
+        }
+        fn disable(&self, _: &str) -> Result<(), DomainError> {
+            Ok(())
+        }
+    }
+
+    fn test_cfg_and_secrets() -> (Config, Secrets) {
+        let cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "speedtest.example.com".into(),
+                aliases: vec![],
+                reality_domain: "files.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: "2001:db8::10".into(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: Transport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/dmit/domain".into(),
+                ip_cert_dir: "/etc/ssl/dmit/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec!["/.well-known/".into()],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: BTreeMap::from([("chrome".into(), 5)]),
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: Some(Distribution { enabled: true }),
+            cn_warp: None,
+            web_services: Some(WebServices::default_managed(true)),
+            management: None,
+            auth_portal: None,
+            shared_console: true,
+            preset: Some("dmit".into()),
+            policy: None,
+            edge: None,
+            xray: None,
+        };
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
+            vless: None,
+            upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
+        };
+        (cfg, secrets)
+    }
+
+    #[test]
+    fn draft_edge_test_renders_draft_site_and_cleans_up_temp_file() {
+        let (cfg, secrets) = test_cfg_and_secrets();
+        let mut draft = adapt_legacy_v1_to_edge(&cfg);
+        draft.materialized_edge = false; // Must be forced to true during draft test
+        draft.sites.push(EdgeSite {
+            id: Uuid::new_v4(),
+            enabled: true,
+            name: "Custom Draft App".into(),
+            hostnames: vec!["draft-app.example.com".into()],
+            certificate_ref: EdgeCertRef::Domain,
+            site_kind: EdgeSiteKind::Custom,
+            attach_shared_inbounds: false,
+            http3_alt_svc: true,
+            log_policy: EdgeLogPolicy::Standard,
+            locations: vec![EdgeLocation {
+                id: Uuid::new_v4(),
+                enabled: true,
+                match_kind: EdgeMatchKind::Prefix,
+                path: "/".into(),
+                backend: EdgeBackend::Status {
+                    code: 204,
+                    body: None,
+                    content_type: None,
+                },
+            }],
+        });
+
+        let tmp_state = std::env::temp_dir().join(format!("nodectl-web-test-{}", Uuid::new_v4()));
+        let provisioner = MockProvisioner {
+            captured_path: Mutex::new(None),
+            captured_conf: Mutex::new(None),
+            fail_with: None,
+        };
+        let contributors: Vec<Arc<dyn RenderContributor>> =
+            vec![Arc::new(WebServicesDomain::new())];
+
+        let resp = execute_nginx_test(
+            cfg,
+            secrets,
+            Some(draft),
+            &contributors,
+            &tmp_state,
+            Some(&provisioner),
+            false,
+        )
+        .unwrap();
+
+        assert!(resp.ok);
+        assert_eq!(resp.source, "draft");
+        assert!(!resp.skipped);
+
+        let rendered_conf = provisioner.captured_conf.lock().unwrap().clone().unwrap();
+        assert!(rendered_conf.contains("server_name draft-app.example.com;"));
+
+        // RAII TempFileGuard must have deleted the temp config file after execute_nginx_test returned.
+        let tmp_file = provisioner.captured_path.lock().unwrap().clone().unwrap();
+        assert!(
+            !tmp_file.exists(),
+            "temp nginx -t config must be cleaned up"
+        );
+        let _ = std::fs::remove_dir_all(&tmp_state);
+    }
+
+    #[test]
+    fn nginx_reload_runs_preflight_and_reloads_only_nginx_without_xray_restart() {
+        let (cfg, secrets) = test_cfg_and_secrets();
+        let tmp_state = std::env::temp_dir().join(format!("nodectl-web-reload-{}", Uuid::new_v4()));
+        let contributors: Vec<Arc<dyn RenderContributor>> =
+            vec![Arc::new(WebServicesDomain::new())];
+
+        // 1. Failing preflight must abort before systemd reload.
+        let bad_prov = MockProvisioner {
+            captured_path: Mutex::new(None),
+            captured_conf: Mutex::new(None),
+            fail_with: Some("syntax error near line 42".into()),
+        };
+        let sd_fail = MockSystemd::default();
+        let fail_resp = execute_nginx_reload(
+            cfg.clone(),
+            secrets.clone(),
+            &contributors,
+            &tmp_state,
+            Some(&bad_prov),
+            Some(&sd_fail),
+            false,
+        )
+        .unwrap();
+        assert!(!fail_resp.ok);
+        assert!(!fail_resp.preflight_ok);
+        assert!(!fail_resp.reloaded);
+        assert!(sd_fail.reloaded.lock().unwrap().is_empty());
+
+        // 2. Passing preflight reloads ONLY "nginx" with zero restarts.
+        let ok_prov = MockProvisioner {
+            captured_path: Mutex::new(None),
+            captured_conf: Mutex::new(None),
+            fail_with: None,
+        };
+        let sd_ok = MockSystemd::default();
+        let ok_resp = execute_nginx_reload(
+            cfg,
+            secrets,
+            &contributors,
+            &tmp_state,
+            Some(&ok_prov),
+            Some(&sd_ok),
+            false,
+        )
+        .unwrap();
+        assert!(ok_resp.ok);
+        assert!(ok_resp.preflight_ok);
+        assert!(ok_resp.reloaded);
+        assert_eq!(*sd_ok.reloaded.lock().unwrap(), vec!["nginx".to_owned()]);
+        assert!(sd_ok.restarted.lock().unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp_state);
     }
 }
