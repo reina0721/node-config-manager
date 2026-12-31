@@ -19,8 +19,9 @@ pub use client_export::{
 };
 pub use engine::{
     TEMPLATE_VERSION, canonical_artifact_mode, compute_merkle_tree_digest,
-    compute_merkle_tree_digest_from_hashes, protocol_supports_xray_host_export, render_files,
-    render_host_outbound, render_operations, render_profiles, render_template, render_xray,
+    compute_merkle_tree_digest_from_hashes, format_host_remark, protocol_supports_xray_host_export,
+    render_files, render_host_outbound, render_operations, render_profiles, render_template,
+    render_xray, trusted_transport_origin, xray_stats_enabled,
 };
 pub use release_ops::{
     ClientExportFormat, diff_release, export_clients, render_to_store, verify_release,

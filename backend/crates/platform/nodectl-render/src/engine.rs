@@ -9,10 +9,14 @@ pub use nodectl_sys_store::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
-pub const TEMPLATE_VERSION: &str = "5";
+pub const TEMPLATE_VERSION: &str = "6";
 
 pub fn trusted_transport_origin(template_version: &str) -> bool {
-    template_version == "5"
+    matches!(template_version, "5" | "6")
+}
+
+pub fn xray_stats_enabled(template_version: &str) -> bool {
+    template_version == "6"
 }
 
 pub fn render_template(source: &str, vars: &BTreeMap<&str, String>) -> Result<String, DomainError> {
@@ -118,6 +122,22 @@ pub fn render_xray(
         }
     }
 
+    if xray_stats_enabled(template_version) {
+        for inbound in &mut inbounds {
+            let tag = inbound["tag"].as_str().unwrap_or_default().to_owned();
+            if let Some(clients) = inbound["settings"]["clients"].as_array_mut()
+                && let Some(first) = clients.first_mut()
+            {
+                first["email"] = json!(format!("node-default:{tag}"));
+                first["level"] = json!(0);
+            }
+            inbound["sniffing"] = json!({
+                "enabled": true,
+                "destOverride": ["http", "tls", "quic"]
+            });
+        }
+    }
+
     #[cfg(feature = "integration-test")]
     let direct = json!({
         "tag": "direct",
@@ -141,6 +161,30 @@ pub fn render_xray(
         "inbounds": inbounds,
         "outbounds": [direct, { "tag": "block", "protocol": "blackhole" }]
     });
+
+    if xray_stats_enabled(template_version) {
+        rendered["stats"] = json!({});
+        rendered["api"] = json!({
+            "tag": "api",
+            "listen": "127.0.0.1:10085",
+            "services": ["StatsService"]
+        });
+        rendered["policy"] = json!({
+            "levels": {
+                "0": {
+                    "statsUserUplink": true,
+                    "statsUserDownlink": true,
+                    "statsUserOnline": true
+                }
+            },
+            "system": {
+                "statsInboundUplink": true,
+                "statsInboundDownlink": true,
+                "statsOutboundUplink": true,
+                "statsOutboundDownlink": true
+            }
+        });
+    }
 
     let ctx = RenderContext {
         validated,
@@ -328,8 +372,13 @@ pub fn render_host_outbound(
                 XhttpMode::StreamUp => "stream-up",
                 XhttpMode::StreamOne => "stream-one",
             };
-            stream["xhttpSettings"] =
-                json!({ "path": eff_path, "mode": mode, "host": eff_host_header });
+            let mut xhttp_obj = json!({ "path": eff_path, "mode": mode, "host": eff_host_header });
+            if let Some(extra_raw) = &host.xhttp_extra
+                && let Ok(extra_val @ Value::Object(_)) = serde_json::from_str::<Value>(extra_raw)
+            {
+                xhttp_obj["extra"] = extra_val;
+            }
+            stream["xhttpSettings"] = xhttp_obj;
         }
         Transport::Grpc => {
             stream["grpcSettings"] = json!({ "serviceName": eff_path.trim_matches('/') });
@@ -364,6 +413,9 @@ pub fn render_host_outbound(
         });
         if let Some(pcs) = &host.pinned_peer_cert_sha256 {
             tls_obj["pinnedPeerCertSha256"] = json!(pcs.to_ascii_lowercase());
+        }
+        if let Some(ech) = &host.ech_config_list {
+            tls_obj["echConfigList"] = json!(ech);
         }
         stream["tlsSettings"] = tls_obj;
     } else if eff_sec == Security::Reality {
@@ -501,13 +553,66 @@ pub fn render_host_outbound(
     Ok(out)
 }
 
+/// Expand optional `Host::remark_template` tokens:
+/// `{REMARK}`, `{PROTOCOL}`, `{NODE}`, `{HOST}`, `{ADDRESS}`, `{PORT}`, `{USERNAME}`.
+pub fn format_host_remark(
+    c: &Config,
+    host: &nodectl_contracts::catalogue::Host,
+    target: &nodectl_contracts::catalogue::InboundTargetSpec,
+    address: &str,
+    base_remark: &str,
+    username: Option<&str>,
+) -> String {
+    let Some(tpl) = host.remark_template.as_deref().filter(|s| !s.is_empty()) else {
+        return base_remark.to_owned();
+    };
+    let eff_sni = if host.sni.is_empty() {
+        target.default_sni.as_str()
+    } else {
+        host.sni.as_str()
+    };
+    let eff_host = if host.host_header.is_empty() {
+        if eff_sni.is_empty() { address } else { eff_sni }
+    } else {
+        host.host_header.as_str()
+    };
+    let node_name = if host.node == nodectl_contracts::catalogue::LOCAL_NODE_ID {
+        c.node.domain.as_str()
+    } else {
+        host.node.as_str()
+    };
+    let protocol_str = serde_json::to_value(target.protocol)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{:?}", target.protocol).to_ascii_lowercase());
+    let port_str = host.port.to_string();
+    let user_str = username.unwrap_or("default");
+
+    tpl.replace("{REMARK}", base_remark)
+        .replace("{PROTOCOL}", &protocol_str)
+        .replace("{NODE}", node_name)
+        .replace("{HOST}", eff_host)
+        .replace("{ADDRESS}", address)
+        .replace("{PORT}", &port_str)
+        .replace("{USERNAME}", user_str)
+}
+
 pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
     if let Some(m) = c.management.as_ref().filter(|m| !m.hosts.is_empty()) {
-        use nodectl_contracts::catalogue::{Catalogue, Format};
+        use nodectl_contracts::catalogue::{Catalogue, Format, SubSortMode};
         use std::collections::BTreeSet;
 
-        let mut enabled: Vec<_> = m.hosts.iter().filter(|(_, h)| h.enabled).collect();
-        enabled.sort_by_key(|(id, h)| (h.order, **id));
+        let mut enabled: Vec<_> = m
+            .hosts
+            .iter()
+            .filter(|(_, h)| h.enabled && !h.hidden)
+            .collect();
+        match m.sub_sort_mode {
+            SubSortMode::HostOrder => enabled.sort_by_key(|(id, h)| (h.order, **id)),
+            SubSortMode::InboundGrouped => {
+                enabled.sort_by_key(|(id, h)| (h.inbound.as_str(), h.order, **id));
+            }
+        }
 
         let mut seen_names = BTreeSet::new();
         let mut list = Vec::new();
@@ -523,11 +628,12 @@ pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
             }
             let multi = host.addresses.len() > 1;
             for (idx, addr) in host.addresses.iter().enumerate() {
-                let base = if multi {
+                let raw_base = if multi {
                     format!("{}-{}", host.remark, idx + 1)
                 } else {
                     host.remark.clone()
                 };
+                let base = format_host_remark(c, host, &target, addr, &raw_base, None);
                 let display_name = if seen_names.insert(base.clone()) {
                     base
                 } else {
@@ -1092,5 +1198,104 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::Internal);
+    }
+
+    #[test]
+    fn template_v5_vs_v6_xray_stats_and_sniffing_parity() {
+        assert_eq!(TEMPLATE_VERSION, "6");
+        assert!(trusted_transport_origin("5"));
+        assert!(trusted_transport_origin("6"));
+        assert!(!trusted_transport_origin("4"));
+        assert!(!xray_stats_enabled("5"));
+        assert!(xray_stats_enabled("6"));
+
+        let cfg = sample_generic_config();
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: Default::default(),
+        };
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+
+        let v5 = render_xray(&validated, &[], "5").unwrap();
+        assert!(v5.get("stats").is_none());
+        assert!(v5.get("api").is_none());
+        assert!(v5.get("policy").is_none());
+        for ib in v5["inbounds"].as_array().unwrap() {
+            assert!(ib.get("sniffing").is_none());
+            assert!(ib["settings"]["clients"][0].get("email").is_none());
+            assert!(ib["settings"]["clients"][0].get("level").is_none());
+        }
+
+        let v6 = render_xray(&validated, &[], "6").unwrap();
+        assert_eq!(v6["stats"], json!({}));
+        assert_eq!(v6["api"]["listen"], "127.0.0.1:10085");
+        assert_eq!(v6["api"]["services"], json!(["StatsService"]));
+        assert_eq!(v6["policy"]["levels"]["0"]["statsUserUplink"], true);
+        assert_eq!(v6["policy"]["system"]["statsInboundDownlink"], true);
+        for ib in v6["inbounds"].as_array().unwrap() {
+            let tag = ib["tag"].as_str().unwrap();
+            assert_eq!(
+                ib["settings"]["clients"][0]["email"],
+                format!("node-default:{tag}")
+            );
+            assert_eq!(ib["settings"]["clients"][0]["level"], 0);
+            assert_eq!(
+                ib["sniffing"],
+                json!({ "enabled": true, "destOverride": ["http", "tls", "quic"] })
+            );
+        }
+    }
+
+    #[test]
+    fn render_profiles_respects_hidden_remark_template_xhttp_extra_ech_and_sub_sort_mode() {
+        use nodectl_contracts::catalogue::{SubSortMode, seed_default_hosts, seed_host_uuid};
+
+        let mut cfg = sample_generic_config();
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: Default::default(),
+        };
+        seed_default_hosts(&mut cfg, false);
+        let xhttp_id = seed_host_uuid("xhttp:chrome");
+        let ws_id = seed_host_uuid("ws:default");
+        let reality_id = seed_host_uuid("reality:default");
+
+        {
+            let m = cfg.management.as_mut().unwrap();
+            m.sub_sort_mode = SubSortMode::InboundGrouped;
+            m.hosts.get_mut(&ws_id).unwrap().hidden = true;
+            let xh = m.hosts.get_mut(&xhttp_id).unwrap();
+            xh.order = 50;
+            xh.remark_template = Some("{REMARK}|{PROTOCOL}|{NODE}|{PORT}".into());
+            xh.xhttp_extra = Some(r#"{"noGRPCHeader":true}"#.into());
+            xh.ech_config_list = Some("ech-test-list".into());
+            m.hosts.get_mut(&reality_id).unwrap().order = 100;
+        }
+
+        let profiles = render_profiles(&cfg, &secrets).unwrap();
+        let arr = profiles["profiles"].as_array().unwrap();
+        assert_eq!(arr.len(), 2, "hidden ws host must be excluded");
+        // InboundGrouped sorts "reality" before "xhttp" even though xhttp has lower order (50 < 100)
+        assert_eq!(arr[0]["transport"], "reality");
+        assert_eq!(arr[1]["transport"], "xhttp");
+        assert_eq!(arr[1]["name"], "xhttp-chrome|vless|node.example.com|443");
+        assert_eq!(
+            arr[1]["outbound"]["streamSettings"]["xhttpSettings"]["extra"],
+            json!({ "noGRPCHeader": true })
+        );
+        assert_eq!(
+            arr[1]["outbound"]["streamSettings"]["tlsSettings"]["echConfigList"],
+            "ech-test-list"
+        );
     }
 }

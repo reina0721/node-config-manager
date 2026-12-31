@@ -170,6 +170,9 @@
             "$ref": "#/definitions/Rule"
           }
         },
+        "sub_sort_mode": {
+          "$ref": "#/definitions/SubSortMode"
+        },
         "upstreams": {
           "type": "object",
           "additionalProperties": {
@@ -352,6 +355,13 @@
           "default": "",
           "type": "string"
         },
+        "ech_config_list": {
+          "description": "Optional TLS ECH config list (`<= 1024` non-whitespace ASCII chars; TLS security only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "enabled": {
           "default": true,
           "type": "boolean"
@@ -370,6 +380,10 @@
             "$ref": "#/definitions/Format"
           },
           "uniqueItems": true
+        },
+        "hidden": {
+          "description": "When `true`, excludes this host from default subscription exports while still allowing explicit single-host share-link/QR inspection.",
+          "type": "boolean"
         },
         "host_header": {
           "default": "",
@@ -448,6 +462,13 @@
         "remark": {
           "type": "string"
         },
+        "remark_template": {
+          "description": "Optional display remark template (`<= 160` chars) supporting `{REMARK}`, `{PROTOCOL}`, `{NODE}`, `{HOST}`, `{ADDRESS}`, `{PORT}`, `{USERNAME}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "security": {
           "description": "Edge/CDN security override (`same` [default], `tls`, `reality`, `none`).",
           "allOf": [
@@ -472,6 +493,13 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0.0
+        },
+        "xhttp_extra": {
+          "description": "Optional raw JSON object string for Xray `xhttpSettings.extra` and Share URI `&extra=...` (`<= 2048` bytes; XHTTP transport only).",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "xhttp_mode": {
           "description": "Per-Host XHTTP framing override (e.g. CDN front `packet-up`/`auto` vs direct `stream-one`). Valid only when target inbound transport is `Transport::Xhttp`.",
@@ -588,6 +616,12 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "sniffing": {
+          "type": [
+            "boolean",
+            "null"
           ]
         },
         "transport": {
@@ -918,6 +952,13 @@
         "none",
         "tls",
         "reality"
+      ]
+    },
+    "SubSortMode": {
+      "type": "string",
+      "enum": [
+        "host-order",
+        "inbound-grouped"
       ]
     },
     "Tls": {

@@ -1,7 +1,9 @@
-use crate::engine::{protocol_supports_xray_host_export, render_host_outbound, render_profiles};
+use crate::engine::{
+    format_host_remark, protocol_supports_xray_host_export, render_host_outbound, render_profiles,
+};
 use nodectl_contracts::{
     Config, Secrets,
-    catalogue::{Catalogue, Format, Host, Transport},
+    catalogue::{Catalogue, Format, Host, SubSortMode, Transport},
 };
 use nodectl_kernel::{DomainError, ErrorCode};
 use qrcode::{QrCode, render::svg};
@@ -207,8 +209,17 @@ fn expand_explicit_mihomo_hosts(
     let Some(m) = c.management.as_ref().filter(|m| !m.hosts.is_empty()) else {
         return Ok(Vec::new());
     };
-    let mut enabled: Vec<_> = m.hosts.iter().filter(|(_, h)| h.enabled).collect();
-    enabled.sort_by_key(|(id, h)| (h.order, **id));
+    let mut enabled: Vec<_> = m
+        .hosts
+        .iter()
+        .filter(|(_, h)| h.enabled && !h.hidden)
+        .collect();
+    match m.sub_sort_mode {
+        SubSortMode::HostOrder => enabled.sort_by_key(|(id, h)| (h.order, **id)),
+        SubSortMode::InboundGrouped => {
+            enabled.sort_by_key(|(id, h)| (h.inbound.as_str(), h.order, **id));
+        }
+    }
 
     let mut seen_names = std::collections::BTreeSet::new();
     let mut out = Vec::new();
@@ -226,11 +237,12 @@ fn expand_explicit_mihomo_hosts(
         }
         let multi = host.addresses.len() > 1;
         for (idx, addr) in host.addresses.iter().enumerate() {
-            let base = if multi {
+            let raw_base = if multi {
                 format!("{}-{}", host.remark, idx + 1)
             } else {
                 host.remark.clone()
             };
+            let base = format_host_remark(c, host, &target, addr, &raw_base, None);
             let display_name = if seen_names.insert(base.clone()) {
                 base
             } else {
@@ -1212,6 +1224,7 @@ mod tests {
                 expires: None,
                 tunnel: None,
                 tun: None,
+                sniffing: None,
             },
         );
         cat.inbounds.insert(
@@ -1232,6 +1245,7 @@ mod tests {
                 expires: None,
                 tunnel: None,
                 tun: None,
+                sniffing: None,
             },
         );
 
@@ -1261,6 +1275,10 @@ mod tests {
             reality_short_id: None,
             pinned_peer_cert_sha256: None,
             mux_enabled: None,
+            hidden: false,
+            remark_template: None,
+            xhttp_extra: None,
+            ech_config_list: None,
         };
         let vless_host = Host {
             remark: "vless-pinned".into(),
@@ -1314,5 +1332,46 @@ mod tests {
             .find(|p| p["name"] == "trojan-pinned")
             .unwrap();
         assert_eq!(trojan_proxy["fingerprint"], pcs_lower);
+    }
+
+    #[test]
+    fn mihomo_export_respects_hidden_remark_template_and_sub_sort_mode() {
+        use nodectl_contracts::catalogue::{SubSortMode, seed_default_hosts, seed_host_uuid};
+
+        let (mut cfg, secrets) = sample_config(false);
+        seed_default_hosts(&mut cfg, false);
+        let xhttp_id = seed_host_uuid("xhttp:chrome");
+        let ws_id = seed_host_uuid("ws:default");
+        let reality_id = seed_host_uuid("reality:default");
+
+        {
+            let m = cfg.management.as_mut().unwrap();
+            m.sub_sort_mode = SubSortMode::InboundGrouped;
+            // Hide ws and non-chrome xhttp hosts so only reality and xhttp:chrome remain
+            for (id, h) in m.hosts.iter_mut() {
+                if *id != xhttp_id && *id != reality_id {
+                    h.hidden = true;
+                }
+            }
+            assert!(m.hosts[&ws_id].hidden);
+            let xh = m.hosts.get_mut(&xhttp_id).unwrap();
+            xh.order = 10;
+            xh.remark_template = Some("[{PROTOCOL}] {REMARK}".into());
+            m.hosts.get_mut(&reality_id).unwrap().order = 90;
+        }
+
+        let nodes = mihomo_nodes(&cfg, &secrets).unwrap();
+        assert_eq!(
+            nodes.len(),
+            2,
+            "hidden hosts must be excluded from mihomo_nodes"
+        );
+        assert_eq!(nodes[0]["name"], "reality");
+        assert_eq!(nodes[1]["name"], "[vless] xhttp-chrome");
+
+        let weighted = mihomo_weighted_doc(&cfg, &secrets, None).unwrap();
+        let proxies = weighted["proxies"].as_array().unwrap();
+        assert_eq!(proxies.len(), 2);
+        assert_eq!(proxies[1]["name"], "[vless] xhttp-chrome");
     }
 }

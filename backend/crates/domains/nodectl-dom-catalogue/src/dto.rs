@@ -2,7 +2,6 @@ use nodectl_contracts::{
     FieldDiff,
     catalogue::{
         Catalogue, CatalogueEdit, Host, HostSecurity, Listener, Protocol, Security, Transport,
-        XhttpMode,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -53,7 +52,14 @@ pub struct BuiltinInboundView {
     pub sni: String,
     pub weight_percent: u32,
     pub vless_encryption: bool,
-    pub xhttp_mode: Option<XhttpMode>,
+    pub xhttp_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_short_id: Option<String>,
+    pub sniffing: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -99,12 +105,13 @@ where
     S: serde::Serializer,
 {
     use serde::ser::SerializeStruct;
-    let mut state = serializer.serialize_struct("Catalogue", 5)?;
+    let mut state = serializer.serialize_struct("Catalogue", 6)?;
     state.serialize_field("inbounds", &cat.inbounds)?;
     state.serialize_field("hosts", &cat.hosts)?;
     state.serialize_field("groups", &cat.groups)?;
     state.serialize_field("upstreams", &cat.upstreams)?;
     state.serialize_field("rules", &cat.rules)?;
+    state.serialize_field("sub_sort_mode", &cat.sub_sort_mode)?;
     state.end()
 }
 
