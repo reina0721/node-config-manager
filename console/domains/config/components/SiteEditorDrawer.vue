@@ -79,16 +79,22 @@ interface LocationDraft {
   custom_headers: CustomHeaderDraft[]
 }
 
-const props = defineProps<{
-  open: boolean
-  site: EdgeSite | null
-  busy: boolean
-  defaultDomain: string
-  http3Enabled: boolean
-  onDryRun: (site: EdgeSite) => Promise<NginxSitesCommitResponse | null>
-  onTestDraft?: (site: EdgeSite) => Promise<NginxTestResponse | null>
-  onSave: (site: EdgeSite) => Promise<boolean>
-}>()
+const props = withDefaults(
+  defineProps<{
+    open: boolean
+    site: EdgeSite | null
+    busy: boolean
+    defaultDomain: string
+    http3Enabled: boolean
+    nginxActive?: boolean
+    onDryRun: (site: EdgeSite) => Promise<NginxSitesCommitResponse | null>
+    onTestDraft?: (site: EdgeSite) => Promise<NginxTestResponse | null>
+    onSave: (site: EdgeSite) => Promise<boolean>
+  }>(),
+  {
+    nginxActive: true,
+  },
+)
 
 const emit = defineEmits<{
   'update:open': [value: boolean]
@@ -436,7 +442,8 @@ function buildSitePayload(): EdgeSite | null {
   }
 
   const compiledLocations: EdgeLocation[] = []
-  for (let idx = 0; idx < locations.value.length; idx += 1) {
+  const skipLocations = certificateRef.value === 'reject-handshake'
+  for (let idx = 0; !skipLocations && idx < locations.value.length; idx += 1) {
     const loc = locations.value[idx]!
     const cleanPath = loc.path.trim()
     if (!cleanPath.startsWith('/') || cleanPath.includes('..') || cleanPath.includes('//')) {
@@ -676,7 +683,7 @@ function backendSummary(loc: LocationDraft): string {
 
         <DkSettingRow
           :title="t('config.nginx.drawer.attachInboundsLabel')"
-          :description="t('config.nginx.drawer.attachInboundsHint')"
+          :description="`${t('config.nginx.drawer.attachInboundsHint')} · ${props.nginxActive ? t('config.nginx.drawer.attachInboundsActiveNote') : t('config.nginx.drawer.attachInboundsInactiveNote')}`"
         >
           <DkSwitch
             v-model="attachSharedInbounds"
@@ -687,10 +694,11 @@ function backendSummary(loc: LocationDraft): string {
 
         <DkSettingRow
           :title="t('config.nginx.drawer.http3AltSvcLabel')"
-          :description="t('config.nginx.drawer.http3AltSvcHint')"
+          :description="props.http3Enabled ? t('config.nginx.drawer.http3AltSvcHint') : t('config.nginx.drawer.http3GlobalDisabledHint')"
         >
           <DkSwitch
             v-model="http3AltSvc"
+            :disabled="!props.http3Enabled"
             :aria-label="t('config.nginx.drawer.http3AltSvcLabel')"
           />
         </DkSettingRow>
@@ -703,7 +711,15 @@ function backendSummary(loc: LocationDraft): string {
         </DkSettingRow>
       </DkSettingGroup>
 
+      <DkBanner
+        v-if="certificateRef === 'reject-handshake'"
+        tone="info"
+        :title="t('config.nginx.drawer.rejectHandshakeLocationsTitle')"
+        :description="t('config.nginx.drawer.rejectHandshakeLocationsDesc')"
+      />
+
       <DkSettingGroup
+        v-else
         icon="git-branch"
         :title="t('config.nginx.drawer.locationsSection', { count: locations.length })"
         :description="t('config.nginx.drawer.locationsHint')"

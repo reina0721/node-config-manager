@@ -11,18 +11,24 @@
     "nav": {
       "panel": "Panel & Security",
       "secrets": "Secrets & Rotation",
-      "xray": "Xray Snapshot",
+      "xray": "Xray Config",
       "openapi": "OpenAPI Contract"
     },
     "tabs": {
       "panel": "Panel & Security",
       "secrets": "Secrets",
-      "xray": "Xray Snapshot",
+      "xray": "Xray Config",
       "openapi": "API Contract"
     },
     "panel": {
-      "title": "Console Security & Session Policy",
-      "description": "Inspect administrator credentials, HttpOnly SameSite=Strict session lifetimes, step-up windows, and audit logs.",
+      "title": "Panel & Security Settings",
+      "description": "Configure global subscription delivery, session and Sudo policies, 2FA, administrator credentials, and audit logs.",
+      "innerTabsLabel": "Panel settings sections",
+      "tabGeneral": "General & Subscription",
+      "tabSecurity": "Security & Sessions",
+      "tabAudit": "Audit & Diagnostics",
+      "subDisabledHint": "Subscription distribution is currently OFF — clients cannot fetch /nodes/ profiles until enabled.",
+      "archDisclosureSummary": "Show Microkernel Architecture Diagnostics (Developer / Troubleshooting)",
       "policyTitle": "Console Session & Security Policy",
       "adminAccount": "Administrator Account",
       "activeSessionsCount": "Active Devices",
@@ -169,8 +175,13 @@
       "rotateSubmitted": "Credential rotation job submitted: {key}"
     },
     "xray": {
-      "title": "Xray Active Release Snapshot",
-      "description": "Inspect the immutable xray.json artifact rendered for the current release pointer.",
+      "title": "Xray Config",
+      "description": "Configure Xray logging, connection policy, routing defaults, DNS, and FakeDNS visually, or inspect the rendered xray.json by section.",
+      "advancedLogPaths": "Advanced Log File Paths",
+      "advancedPolicyKnobs": "Advanced Timeouts & Directional Stats",
+      "advancedDnsKnobs": "Advanced DNS Options (Fallback / Parallel / Stale / EDNS)",
+      "dnsDisabledHint": "Custom Xray DNS is currently OFF — Xray uses system resolution. Enable to configure upstream servers and routing rules.",
+      "fakednsDisabledHint": "FakeDNS is currently OFF. Enable to configure virtual CIDR address pools.",
       "copyAction": "Copy Config",
       "copiedToast": "Xray configuration snapshot copied",
       "copyFailedToast": "Failed to copy Xray configuration to clipboard",

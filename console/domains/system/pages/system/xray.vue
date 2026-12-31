@@ -772,6 +772,33 @@ function downloadConfig() {
   toast.success(tXray('downloadedToast', { filename }))
 }
 
+const advancedLogCount = computed(() =>
+  (logAccess.value.trim() ? 1 : 0) + (logError.value.trim() ? 1 : 0),
+)
+
+const advancedPolicyCount = computed(() => {
+  let count = 0
+  if (policyUplinkOnly.value.trim()) count += 1
+  if (policyDownlinkOnly.value.trim()) count += 1
+  if (!policyStatsInboundUplink.value) count += 1
+  if (!policyStatsInboundDownlink.value) count += 1
+  if (!policyStatsOutboundUplink.value) count += 1
+  if (!policyStatsOutboundDownlink.value) count += 1
+  return count
+})
+
+const advancedDnsCount = computed(() => {
+  let count = 0
+  if (dnsDisableFallbackIfMatch.value) count += 1
+  if (dnsEnableParallelQuery.value) count += 1
+  if (dnsUseSystemHosts.value) count += 1
+  if (dnsServeStale.value) count += 1
+  if (dnsServeExpiredTtl.value.trim()) count += 1
+  if (dnsClientIp.value.trim()) count += 1
+  if (dnsTag.value.trim()) count += 1
+  return count
+})
+
 function refreshAll() {
   void xrayQuery.refetch()
   void configQuery.refetch()
@@ -780,7 +807,7 @@ function refreshAll() {
 </script>
 
 <template>
-  <DkWorkPage wide :title="tXray('title')" :description="tXray('description')">
+  <DkWorkPage wide :title="tSysXray('title')" :description="tSysXray('description')">
     <template #actions>
       <DkButton
         variant="tonal"
@@ -872,24 +899,14 @@ function refreshAll() {
             </DkSettingRow>
 
             <DkSettingRow
-              :title="tSysXray('logAccessLabel')"
-              :description="tSysXray('logAccessDesc', { logRoot })"
+              :title="tSysXray('logMaskAddressLabel')"
+              :description="tSysXray('logMaskAddressDesc')"
             >
-              <DkField
-                v-model="logAccess"
-                :placeholder="`${logRoot}/xray/access.log`"
-                autocomplete="off"
-              />
-            </DkSettingRow>
-
-            <DkSettingRow
-              :title="tSysXray('logErrorLabel')"
-              :description="tSysXray('logErrorDesc', { logRoot })"
-            >
-              <DkField
-                v-model="logError"
-                :placeholder="`${logRoot}/xray/error.log`"
-                autocomplete="off"
+              <DkSelect
+                :model-value="logMaskAddress"
+                :options="maskAddressOptions"
+                :aria-label="tSysXray('logMaskAddressLabel')"
+                @update:model-value="v => { logMaskAddress = v as MaskAddressOption }"
               />
             </DkSettingRow>
 
@@ -903,17 +920,37 @@ function refreshAll() {
               />
             </DkSettingRow>
 
-            <DkSettingRow
-              :title="tSysXray('logMaskAddressLabel')"
-              :description="tSysXray('logMaskAddressDesc')"
-            >
-              <DkSelect
-                :model-value="logMaskAddress"
-                :options="maskAddressOptions"
-                :aria-label="tSysXray('logMaskAddressLabel')"
-                @update:model-value="v => { logMaskAddress = v as MaskAddressOption }"
-              />
-            </DkSettingRow>
+            <details class="nc-advanced-disclosure">
+              <summary class="nc-advanced-disclosure__summary">
+                <span>{{ tSysXray('advancedLogPaths') }}</span>
+                <DkBadge v-if="advancedLogCount > 0" tone="info" size="sm">
+                  {{ advancedLogCount }}
+                </DkBadge>
+              </summary>
+              <div class="nc-advanced-disclosure__body">
+                <DkSettingRow
+                  :title="tSysXray('logAccessLabel')"
+                  :description="tSysXray('logAccessDesc', { logRoot })"
+                >
+                  <DkField
+                    v-model="logAccess"
+                    :placeholder="`${logRoot}/xray/access.log`"
+                    autocomplete="off"
+                  />
+                </DkSettingRow>
+
+                <DkSettingRow
+                  :title="tSysXray('logErrorLabel')"
+                  :description="tSysXray('logErrorDesc', { logRoot })"
+                >
+                  <DkField
+                    v-model="logError"
+                    :placeholder="`${logRoot}/xray/error.log`"
+                    autocomplete="off"
+                  />
+                </DkSettingRow>
+              </div>
+            </details>
           </DkSettingGroup>
 
           <!-- Policy section (XrayPolicyConfig) -->
@@ -937,53 +974,63 @@ function refreshAll() {
             </DkSettingRow>
 
             <DkSettingRow
-              :title="tSysXray('policyUplinkOnlyLabel')"
-              :description="tSysXray('policyUplinkOnlyDesc')"
-            >
-              <DkField v-model="policyUplinkOnly" type="number" placeholder="2" />
-            </DkSettingRow>
-
-            <DkSettingRow
-              :title="tSysXray('policyDownlinkOnlyLabel')"
-              :description="tSysXray('policyDownlinkOnlyDesc')"
-            >
-              <DkField v-model="policyDownlinkOnly" type="number" placeholder="5" />
-            </DkSettingRow>
-
-            <DkSettingRow
               :title="tSysXray('policyBufferSizeLabel')"
               :description="tSysXray('policyBufferSizeDesc')"
             >
               <DkField v-model="policyBufferSize" type="number" placeholder="4" />
             </DkSettingRow>
 
-            <DkSettingRow :title="tSysXray('policyStatsInboundUplink')">
-              <DkSwitch
-                v-model="policyStatsInboundUplink"
-                :aria-label="tSysXray('policyStatsInboundUplink')"
-              />
-            </DkSettingRow>
+            <details class="nc-advanced-disclosure">
+              <summary class="nc-advanced-disclosure__summary">
+                <span>{{ tSysXray('advancedPolicyKnobs') }}</span>
+                <DkBadge v-if="advancedPolicyCount > 0" tone="info" size="sm">
+                  {{ advancedPolicyCount }}
+                </DkBadge>
+              </summary>
+              <div class="nc-advanced-disclosure__body">
+                <DkSettingRow
+                  :title="tSysXray('policyUplinkOnlyLabel')"
+                  :description="tSysXray('policyUplinkOnlyDesc')"
+                >
+                  <DkField v-model="policyUplinkOnly" type="number" placeholder="2" />
+                </DkSettingRow>
 
-            <DkSettingRow :title="tSysXray('policyStatsInboundDownlink')">
-              <DkSwitch
-                v-model="policyStatsInboundDownlink"
-                :aria-label="tSysXray('policyStatsInboundDownlink')"
-              />
-            </DkSettingRow>
+                <DkSettingRow
+                  :title="tSysXray('policyDownlinkOnlyLabel')"
+                  :description="tSysXray('policyDownlinkOnlyDesc')"
+                >
+                  <DkField v-model="policyDownlinkOnly" type="number" placeholder="5" />
+                </DkSettingRow>
 
-            <DkSettingRow :title="tSysXray('policyStatsOutboundUplink')">
-              <DkSwitch
-                v-model="policyStatsOutboundUplink"
-                :aria-label="tSysXray('policyStatsOutboundUplink')"
-              />
-            </DkSettingRow>
+                <DkSettingRow :title="tSysXray('policyStatsInboundUplink')">
+                  <DkSwitch
+                    v-model="policyStatsInboundUplink"
+                    :aria-label="tSysXray('policyStatsInboundUplink')"
+                  />
+                </DkSettingRow>
 
-            <DkSettingRow :title="tSysXray('policyStatsOutboundDownlink')">
-              <DkSwitch
-                v-model="policyStatsOutboundDownlink"
-                :aria-label="tSysXray('policyStatsOutboundDownlink')"
-              />
-            </DkSettingRow>
+                <DkSettingRow :title="tSysXray('policyStatsInboundDownlink')">
+                  <DkSwitch
+                    v-model="policyStatsInboundDownlink"
+                    :aria-label="tSysXray('policyStatsInboundDownlink')"
+                  />
+                </DkSettingRow>
+
+                <DkSettingRow :title="tSysXray('policyStatsOutboundUplink')">
+                  <DkSwitch
+                    v-model="policyStatsOutboundUplink"
+                    :aria-label="tSysXray('policyStatsOutboundUplink')"
+                  />
+                </DkSettingRow>
+
+                <DkSettingRow :title="tSysXray('policyStatsOutboundDownlink')">
+                  <DkSwitch
+                    v-model="policyStatsOutboundDownlink"
+                    :aria-label="tSysXray('policyStatsOutboundDownlink')"
+                  />
+                </DkSettingRow>
+              </div>
+            </details>
           </DkSettingGroup>
 
           <!-- Routing defaults & Global Stats -->
@@ -1024,6 +1071,12 @@ function refreshAll() {
             :title="tXray('dnsTitle')"
             :description="tXray('dnsDesc')"
           >
+            <template #badge>
+              <DkBadge :tone="dnsEnabled ? 'success' : 'neutral'" size="sm">
+                {{ dnsEnabled ? t('system.common.enabled') : t('system.common.disabled') }}
+              </DkBadge>
+            </template>
+
             <DkSettingRow :title="tXray('dnsEnabledLabel')" :description="tXray('dnsEnabledDesc')">
               <DkSwitch
                 v-model="dnsEnabled"
@@ -1031,97 +1084,114 @@ function refreshAll() {
               />
             </DkSettingRow>
 
-            <DkSettingRow :title="tXray('dnsQueryStrategyLabel')" :description="tXray('dnsQueryStrategyDesc')">
-              <DkSelect
-                v-model="dnsQueryStrategy"
-                :options="dnsQueryStrategyOptions"
-                :aria-label="tXray('dnsQueryStrategyLabel')"
-              />
-            </DkSettingRow>
+            <div v-if="!dnsEnabled" class="nc-empty-box">
+              <DkText variant="body" tone="muted">{{ tSysXray('dnsDisabledHint') }}</DkText>
+            </div>
 
-            <DkSettingRow :title="tXray('dnsDisableCacheLabel')">
-              <DkSwitch
-                v-model="dnsDisableCache"
-                :aria-label="tXray('dnsDisableCacheLabel')"
-              />
-            </DkSettingRow>
+            <template v-else>
+              <DkSettingRow :title="tXray('dnsQueryStrategyLabel')" :description="tXray('dnsQueryStrategyDesc')">
+                <DkSelect
+                  v-model="dnsQueryStrategy"
+                  :options="dnsQueryStrategyOptions"
+                  :aria-label="tXray('dnsQueryStrategyLabel')"
+                />
+              </DkSettingRow>
 
-            <DkSettingRow :title="tXray('dnsDisableFallbackLabel')">
-              <DkSwitch
-                v-model="dnsDisableFallback"
-                :aria-label="tXray('dnsDisableFallbackLabel')"
-              />
-            </DkSettingRow>
+              <DkSettingRow :title="tXray('dnsDisableCacheLabel')">
+                <DkSwitch
+                  v-model="dnsDisableCache"
+                  :aria-label="tXray('dnsDisableCacheLabel')"
+                />
+              </DkSettingRow>
 
-            <DkSettingRow :title="tXray('dnsDisableFallbackIfMatchLabel')">
-              <DkSwitch
-                v-model="dnsDisableFallbackIfMatch"
-                :aria-label="tXray('dnsDisableFallbackIfMatchLabel')"
-              />
-            </DkSettingRow>
+              <DkSettingRow :title="tXray('dnsDisableFallbackLabel')">
+                <DkSwitch
+                  v-model="dnsDisableFallback"
+                  :aria-label="tXray('dnsDisableFallbackLabel')"
+                />
+              </DkSettingRow>
 
-            <DkSettingRow
-              :title="tSysXray('dnsParallelQueryLabel')"
-              :description="tSysXray('dnsParallelQueryDesc')"
-            >
-              <DkSwitch
-                v-model="dnsEnableParallelQuery"
-                :aria-label="tSysXray('dnsParallelQueryLabel')"
-              />
-            </DkSettingRow>
+              <details class="nc-advanced-disclosure">
+                <summary class="nc-advanced-disclosure__summary">
+                  <span>{{ tSysXray('advancedDnsKnobs') }}</span>
+                  <DkBadge v-if="advancedDnsCount > 0" tone="info" size="sm">
+                    {{ advancedDnsCount }}
+                  </DkBadge>
+                </summary>
+                <div class="nc-advanced-disclosure__body">
+                  <DkSettingRow :title="tXray('dnsDisableFallbackIfMatchLabel')">
+                    <DkSwitch
+                      v-model="dnsDisableFallbackIfMatch"
+                      :aria-label="tXray('dnsDisableFallbackIfMatchLabel')"
+                    />
+                  </DkSettingRow>
 
-            <DkSettingRow
-              :title="tSysXray('dnsUseSystemHostsLabel')"
-              :description="tSysXray('dnsUseSystemHostsDesc')"
-            >
-              <DkSwitch
-                v-model="dnsUseSystemHosts"
-                :aria-label="tSysXray('dnsUseSystemHostsLabel')"
-              />
-            </DkSettingRow>
+                  <DkSettingRow
+                    :title="tSysXray('dnsParallelQueryLabel')"
+                    :description="tSysXray('dnsParallelQueryDesc')"
+                  >
+                    <DkSwitch
+                      v-model="dnsEnableParallelQuery"
+                      :aria-label="tSysXray('dnsParallelQueryLabel')"
+                    />
+                  </DkSettingRow>
 
-            <DkSettingRow
-              :title="tSysXray('dnsServeStaleLabel')"
-              :description="tSysXray('dnsServeStaleDesc')"
-            >
-              <DkSwitch
-                v-model="dnsServeStale"
-                :aria-label="tSysXray('dnsServeStaleLabel')"
-              />
-            </DkSettingRow>
+                  <DkSettingRow
+                    :title="tSysXray('dnsUseSystemHostsLabel')"
+                    :description="tSysXray('dnsUseSystemHostsDesc')"
+                  >
+                    <DkSwitch
+                      v-model="dnsUseSystemHosts"
+                      :aria-label="tSysXray('dnsUseSystemHostsLabel')"
+                    />
+                  </DkSettingRow>
 
-            <DkSettingRow
-              :title="tSysXray('dnsServeExpiredTtlLabel')"
-              :description="tSysXray('dnsServeExpiredTtlDesc')"
-            >
-              <DkField
-                v-model="dnsServeExpiredTtl"
-                type="number"
-                placeholder="86400"
-              />
-            </DkSettingRow>
+                  <DkSettingRow
+                    :title="tSysXray('dnsServeStaleLabel')"
+                    :description="tSysXray('dnsServeStaleDesc')"
+                  >
+                    <DkSwitch
+                      v-model="dnsServeStale"
+                      :aria-label="tSysXray('dnsServeStaleLabel')"
+                    />
+                  </DkSettingRow>
 
-            <DkSettingRow
-              :title="tSysXray('dnsClientIpLabel')"
-              :description="tSysXray('dnsClientIpDesc')"
-            >
-              <DkField
-                v-model="dnsClientIp"
-                placeholder="1.1.1.1"
-                autocomplete="off"
-              />
-            </DkSettingRow>
+                  <DkSettingRow
+                    :title="tSysXray('dnsServeExpiredTtlLabel')"
+                    :description="tSysXray('dnsServeExpiredTtlDesc')"
+                  >
+                    <DkField
+                      v-model="dnsServeExpiredTtl"
+                      type="number"
+                      placeholder="86400"
+                    />
+                  </DkSettingRow>
 
-            <DkSettingRow :title="tXray('dnsTagLabel')" :description="tXray('dnsTagDesc')">
-              <DkField
-                v-model="dnsTag"
-                placeholder="dns-in"
-                autocomplete="off"
-              />
-            </DkSettingRow>
+                  <DkSettingRow
+                    :title="tSysXray('dnsClientIpLabel')"
+                    :description="tSysXray('dnsClientIpDesc')"
+                  >
+                    <DkField
+                      v-model="dnsClientIp"
+                      placeholder="1.1.1.1"
+                      autocomplete="off"
+                    />
+                  </DkSettingRow>
+
+                  <DkSettingRow :title="tXray('dnsTagLabel')" :description="tXray('dnsTagDesc')">
+                    <DkField
+                      v-model="dnsTag"
+                      placeholder="dns-in"
+                      autocomplete="off"
+                    />
+                  </DkSettingRow>
+                </div>
+              </details>
+            </template>
           </DkSettingGroup>
 
           <DkSettingGroup
+            v-if="dnsEnabled"
             icon="server"
             :title="tXray('dnsServersTitle')"
             :description="tXray('dnsServersDesc')"
@@ -1139,6 +1209,15 @@ function refreshAll() {
                 </DkButton>
                 <DkButton variant="text" size="sm" @click="addDnsServer('https://dns.adguard-dns.com/dns-query')">
                   + AdGuard DoH
+                </DkButton>
+                <DkButton variant="text" size="sm" @click="addDnsServer('223.5.5.5')">
+                  + 223.5.5.5 (AliDNS)
+                </DkButton>
+                <DkButton variant="text" size="sm" @click="addDnsServer('119.29.29.29')">
+                  + 119.29.29.29 (DNSPod)
+                </DkButton>
+                <DkButton variant="text" size="sm" @click="addDnsServer('localhost')">
+                  + localhost
                 </DkButton>
                 <DkButton variant="tonal" size="sm" icon="plus" @click="addDnsServer('')">
                   {{ tXray('addDnsServer') }}
@@ -1209,6 +1288,7 @@ function refreshAll() {
           </DkSettingGroup>
 
           <DkSettingGroup
+            v-if="dnsEnabled"
             icon="list"
             :title="tXray('dnsHostsTitle')"
             :description="tXray('dnsHostsDesc')"
@@ -1259,7 +1339,7 @@ function refreshAll() {
                 variant="tonal"
                 size="sm"
                 icon="plus"
-                :disabled="fakednsPools.length >= 8"
+                :disabled="!fakednsEnabled || fakednsPools.length >= 8"
                 @click="addFakeDnsPool"
               >
                 {{ tSysXray('fakednsAddPool') }}
@@ -1276,31 +1356,37 @@ function refreshAll() {
               />
             </DkSettingRow>
 
-            <div v-if="fakednsPools.length === 0" class="nc-empty-box">
-              <DkText variant="body" tone="muted">{{ tSysXray('fakednsEmpty') }}</DkText>
+            <div v-if="!fakednsEnabled" class="nc-empty-box">
+              <DkText variant="body" tone="muted">{{ tSysXray('fakednsDisabledHint') }}</DkText>
             </div>
 
-            <div v-else class="nc-host-list">
-              <div v-for="pool in fakednsPools" :key="pool.id" class="nc-host-row">
-                <DkField
-                  v-model="pool.ip_pool"
-                  :label="tSysXray('fakednsIpPoolLabel')"
-                  placeholder="198.18.0.0/15"
-                />
-                <DkField
-                  v-model="pool.pool_size"
-                  type="number"
-                  :label="tSysXray('fakednsPoolSizeLabel')"
-                  placeholder="65535"
-                />
-                <DkIconButton
-                  icon="trash-2"
-                  size="sm"
-                  :label="tXray('removeEntry')"
-                  @click="removeFakeDnsPool(pool.id)"
-                />
+            <template v-else>
+              <div v-if="fakednsPools.length === 0" class="nc-empty-box">
+                <DkText variant="body" tone="muted">{{ tSysXray('fakednsEmpty') }}</DkText>
               </div>
-            </div>
+
+              <div v-else class="nc-host-list">
+                <div v-for="pool in fakednsPools" :key="pool.id" class="nc-host-row">
+                  <DkField
+                    v-model="pool.ip_pool"
+                    :label="tSysXray('fakednsIpPoolLabel')"
+                    placeholder="198.18.0.0/15"
+                  />
+                  <DkField
+                    v-model="pool.pool_size"
+                    type="number"
+                    :label="tSysXray('fakednsPoolSizeLabel')"
+                    placeholder="65535"
+                  />
+                  <DkIconButton
+                    icon="trash-2"
+                    size="sm"
+                    :label="tXray('removeEntry')"
+                    @click="removeFakeDnsPool(pool.id)"
+                  />
+                </div>
+              </div>
+            </template>
           </DkSettingGroup>
         </template>
 
@@ -1553,5 +1639,35 @@ function refreshAll() {
   grid-template-columns: 1fr 1fr auto;
   align-items: end;
   gap: 8px;
+}
+
+.nc-advanced-disclosure {
+  margin-top: 8px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--dk-radius-md);
+  background: var(--md-sys-color-surface-container-low);
+  overflow: hidden;
+}
+
+.nc-advanced-disclosure__summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  cursor: pointer;
+  user-select: none;
+  font-size: var(--dk-text-sm);
+  font-weight: 500;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.nc-advanced-disclosure__summary:hover {
+  color: var(--md-sys-color-on-surface);
+}
+
+.nc-advanced-disclosure__body {
+  padding: 0 14px 12px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface);
 }
 </style>

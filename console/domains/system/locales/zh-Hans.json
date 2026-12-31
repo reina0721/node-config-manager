@@ -11,18 +11,24 @@
     "nav": {
       "panel": "系统与安全",
       "secrets": "密钥与凭据轮换",
-      "xray": "Xray 运行快照",
+      "xray": "Xray 配置",
       "openapi": "OpenAPI 接口契约"
     },
     "tabs": {
       "panel": "面板与安全",
       "secrets": "密钥管理",
-      "xray": "Xray 快照",
+      "xray": "Xray 配置",
       "openapi": "API 契约"
     },
     "panel": {
-      "title": "控制台安全与会话策略",
-      "description": "查看管理员令牌配置状态、HttpOnly SameSite=Strict 会话寿命、二次解锁状态与管理审计日志。",
+      "title": "面板与安全设置",
+      "description": "管理全局订阅分发、管理员会话与 Sudo 保护、两步验证 (2FA)、凭据变更与操作审计日志。",
+      "innerTabsLabel": "面板设置分组",
+      "tabGeneral": "常规与订阅",
+      "tabSecurity": "安全与会话",
+      "tabAudit": "审计与诊断",
+      "subDisabledHint": "订阅分发当前已关闭，客户端将无法通过 /nodes/ 获取订阅配置；开启后下方参数即刻生效。",
+      "archDisclosureSummary": "展开查看底层微内核架构诊断（开发/排障用）",
       "policyTitle": "控制台会话与安全策略",
       "adminAccount": "管理员账号",
       "activeSessionsCount": "活跃登录设备",
@@ -169,8 +175,13 @@
       "rotateSubmitted": "已提交凭据轮换任务：{key}"
     },
     "xray": {
-      "title": "Xray 实时发布快照",
-      "description": "查看当前发布指针对应的不可变 xray.json 渲染产物。",
+      "title": "Xray 配置",
+      "description": "可视化配置 Xray 日志、连接策略、路由默认行为、DNS 与 FakeDNS，或按模块分片查看渲染后的 xray.json。",
+      "advancedLogPaths": "高级日志输出路径",
+      "advancedPolicyKnobs": "高级超时与分方向流量统计",
+      "advancedDnsKnobs": "高级 DNS 选项（回退 / 并行 / 过期缓存 / EDNS）",
+      "dnsDisabledHint": "当前未启用自定义 DNS 模块，Xray 将使用系统默认解析；开启后可配置上游服务器与分流策略。",
+      "fakednsDisabledHint": "FakeDNS 当前已关闭，开启后可配置虚拟 CIDR 地址池。",
       "copyAction": "复制配置",
       "copiedToast": "已复制 Xray 配置快照",
       "copyFailedToast": "复制 Xray 配置失败，请检查剪贴板权限",

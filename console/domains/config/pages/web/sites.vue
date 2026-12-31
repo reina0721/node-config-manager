@@ -135,17 +135,23 @@ async function runCommitEdits(edits: EdgeEdit[]): Promise<boolean> {
   }
 }
 
-// Tab 1: Sites table & editor drawer (non-occluding horizontal scroll; unclipped badges)
+// Tab 1: Sites table & editor drawer (compact 6-column layout prevents horizontal clipping at 1015px-1440px)
 const siteColumns = computed<DkTableColumn<EdgeSite>[]>(() => [
-  { key: 'name', label: t('config.nginx.sites.colName'), minWidth: '136px' },
-  { key: 'hostnames', label: t('config.nginx.sites.colHostnames'), minWidth: '160px' },
-  { key: 'kind', label: t('config.nginx.sites.colKind'), width: '148px' },
-  { key: 'cert', label: t('config.nginx.sites.colCert'), width: '92px' },
-  { key: 'locations', label: t('config.nginx.sites.colLocations'), width: '84px' },
-  { key: 'shared', label: t('config.nginx.sites.colShared'), width: '88px' },
-  { key: 'enabled', label: t('config.nginx.sites.colEnabled'), width: '68px', align: 'center' },
-  { key: 'actions', label: t('config.nginx.sites.colActions'), width: '152px', align: 'right', sticky: 'none' },
+  { key: 'name', label: t('config.nginx.sites.colName'), minWidth: '148px' },
+  { key: 'hostnames', label: t('config.nginx.sites.colHostnames'), minWidth: '132px' },
+  { key: 'cert', label: t('config.nginx.sites.colCert'), width: '88px' },
+  { key: 'routing', label: t('config.nginx.sites.colRouting'), width: '112px' },
+  { key: 'enabled', label: t('config.nginx.sites.colEnabled'), width: '64px', align: 'center' },
+  { key: 'actions', label: t('config.nginx.sites.colActions'), width: '136px', align: 'right', sticky: 'right' },
 ])
+
+function isCompanionAffected(site: EdgeSite): boolean {
+  if (site.site_kind === 'companion') return true
+  return (site.locations ?? []).some(
+    loc => loc.backend.kind === 'loopback-proxy'
+      && (loc.backend.profile === 'librespeed' || loc.backend.profile === 'openlist'),
+  )
+}
 
 const drawerOpen = ref(false)
 const editingSite = ref<EdgeSite | null>(null)
@@ -446,7 +452,11 @@ function refreshAll() {
 <template>
   <DkWorkPage wide :title="t('config.nginx.title')" :description="t('config.nginx.description')">
     <template #actions>
-      <div v-if="overview" class="nc-header-toggle">
+      <div
+        v-if="overview"
+        class="nc-header-toggle"
+        :title="t('config.nginx.webServicesToggleTooltip')"
+      >
         <DkSwitch
           :model-value="overview.web_services_enabled"
           :disabled="committing"
@@ -459,7 +469,8 @@ function refreshAll() {
         size="sm"
         icon="rotate-cw"
         :loading="reloadingNginx"
-        :disabled="committing"
+        :disabled="committing || !overview?.nginx_service_active"
+        :title="overview && !overview.nginx_service_active ? t('config.nginx.reloadDisabledTooltip') : undefined"
         @click="runNginxReload"
       >
         {{ t('config.nginx.reloadAction') }}
@@ -487,6 +498,13 @@ function refreshAll() {
       @retry="refreshAll"
     >
       <div class="nc-nginx-page">
+        <DkBanner
+          v-if="overview && !overview.nginx_service_active"
+          tone="warning"
+          :title="t('config.nginx.nginxInactiveTitle')"
+          :description="t('config.nginx.nginxInactiveDesc')"
+        />
+
         <!-- KPI SUMMARY STRIP -->
         <div v-if="overview" class="nc-kpi-strip">
           <DkStatCard
@@ -527,6 +545,13 @@ function refreshAll() {
         <!-- TAB 1: VIRTUAL HOSTS & LOCATIONS -->
         <template v-if="activeTab === 'sites'">
           <DkBanner
+            v-if="overview && !overview.web_services_enabled"
+            tone="info"
+            :title="t('config.nginx.webServicesOffBannerTitle')"
+            :description="t('config.nginx.webServicesOffBannerDesc')"
+          />
+
+          <DkBanner
             v-if="conflicts.length > 0"
             :tone="errorConflictsCount > 0 ? 'danger' : 'warning'"
             :title="t('config.nginx.conflictsAlertTitle', { count: conflicts.length })"
@@ -564,8 +589,23 @@ function refreshAll() {
               :empty-description="t('config.nginx.sites.emptyDesc')"
             >
               <template #cell-name="{ row }">
-                <div class="nc-cell-stack">
-                  <strong class="nc-ellipsis" :title="row.name">{{ row.name }}</strong>
+                <div
+                  class="nc-cell-stack"
+                  :class="{ 'nc-site-dimmed': overview && !overview.web_services_enabled && row.site_kind === 'companion' }"
+                >
+                  <div class="nc-site-title-row">
+                    <strong class="nc-ellipsis" :title="row.name">{{ row.name }}</strong>
+                    <DkBadge :tone="siteKindTone(row.site_kind)" size="sm">
+                      {{ siteKindLabel(row.site_kind) }}
+                    </DkBadge>
+                    <DkBadge
+                      v-if="overview && !overview.web_services_enabled && isCompanionAffected(row)"
+                      tone="neutral"
+                      size="sm"
+                    >
+                      {{ t('config.nginx.companionOffBadge') }}
+                    </DkBadge>
+                  </div>
                   <DkText as="span" variant="caption" tone="muted" class="nc-ellipsis" :title="logPolicyLabel(row.log_policy)">
                     {{ logPolicyLabel(row.log_policy) }}
                     <template v-if="row.http3_alt_svc"> · H3 Alt-Svc</template>
@@ -574,17 +614,14 @@ function refreshAll() {
               </template>
 
               <template #cell-hostnames="{ row }">
-                <div class="nc-chip-wrap">
+                <div
+                  class="nc-chip-wrap"
+                  :class="{ 'nc-site-dimmed': overview && !overview.web_services_enabled && row.site_kind === 'companion' }"
+                >
                   <DkBadge v-for="host in row.hostnames" :key="host" tone="neutral" size="sm" class="nc-host-badge" :title="host">
                     <span class="nc-ellipsis">{{ host }}</span>
                   </DkBadge>
                 </div>
-              </template>
-
-              <template #cell-kind="{ row }">
-                <DkBadge :tone="siteKindTone(row.site_kind)" size="sm">
-                  {{ siteKindLabel(row.site_kind) }}
-                </DkBadge>
               </template>
 
               <template #cell-cert="{ row }">
@@ -593,16 +630,15 @@ function refreshAll() {
                 </DkBadge>
               </template>
 
-              <template #cell-locations="{ row }">
-                <DkBadge tone="info" size="sm">
-                  {{ t('config.nginx.sites.locationsCount', { count: row.locations?.length ?? 0 }) }}
-                </DkBadge>
-              </template>
-
-              <template #cell-shared="{ row }">
-                <DkBadge :tone="row.attach_shared_inbounds ? 'primary' : 'neutral'" size="sm">
-                  {{ row.attach_shared_inbounds ? t('config.nginx.sites.sharedMounted') : t('config.nginx.sites.sharedOff') }}
-                </DkBadge>
+              <template #cell-routing="{ row }">
+                <div class="nc-cell-stack">
+                  <DkBadge tone="info" size="sm">
+                    {{ t('config.nginx.sites.locationsCount', { count: row.locations?.length ?? 0 }) }}
+                  </DkBadge>
+                  <DkBadge :tone="row.attach_shared_inbounds ? 'primary' : 'neutral'" size="sm">
+                    {{ row.attach_shared_inbounds ? t('config.nginx.sites.sharedMounted') : t('config.nginx.sites.sharedOff') }}
+                  </DkBadge>
+                </div>
               </template>
 
               <template #cell-enabled="{ row }">
@@ -848,6 +884,7 @@ function refreshAll() {
       :busy="committing"
       :default-domain="overview?.domain ?? ''"
       :http3-enabled="Boolean(overview?.http3)"
+      :nginx-active="Boolean(overview?.nginx_service_active)"
       :on-dry-run="handleSiteDryRun"
       :on-test-draft="handleSiteTestDraft"
       :on-save="handleSiteSave"
@@ -958,9 +995,21 @@ function refreshAll() {
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 4px;
+  gap: 2px;
   flex-shrink: 0;
   white-space: nowrap;
+}
+
+.nc-site-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.nc-site-dimmed {
+  opacity: 0.56;
 }
 
 .nc-conflict-stack {

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useQueryClient } from '@tanstack/vue-query'
 import { useAuth } from '~/platform/auth'
-import { reportApiErrorToast, useJobTracker, useScopedQuery } from '~/platform/data'
+import { reportApiErrorToast, useJobTracker, useRouteQueryState, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -19,10 +19,13 @@ import {
   DkSettingGroup,
   DkSettingRow,
   DkSwitch,
+  DkTabs,
+  DkText,
   DkTonalRow,
   DkWorkPage,
   useToast,
   type DkSelectOption,
+  type DkTabItem,
   type DkTableColumn,
 } from '~/ui'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
@@ -55,6 +58,12 @@ const toast = useToast()
 const auth = useAuth()
 const queryClient = useQueryClient()
 const jobTracker = useJobTracker()
+
+type PanelTab = 'general' | 'security' | 'audit'
+
+const activePanelTab = useRouteQueryState<PanelTab>('tab', 'general', {
+  allowed: ['general', 'security', 'audit'],
+})
 
 let disposed = false
 onBeforeUnmount(() => {
@@ -413,23 +422,24 @@ const subPublicBaseUrl = ref('')
 const subSupportUrl = ref('')
 const savingSub = ref(false)
 
-function formatSubscriptionAccess(raw: unknown): string {
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const rec = raw as Record<string, unknown>
-    const enabled = Boolean(rec.enabled)
-    const endpoint = typeof rec.endpoint === 'string' && rec.endpoint ? rec.endpoint : '/nodes/'
-    const format = typeof rec.default_format === 'string' && rec.default_format ? rec.default_format : ''
-    const baseUrl = typeof rec.public_base_url === 'string' && rec.public_base_url ? rec.public_base_url : ''
-    const target = baseUrl ? `${baseUrl.replace(/\/$/, '')}${endpoint}` : endpoint
-    if (!enabled) {
-      return `${t('system.common.disabled')} (${target})`
-    }
-    return format ? `${target} · ${format}` : target
-  }
-  return query.data.value?.subscription_enabled
-    ? t('system.common.enabled')
-    : t('system.common.disabled')
-}
+const panelInnerTabs = computed<DkTabItem[]>(() => [
+  {
+    id: 'general',
+    label: t('system.panel.tabGeneral'),
+    icon: 'link',
+  },
+  {
+    id: 'security',
+    label: t('system.panel.tabSecurity'),
+    icon: 'shield-check',
+    badge: sessionRows.value.length || undefined,
+  },
+  {
+    id: 'audit',
+    label: t('system.panel.tabAudit'),
+    icon: 'activity',
+  },
+])
 
 const subDefaultFormatOptions = computed<DkSelectOption[]>(() => [
   { value: '', label: t('system.panel.subFormatUnset') },
@@ -555,461 +565,461 @@ function refreshAll() {
       show-progress
       @retry="query.refetch()"
     >
-      <DkSettingGroup v-if="query.data.value" icon="shield-check" :title="t('system.panel.policyTitle')">
-        <template #badge>
-          <DkBadge :tone="query.data.value.subscription_enabled ? 'success' : 'neutral'" size="sm">
-            /nodes/ {{ query.data.value.subscription_enabled ? t('system.common.enabled') : t('system.common.disabled') }}
-          </DkBadge>
-        </template>
-        <DkKeyValue
-          :columns="2"
-          :items="[
-            {
-              key: 'admin',
-              label: t('system.panel.adminAccount'),
-              value: query.data.value.username || (query.data.value.administrator_configured ? t('system.common.configured') : t('system.common.notConfigured')),
-              mono: Boolean(query.data.value.username),
-            },
-            {
-              key: 'sessions',
-              label: t('system.panel.activeSessionsCount'),
-              value: String(query.data.value.active_sessions ?? sessionRows.length),
-              tabular: true,
-            },
-            { key: 'lifetime', label: t('system.panel.sessionLifetime'), value: formatDurationSeconds(query.data.value.session_lifetime), mono: true },
-            { key: 'idle', label: t('system.panel.idleTimeout'), value: formatDurationSeconds(query.data.value.session_idle_timeout), mono: true },
-            { key: 'browser', label: t('system.panel.browserTtl'), value: formatDurationSeconds(query.data.value.browser_ttl), mono: true },
-            {
-              key: 'browser_access',
-              label: t('system.panel.browserAccess'),
-              value: query.data.value.browser_access ? t('system.common.enabled') : t('system.common.disabled'),
-            },
-            {
-              key: 'subscription_access',
-              label: t('system.panel.subscriptionAccess'),
-              value: formatSubscriptionAccess(query.data.value.subscription_access),
-              mono: true,
-            },
-          ]"
+      <div class="nc-panel-stack">
+        <DkTabs
+          :model-value="activePanelTab"
+          :items="panelInnerTabs"
+          :label="t('system.panel.innerTabsLabel')"
+          @update:model-value="v => { activePanelTab = v as PanelTab }"
         />
-      </DkSettingGroup>
 
-      <DkSettingGroup
-        icon="link"
-        :title="t('system.panel.subSettingsTitle')"
-        :description="t('system.panel.subSettingsDesc')"
-      >
-        <template #badge>
-          <DkBadge :tone="subEnabled ? 'success' : 'neutral'" size="sm">
-            {{ subEnabled ? t('system.common.enabled') : t('system.common.disabled') }}
-          </DkBadge>
-        </template>
-        <DkSettingRow
-          :title="t('system.panel.subEnabledLabel')"
-          :description="t('system.panel.subEnabledDesc')"
-        >
-          <DkSwitch
-            v-model="subEnabled"
-            :aria-label="t('system.panel.subEnabledLabel')"
-          />
-        </DkSettingRow>
-        <DkSettingRow
-          :title="t('system.panel.subProfileTitleLabel')"
-          :description="t('system.panel.subProfileTitleDesc')"
-        >
-          <DkField
-            v-model="subProfileTitle"
-            :placeholder="t('system.panel.subProfileTitlePlaceholder')"
-          />
-        </DkSettingRow>
-        <DkSettingRow
-          :title="t('system.panel.subUpdateIntervalLabel')"
-          :description="t('system.panel.subUpdateIntervalDesc')"
-        >
-          <DkField
-            v-model="subUpdateIntervalHours"
-            type="number"
-            placeholder="12"
-          />
-        </DkSettingRow>
-        <DkSettingRow
-          :title="t('system.panel.subDefaultFormatLabel')"
-          :description="t('system.panel.subDefaultFormatDesc')"
-        >
-          <DkSelect
-            :model-value="subDefaultFormat"
-            :options="subDefaultFormatOptions"
-            @update:model-value="val => { subDefaultFormat = val as '' | SubDefaultFormat }"
-          />
-        </DkSettingRow>
-        <DkSettingRow
-          :title="t('system.panel.subPublicBaseUrlLabel')"
-          :description="t('system.panel.subPublicBaseUrlDesc')"
-        >
-          <DkField
-            v-model="subPublicBaseUrl"
-            placeholder="https://sub.example.com"
-          />
-        </DkSettingRow>
-        <DkSettingRow
-          :title="t('system.panel.subSupportUrlLabel')"
-          :description="t('system.panel.subSupportUrlDesc')"
-        >
-          <DkField
-            v-model="subSupportUrl"
-            placeholder="https://support.example.com"
-          />
-        </DkSettingRow>
-        <div class="nc-actions">
-          <DkButton
-            variant="filled"
-            :loading="savingSub"
-            :disabled="!configQuery.data.value"
-            @click="onSaveSubscriptionSettings"
+        <!-- TAB 1: GENERAL & SUBSCRIPTION -->
+        <template v-if="activePanelTab === 'general'">
+          <DkSettingGroup
+            icon="link"
+            :title="t('system.panel.subSettingsTitle')"
+            :description="t('system.panel.subSettingsDesc')"
           >
-            {{ t('system.panel.saveSubSettingsAction') }}
-          </DkButton>
-        </div>
-      </DkSettingGroup>
-
-      <DkSettingGroup
-        icon="lock"
-        :title="t('system.panel.authPolicyTitle')"
-        :description="t('system.panel.authPolicyDesc')"
-      >
-        <DkSettingRow :title="t('system.panel.sudoModeLabel')" :description="t('system.panel.sudoModeDesc')">
-          <DkSegmentedControl
-            :model-value="policyDraft.sudo_mode"
-            :options="sudoModeOptions"
-            @update:model-value="val => { policyDraft.sudo_mode = val as SudoMode }"
-          />
-        </DkSettingRow>
-        <DkSettingRow :title="t('system.panel.sudoTtlLabel')" :description="t('system.panel.sudoTtlDesc')">
-          <DkSelect
-            :model-value="String(policyDraft.sudo_ttl_secs)"
-            :options="sudoTtlOptions"
-            :disabled="policyDraft.sudo_mode === 'off'"
-            @update:model-value="val => { policyDraft.sudo_ttl_secs = Number(val) }"
-          />
-        </DkSettingRow>
-        <DkSettingRow :title="t('system.panel.stdIdleLabel')">
-          <DkSelect
-            :model-value="String(policyDraft.session_idle_secs)"
-            :options="sessionIdleOptions"
-            @update:model-value="val => { policyDraft.session_idle_secs = Number(val) }"
-          />
-        </DkSettingRow>
-        <DkSettingRow :title="t('system.panel.stdLifetimeLabel')">
-          <DkSelect
-            :model-value="String(policyDraft.session_lifetime_secs)"
-            :options="sessionLifetimeOptions"
-            @update:model-value="val => { policyDraft.session_lifetime_secs = Number(val) }"
-          />
-        </DkSettingRow>
-        <DkSettingRow :title="t('system.panel.rememberIdleLabel')">
-          <DkSelect
-            :model-value="String(policyDraft.remember_idle_secs)"
-            :options="rememberIdleOptions"
-            @update:model-value="val => { policyDraft.remember_idle_secs = Number(val) }"
-          />
-        </DkSettingRow>
-        <DkSettingRow :title="t('system.panel.rememberLifetimeLabel')">
-          <DkSelect
-            :model-value="String(policyDraft.remember_lifetime_secs)"
-            :options="rememberLifetimeOptions"
-            @update:model-value="val => { policyDraft.remember_lifetime_secs = Number(val) }"
-          />
-        </DkSettingRow>
-        <div class="nc-actions">
-          <DkButton variant="filled" :loading="savingPolicy" @click="onSaveAuthPolicy">
-            {{ t('system.panel.saveAuthPolicyAction') }}
-          </DkButton>
-        </div>
-      </DkSettingGroup>
-
-      <DkSettingGroup
-        icon="monitor"
-        :title="t('system.panel.sessionsTitle')"
-        :description="t('system.panel.sessionsDesc')"
-      >
-        <template #actions>
-          <DkButton
-            variant="tonal"
-            size="sm"
-            icon="log-out"
-            :loading="revokingOthers"
-            :disabled="otherSessionsCount === 0"
-            @click="onRevokeOtherSessions"
-          >
-            {{ t('system.panel.revokeOtherSessionsAction') }}
-          </DkButton>
-        </template>
-
-        <DkDataTable
-          :columns="sessionColumns"
-          :rows="sessionRows"
-          row-key="id"
-          :empty-title="t('system.panel.sessionsEmpty')"
-        >
-          <template #cell-id_prefix="{ row }">
-            <div class="nc-session-id">
-              <span class="nc-mono">{{ row.id_prefix }}</span>
-              <div class="nc-session-badges">
-                <DkBadge v-if="row.current" tone="primary" size="sm">
-                  {{ t('system.panel.sessionCurrentBadge') }}
-                </DkBadge>
-                <DkBadge v-if="row.remember_me" tone="info" size="sm">
-                  {{ t('system.panel.sessionRememberBadge') }}
-                </DkBadge>
-                <DkBadge v-if="row.sudo_active" tone="warning" size="sm">
-                  {{ t('system.panel.sessionSudoBadge') }}
-                </DkBadge>
-              </div>
-            </div>
-          </template>
-          <template #cell-device="{ row }">
-            <div class="nc-audit-action">
-              <span class="nc-mono">{{ row.ip_hint || '—' }}</span>
-              <span v-if="row.ua_hint" class="nc-audit-detail">{{ row.ua_hint }}</span>
-            </div>
-          </template>
-          <template #cell-timestamps="{ row }">
-            <div class="nc-audit-action">
-              <span class="nc-mono">{{ t('system.panel.sessionSeen') }}: {{ formatDateTime(Number(row.seen) * 1000) }}</span>
-              <span class="nc-audit-detail">{{ t('system.panel.sessionBorn') }}: {{ formatDateTime(Number(row.born) * 1000) }}</span>
-            </div>
-          </template>
-          <template #cell-actions="{ row }">
-            <DkButton
-              v-if="!row.current"
-              variant="text"
-              size="sm"
-              :loading="revokingPrefix === row.id_prefix"
-              @click="onRevokeSession(String(row.id_prefix))"
+            <template #badge>
+              <DkBadge :tone="subEnabled ? 'success' : 'neutral'" size="sm">
+                {{ subEnabled ? t('system.common.enabled') : t('system.common.disabled') }}
+              </DkBadge>
+            </template>
+            <DkSettingRow
+              :title="t('system.panel.subEnabledLabel')"
+              :description="t('system.panel.subEnabledDesc')"
             >
-              {{ t('system.panel.revokeSessionAction') }}
-            </DkButton>
-            <span v-else class="nc-audit-detail">—</span>
-          </template>
-        </DkDataTable>
-      </DkSettingGroup>
-
-      <DkSettingGroup
-        icon="shield-check"
-        :title="t('system.panel.totpTitle')"
-        :description="t('system.panel.totpDesc')"
-      >
-        <template #badge>
-          <DkBadge :tone="totpEnabled ? 'success' : 'neutral'" size="sm">
-            {{ totpEnabled ? t('system.panel.totpEnabledBadge') : t('system.panel.totpDisabledBadge') }}
-          </DkBadge>
-        </template>
-        <template #actions>
-          <DkButton
-            v-if="!totpEnabled && !totpSetup"
-            variant="filled"
-            size="sm"
-            icon="shield-check"
-            :loading="totpBusy"
-            @click="onStartTotpSetup"
-          >
-            {{ t('system.panel.totpEnableAction') }}
-          </DkButton>
-          <DkButton
-            v-else-if="totpEnabled"
-            variant="tonal"
-            size="sm"
-            icon="shield-off"
-            :loading="totpBusy"
-            @click="totpDisableDialogOpen = true"
-          >
-            {{ t('system.panel.totpDisableAction') }}
-          </DkButton>
-        </template>
-
-        <DkKeyValue
-          v-if="totpEnabled && !totpSetup"
-          :columns="2"
-          :items="[
-            { key: 'totp-status', label: t('system.panel.totpTitle'), value: t('system.panel.totpEnabledBadge') },
-            { key: 'totp-recovery', label: t('system.panel.totpRecoveryRemaining'), value: String(totpRecoveryRemaining), tabular: true },
-          ]"
-        />
-
-        <div v-if="totpSetup" class="nc-totp-setup">
-          <p class="nc-totp-hint">{{ t('system.panel.totpSetupHint') }}</p>
-          <div class="nc-totp-setup__body">
-            <DkQrCode
-              :value="totpSetup.otpauth_uri"
-              :size="176"
-              :label="t('system.panel.totpTitle')"
-            />
-            <div class="nc-totp-setup__fields">
-              <div class="nc-totp-secret-block">
-                <span class="nc-totp-secret-label">{{ t('system.panel.totpManualSecret') }}</span>
-                <DkCopyable :value="totpSetup.secret" mono />
-              </div>
-              <DkField
-                v-model="totpVerifyCode"
-                :label="t('system.panel.totpVerifyLabel')"
-                :placeholder="t('system.panel.totpVerifyPlaceholder')"
-                autocomplete="one-time-code"
-                @enter="onEnableTotp"
+              <DkSwitch
+                v-model="subEnabled"
+                :aria-label="t('system.panel.subEnabledLabel')"
               />
-              <div class="nc-totp-setup__actions">
-                <DkButton variant="tonal" size="sm" :disabled="totpBusy" @click="onCancelTotpSetup">
-                  {{ t('system.common.cancel') }}
-                </DkButton>
+            </DkSettingRow>
+            <div v-if="!subEnabled" class="nc-sub-disabled-hint">
+              <DkText variant="caption" tone="muted">
+                {{ t('system.panel.subDisabledHint') }}
+              </DkText>
+            </div>
+            <div :class="{ 'nc-fields-dimmed': !subEnabled }">
+              <DkSettingRow
+                :title="t('system.panel.subProfileTitleLabel')"
+                :description="t('system.panel.subProfileTitleDesc')"
+              >
+                <DkField
+                  v-model="subProfileTitle"
+                  :disabled="!subEnabled"
+                  :placeholder="t('system.panel.subProfileTitlePlaceholder')"
+                />
+              </DkSettingRow>
+              <DkSettingRow
+                :title="t('system.panel.subUpdateIntervalLabel')"
+                :description="t('system.panel.subUpdateIntervalDesc')"
+              >
+                <DkField
+                  v-model="subUpdateIntervalHours"
+                  type="number"
+                  :disabled="!subEnabled"
+                  placeholder="12"
+                />
+              </DkSettingRow>
+              <DkSettingRow
+                :title="t('system.panel.subDefaultFormatLabel')"
+                :description="t('system.panel.subDefaultFormatDesc')"
+              >
+                <DkSelect
+                  :model-value="subDefaultFormat"
+                  :options="subDefaultFormatOptions"
+                  :disabled="!subEnabled"
+                  @update:model-value="val => { subDefaultFormat = val as '' | SubDefaultFormat }"
+                />
+              </DkSettingRow>
+              <DkSettingRow
+                :title="t('system.panel.subPublicBaseUrlLabel')"
+                :description="t('system.panel.subPublicBaseUrlDesc')"
+              >
+                <DkField
+                  v-model="subPublicBaseUrl"
+                  :disabled="!subEnabled"
+                  placeholder="https://sub.example.com"
+                />
+              </DkSettingRow>
+              <DkSettingRow
+                :title="t('system.panel.subSupportUrlLabel')"
+                :description="t('system.panel.subSupportUrlDesc')"
+              >
+                <DkField
+                  v-model="subSupportUrl"
+                  :disabled="!subEnabled"
+                  placeholder="https://support.example.com"
+                />
+              </DkSettingRow>
+            </div>
+            <div class="nc-actions">
+              <DkButton
+                variant="filled"
+                :loading="savingSub"
+                :disabled="!configQuery.data.value"
+                @click="onSaveSubscriptionSettings"
+              >
+                {{ t('system.panel.saveSubSettingsAction') }}
+              </DkButton>
+            </div>
+          </DkSettingGroup>
+        </template>
+
+        <!-- TAB 2: SECURITY & SESSIONS -->
+        <template v-else-if="activePanelTab === 'security'">
+          <DkSettingGroup
+            icon="lock"
+            :title="t('system.panel.authPolicyTitle')"
+            :description="t('system.panel.authPolicyDesc')"
+          >
+            <DkSettingRow :title="t('system.panel.sudoModeLabel')" :description="t('system.panel.sudoModeDesc')">
+              <DkSegmentedControl
+                :model-value="policyDraft.sudo_mode"
+                :options="sudoModeOptions"
+                @update:model-value="val => { policyDraft.sudo_mode = val as SudoMode }"
+              />
+            </DkSettingRow>
+            <DkSettingRow :title="t('system.panel.sudoTtlLabel')" :description="t('system.panel.sudoTtlDesc')">
+              <DkSelect
+                :model-value="String(policyDraft.sudo_ttl_secs)"
+                :options="sudoTtlOptions"
+                :disabled="policyDraft.sudo_mode === 'off'"
+                @update:model-value="val => { policyDraft.sudo_ttl_secs = Number(val) }"
+              />
+            </DkSettingRow>
+            <DkSettingRow :title="t('system.panel.stdIdleLabel')">
+              <DkSelect
+                :model-value="String(policyDraft.session_idle_secs)"
+                :options="sessionIdleOptions"
+                @update:model-value="val => { policyDraft.session_idle_secs = Number(val) }"
+              />
+            </DkSettingRow>
+            <DkSettingRow :title="t('system.panel.stdLifetimeLabel')">
+              <DkSelect
+                :model-value="String(policyDraft.session_lifetime_secs)"
+                :options="sessionLifetimeOptions"
+                @update:model-value="val => { policyDraft.session_lifetime_secs = Number(val) }"
+              />
+            </DkSettingRow>
+            <DkSettingRow :title="t('system.panel.rememberIdleLabel')">
+              <DkSelect
+                :model-value="String(policyDraft.remember_idle_secs)"
+                :options="rememberIdleOptions"
+                @update:model-value="val => { policyDraft.remember_idle_secs = Number(val) }"
+              />
+            </DkSettingRow>
+            <DkSettingRow :title="t('system.panel.rememberLifetimeLabel')">
+              <DkSelect
+                :model-value="String(policyDraft.remember_lifetime_secs)"
+                :options="rememberLifetimeOptions"
+                @update:model-value="val => { policyDraft.remember_lifetime_secs = Number(val) }"
+              />
+            </DkSettingRow>
+            <div class="nc-actions">
+              <DkButton variant="filled" :loading="savingPolicy" @click="onSaveAuthPolicy">
+                {{ t('system.panel.saveAuthPolicyAction') }}
+              </DkButton>
+            </div>
+          </DkSettingGroup>
+
+          <DkSettingGroup
+            icon="monitor"
+            :title="t('system.panel.sessionsTitle')"
+            :description="t('system.panel.sessionsDesc')"
+          >
+            <template #actions>
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="log-out"
+                :loading="revokingOthers"
+                :disabled="otherSessionsCount === 0"
+                @click="onRevokeOtherSessions"
+              >
+                {{ t('system.panel.revokeOtherSessionsAction') }}
+              </DkButton>
+            </template>
+
+            <DkDataTable
+              :columns="sessionColumns"
+              :rows="sessionRows"
+              row-key="id"
+              :empty-title="t('system.panel.sessionsEmpty')"
+            >
+              <template #cell-id_prefix="{ row }">
+                <div class="nc-session-id">
+                  <span class="nc-mono">{{ row.id_prefix }}</span>
+                  <div class="nc-session-badges">
+                    <DkBadge v-if="row.current" tone="primary" size="sm">
+                      {{ t('system.panel.sessionCurrentBadge') }}
+                    </DkBadge>
+                    <DkBadge v-if="row.remember_me" tone="info" size="sm">
+                      {{ t('system.panel.sessionRememberBadge') }}
+                    </DkBadge>
+                    <DkBadge v-if="row.sudo_active" tone="warning" size="sm">
+                      {{ t('system.panel.sessionSudoBadge') }}
+                    </DkBadge>
+                  </div>
+                </div>
+              </template>
+              <template #cell-device="{ row }">
+                <div class="nc-audit-action">
+                  <span class="nc-mono">{{ row.ip_hint || '—' }}</span>
+                  <span v-if="row.ua_hint" class="nc-audit-detail">{{ row.ua_hint }}</span>
+                </div>
+              </template>
+              <template #cell-timestamps="{ row }">
+                <div class="nc-audit-action">
+                  <span class="nc-mono">{{ t('system.panel.sessionSeen') }}: {{ formatDateTime(Number(row.seen) * 1000) }}</span>
+                  <span class="nc-audit-detail">{{ t('system.panel.sessionBorn') }}: {{ formatDateTime(Number(row.born) * 1000) }}</span>
+                </div>
+              </template>
+              <template #cell-actions="{ row }">
                 <DkButton
-                  variant="filled"
+                  v-if="!row.current"
+                  variant="text"
                   size="sm"
-                  :loading="totpBusy"
-                  :disabled="!totpVerifyCode.trim()"
-                  @click="onEnableTotp"
+                  :loading="revokingPrefix === row.id_prefix"
+                  @click="onRevokeSession(String(row.id_prefix))"
                 >
-                  {{ t('system.panel.totpVerifyAction') }}
+                  {{ t('system.panel.revokeSessionAction') }}
+                </DkButton>
+                <span v-else class="nc-audit-detail">—</span>
+              </template>
+            </DkDataTable>
+          </DkSettingGroup>
+
+          <DkSettingGroup
+            icon="shield-check"
+            :title="t('system.panel.totpTitle')"
+            :description="t('system.panel.totpDesc')"
+          >
+            <template #badge>
+              <DkBadge :tone="totpEnabled ? 'success' : 'neutral'" size="sm">
+                {{ totpEnabled ? t('system.panel.totpEnabledBadge') : t('system.panel.totpDisabledBadge') }}
+              </DkBadge>
+            </template>
+            <template #actions>
+              <DkButton
+                v-if="!totpEnabled && !totpSetup"
+                variant="filled"
+                size="sm"
+                icon="shield-check"
+                :loading="totpBusy"
+                @click="onStartTotpSetup"
+              >
+                {{ t('system.panel.totpEnableAction') }}
+              </DkButton>
+              <DkButton
+                v-else-if="totpEnabled"
+                variant="tonal"
+                size="sm"
+                icon="shield-off"
+                :loading="totpBusy"
+                @click="totpDisableDialogOpen = true"
+              >
+                {{ t('system.panel.totpDisableAction') }}
+              </DkButton>
+            </template>
+
+            <DkKeyValue
+              v-if="totpEnabled && !totpSetup"
+              :columns="2"
+              :items="[
+                { key: 'totp-status', label: t('system.panel.totpTitle'), value: t('system.panel.totpEnabledBadge') },
+                { key: 'totp-recovery', label: t('system.panel.totpRecoveryRemaining'), value: String(totpRecoveryRemaining), tabular: true },
+              ]"
+            />
+
+            <div v-if="totpSetup" class="nc-totp-setup">
+              <p class="nc-totp-hint">{{ t('system.panel.totpSetupHint') }}</p>
+              <div class="nc-totp-setup__body">
+                <DkQrCode
+                  :value="totpSetup.otpauth_uri"
+                  :size="176"
+                  :label="t('system.panel.totpTitle')"
+                />
+                <div class="nc-totp-setup__fields">
+                  <div class="nc-totp-secret-block">
+                    <span class="nc-totp-secret-label">{{ t('system.panel.totpManualSecret') }}</span>
+                    <DkCopyable :value="totpSetup.secret" mono />
+                  </div>
+                  <DkField
+                    v-model="totpVerifyCode"
+                    :label="t('system.panel.totpVerifyLabel')"
+                    :placeholder="t('system.panel.totpVerifyPlaceholder')"
+                    autocomplete="one-time-code"
+                    @enter="onEnableTotp"
+                  />
+                  <div class="nc-totp-setup__actions">
+                    <DkButton variant="tonal" size="sm" :disabled="totpBusy" @click="onCancelTotpSetup">
+                      {{ t('system.common.cancel') }}
+                    </DkButton>
+                    <DkButton
+                      variant="filled"
+                      size="sm"
+                      :loading="totpBusy"
+                      :disabled="!totpVerifyCode.trim()"
+                      @click="onEnableTotp"
+                    >
+                      {{ t('system.panel.totpVerifyAction') }}
+                    </DkButton>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="totpRecoveryCodes.length > 0" class="nc-totp-recovery">
+              <DkBanner
+                tone="warning"
+                :title="t('system.panel.totpRecoveryTitle')"
+                :description="t('system.panel.totpRecoveryDesc')"
+              />
+              <div class="nc-totp-codes-grid">
+                <code v-for="code in totpRecoveryCodes" :key="code" class="nc-totp-code">{{ code }}</code>
+              </div>
+              <div class="nc-totp-setup__actions">
+                <DkButton variant="tonal" size="sm" icon="copy" @click="copyRecoveryCodes">
+                  {{ t('system.panel.totpCopyCodesAction') }}
+                </DkButton>
+                <DkButton variant="tonal" size="sm" icon="download" @click="downloadRecoveryCodes">
+                  {{ t('system.panel.totpDownloadCodesAction') }}
+                </DkButton>
+                <DkButton variant="filled" size="sm" @click="totpRecoveryCodes = []">
+                  {{ t('system.panel.totpDoneAction') }}
                 </DkButton>
               </div>
             </div>
-          </div>
-        </div>
+          </DkSettingGroup>
 
-        <div v-if="totpRecoveryCodes.length > 0" class="nc-totp-recovery">
-          <DkBanner
-            tone="warning"
-            :title="t('system.panel.totpRecoveryTitle')"
-            :description="t('system.panel.totpRecoveryDesc')"
-          />
-          <div class="nc-totp-codes-grid">
-            <code v-for="code in totpRecoveryCodes" :key="code" class="nc-totp-code">{{ code }}</code>
-          </div>
-          <div class="nc-totp-setup__actions">
-            <DkButton variant="tonal" size="sm" icon="copy" @click="copyRecoveryCodes">
-              {{ t('system.panel.totpCopyCodesAction') }}
-            </DkButton>
-            <DkButton variant="tonal" size="sm" icon="download" @click="downloadRecoveryCodes">
-              {{ t('system.panel.totpDownloadCodesAction') }}
-            </DkButton>
-            <DkButton variant="filled" size="sm" @click="totpRecoveryCodes = []">
-              {{ t('system.panel.totpDoneAction') }}
-            </DkButton>
-          </div>
-        </div>
-      </DkSettingGroup>
-
-      <DkSettingGroup
-        icon="key"
-        :title="t('system.panel.passwordTitle')"
-        :description="t('system.panel.passwordDesc')"
-      >
-        <template #badge>
-          <DkBadge :tone="query.data.value?.administrator_configured ? 'success' : 'warning'" size="sm">
-            {{ query.data.value?.administrator_configured ? t('system.common.configured') : t('system.common.notConfigured') }}
-          </DkBadge>
-        </template>
-        <DkSettingRow :title="t('system.panel.usernameLabel')">
-          <DkField
-            v-model="username"
-            autocomplete="username"
-            @update:model-value="() => { usernameTouched = true }"
-          />
-        </DkSettingRow>
-        <DkSettingRow :title="t('system.panel.currentPasswordLabel')">
-          <DkField
-            v-model="currentPassword"
-            type="password"
-            :placeholder="t('system.panel.currentPasswordPlaceholder')"
-            autocomplete="current-password"
-          />
-        </DkSettingRow>
-        <DkSettingRow :title="t('system.panel.newPasswordLabel')">
-          <DkField
-            v-model="newPassword"
-            type="password"
-            :placeholder="t('system.panel.newPasswordPlaceholder')"
-            autocomplete="new-password"
-          />
-        </DkSettingRow>
-        <DkSettingRow :title="t('system.panel.confirmPasswordLabel')">
-          <DkField
-            v-model="confirmPassword"
-            type="password"
-            :placeholder="t('system.panel.confirmPasswordPlaceholder')"
-            autocomplete="new-password"
-          />
-        </DkSettingRow>
-        <div class="nc-actions">
-          <DkButton variant="filled" :loading="busy" @click="onChangePassword">
-            {{ t('system.panel.savePasswordAction') }}
-          </DkButton>
-        </div>
-      </DkSettingGroup>
-
-      <DkSettingGroup
-        icon="activity"
-        :title="t('system.panel.auditTitle')"
-        :description="t('system.panel.auditDesc')"
-      >
-        <DkDataTable
-          :columns="auditColumns"
-          :rows="auditRows"
-          row-key="id"
-          :empty-title="t('system.panel.auditEmpty')"
-        >
-          <template #cell-timestamp="{ row }">
-            <span class="nc-mono">{{ formatDateTime(Number(row.timestamp) * 1000) }}</span>
-          </template>
-          <template #cell-actor="{ row }">
-            <span class="nc-mono">{{ row.actor }}</span>
-          </template>
-          <template #cell-action="{ row }">
-            <div class="nc-audit-action">
-              <span class="nc-mono">{{ row.action }}</span>
-              <span v-if="row.detail" class="nc-audit-detail">{{ row.detail }}</span>
-            </div>
-          </template>
-          <template #cell-ok="{ row }">
-            <DkBadge :tone="row.ok ? 'success' : 'danger'" size="sm">
-              {{ row.ok ? t('system.panel.auditOk') : t('system.panel.auditFailed') }}
-            </DkBadge>
-          </template>
-        </DkDataTable>
-      </DkSettingGroup>
-
-      <DkSettingGroup
-        v-if="archQuery.data.value"
-        icon="cpu"
-        :title="t('system.panel.archTitle')"
-        :description="t('system.panel.archDesc')"
-      >
-        <template #badge>
-          <DkBadge tone="success" size="sm">{{ archHostStateLabel(archQuery.data.value.host_state) }}</DkBadge>
-        </template>
-        <DkKeyValue
-          :items="[
-            { key: 'state', label: t('system.panel.archHostState'), value: `${archHostStateLabel(archQuery.data.value.host_state)} (v${archQuery.data.value.version})` },
-            { key: 'topo', label: t('system.panel.archTopoOrder'), value: archQuery.data.value.topo_order.join(' -> ') || t('system.panel.archNone') },
-            { key: 'units', label: t('system.panel.archManagedUnits'), value: archQuery.data.value.managed_systemd_units.join(', ') || t('system.panel.archNone') },
-          ]"
-        />
-        <div class="nc-arch-modules">
-          <DkTonalRow
-            v-for="mod in archQuery.data.value.modules"
-            :key="mod.id"
-            :label="mod.id"
-            :description="`${t('system.panel.archStatePaths')}: ${mod.owned_state_paths.join(', ') || t('system.panel.archNone')} · ${t('system.panel.archDependsOn')}: ${mod.depends_on.join(', ') || t('system.panel.archNone')}`"
+          <DkSettingGroup
+            icon="key"
+            :title="t('system.panel.passwordTitle')"
+            :description="t('system.panel.passwordDesc')"
           >
-            <div class="nc-arch-badges">
-              <DkBadge tone="info" size="sm">
-                {{ t('system.panel.archRoutes', { count: String(mod.http_routes.length) }) }}
+            <template #badge>
+              <DkBadge :tone="query.data.value?.administrator_configured ? 'success' : 'warning'" size="sm">
+                {{ query.data.value?.administrator_configured ? t('system.common.configured') : t('system.common.notConfigured') }}
               </DkBadge>
-              <DkBadge v-if="mod.managed_systemd_units.length" tone="neutral" size="sm">
-                {{ mod.managed_systemd_units.join(', ') }}
-              </DkBadge>
+            </template>
+            <DkSettingRow :title="t('system.panel.usernameLabel')">
+              <DkField
+                v-model="username"
+                autocomplete="username"
+                @update:model-value="() => { usernameTouched = true }"
+              />
+            </DkSettingRow>
+            <DkSettingRow :title="t('system.panel.currentPasswordLabel')">
+              <DkField
+                v-model="currentPassword"
+                type="password"
+                :placeholder="t('system.panel.currentPasswordPlaceholder')"
+                autocomplete="current-password"
+              />
+            </DkSettingRow>
+            <DkSettingRow :title="t('system.panel.newPasswordLabel')">
+              <DkField
+                v-model="newPassword"
+                type="password"
+                :placeholder="t('system.panel.newPasswordPlaceholder')"
+                autocomplete="new-password"
+              />
+            </DkSettingRow>
+            <DkSettingRow :title="t('system.panel.confirmPasswordLabel')">
+              <DkField
+                v-model="confirmPassword"
+                type="password"
+                :placeholder="t('system.panel.confirmPasswordPlaceholder')"
+                autocomplete="new-password"
+              />
+            </DkSettingRow>
+            <div class="nc-actions">
+              <DkButton variant="filled" :loading="busy" @click="onChangePassword">
+                {{ t('system.panel.savePasswordAction') }}
+              </DkButton>
             </div>
-          </DkTonalRow>
-        </div>
-      </DkSettingGroup>
+          </DkSettingGroup>
+        </template>
+
+        <!-- TAB 3: AUDIT & DIAGNOSTICS -->
+        <template v-else>
+          <DkSettingGroup
+            icon="activity"
+            :title="t('system.panel.auditTitle')"
+            :description="t('system.panel.auditDesc')"
+          >
+            <DkDataTable
+              :columns="auditColumns"
+              :rows="auditRows"
+              row-key="id"
+              :empty-title="t('system.panel.auditEmpty')"
+            >
+              <template #cell-timestamp="{ row }">
+                <span class="nc-mono">{{ formatDateTime(Number(row.timestamp) * 1000) }}</span>
+              </template>
+              <template #cell-actor="{ row }">
+                <span class="nc-mono">{{ row.actor }}</span>
+              </template>
+              <template #cell-action="{ row }">
+                <div class="nc-audit-action">
+                  <span class="nc-mono">{{ row.action }}</span>
+                  <span v-if="row.detail" class="nc-audit-detail">{{ row.detail }}</span>
+                </div>
+              </template>
+              <template #cell-ok="{ row }">
+                <DkBadge :tone="row.ok ? 'success' : 'danger'" size="sm">
+                  {{ row.ok ? t('system.panel.auditOk') : t('system.panel.auditFailed') }}
+                </DkBadge>
+              </template>
+            </DkDataTable>
+          </DkSettingGroup>
+
+          <details v-if="archQuery.data.value" class="nc-arch-disclosure">
+            <summary class="nc-arch-disclosure__summary">
+              <span>{{ t('system.panel.archDisclosureSummary') }}</span>
+              <DkBadge tone="success" size="sm">
+                {{ archHostStateLabel(archQuery.data.value.host_state) }}
+              </DkBadge>
+            </summary>
+            <div class="nc-arch-disclosure__body">
+              <DkSettingGroup
+                icon="cpu"
+                :title="t('system.panel.archTitle')"
+                :description="t('system.panel.archDesc')"
+              >
+                <template #badge>
+                  <DkBadge tone="success" size="sm">{{ archHostStateLabel(archQuery.data.value.host_state) }}</DkBadge>
+                </template>
+                <DkKeyValue
+                  :items="[
+                    { key: 'state', label: t('system.panel.archHostState'), value: `${archHostStateLabel(archQuery.data.value.host_state)} (v${archQuery.data.value.version})` },
+                    { key: 'topo', label: t('system.panel.archTopoOrder'), value: archQuery.data.value.topo_order.join(' -> ') || t('system.panel.archNone') },
+                    { key: 'units', label: t('system.panel.archManagedUnits'), value: archQuery.data.value.managed_systemd_units.join(', ') || t('system.panel.archNone') },
+                  ]"
+                />
+                <div class="nc-arch-modules">
+                  <DkTonalRow
+                    v-for="mod in archQuery.data.value.modules"
+                    :key="mod.id"
+                    :label="mod.id"
+                    :description="`${t('system.panel.archStatePaths')}: ${mod.owned_state_paths.join(', ') || t('system.panel.archNone')} · ${t('system.panel.archDependsOn')}: ${mod.depends_on.join(', ') || t('system.panel.archNone')}`"
+                  >
+                    <div class="nc-arch-badges">
+                      <DkBadge tone="info" size="sm">
+                        {{ t('system.panel.archRoutes', { count: String(mod.http_routes.length) }) }}
+                      </DkBadge>
+                      <DkBadge v-if="mod.managed_systemd_units.length" tone="neutral" size="sm">
+                        {{ mod.managed_systemd_units.join(', ') }}
+                      </DkBadge>
+                    </div>
+                  </DkTonalRow>
+                </div>
+              </DkSettingGroup>
+            </div>
+          </details>
+        </template>
+      </div>
     </DkAsyncBoundary>
 
     <DkConfirmDangerDialog
@@ -1115,6 +1125,47 @@ function refreshAll() {
   flex-direction: column;
   gap: 8px;
   margin-top: 12px;
+}
+.nc-panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.nc-sub-disabled-hint {
+  padding: 10px 12px;
+  margin: 4px 0 8px;
+  border-radius: var(--dk-radius-sm);
+  background: var(--dk-surface-inset);
+}
+.nc-fields-dimmed {
+  opacity: 0.52;
+  transition: opacity 0.15s ease;
+}
+.nc-arch-disclosure {
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--dk-radius-md);
+  background: var(--md-sys-color-surface-container-low);
+  overflow: hidden;
+}
+.nc-arch-disclosure__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  cursor: pointer;
+  user-select: none;
+  font-size: var(--dk-text-sm);
+  font-weight: 500;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.nc-arch-disclosure__summary:hover {
+  color: var(--md-sys-color-on-surface);
+}
+.nc-arch-disclosure__body {
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface);
 }
 .nc-arch-badges {
   display: flex;
