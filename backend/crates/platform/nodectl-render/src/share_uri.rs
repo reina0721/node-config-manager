@@ -1344,7 +1344,7 @@ mod tests {
                 "standalone-ws",
                 Protocol::Vless,
                 Transport::Ws,
-                Security::None,
+                Security::Tls,
                 Listener::SharedHttps,
                 0,
                 "/ws-direct",
