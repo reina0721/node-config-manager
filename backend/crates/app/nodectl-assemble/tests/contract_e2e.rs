@@ -1797,6 +1797,12 @@ async fn wave2_catalogue_hosts_seed_share_links_and_commit_e2e() {
     assert_eq!(ov["builtin_inbounds"].as_array().unwrap().len(), 3);
     assert_eq!(ov["implicit_hosts"].as_array().unwrap().len(), 6);
     assert_eq!(ov["builtin_outbounds"].as_array().unwrap().len(), 4);
+    for key in ["inbounds", "hosts", "groups", "upstreams", "rules"] {
+        assert!(
+            ov["catalogue"][key].is_object(),
+            "catalogue.{key} must always serialize as a JSON object even when empty"
+        );
+    }
     let rev1 = ov["revision"].as_str().unwrap().to_owned();
 
     // 2. GET /catalogue/capabilities

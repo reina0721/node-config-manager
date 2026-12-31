@@ -64,8 +64,19 @@ export function matchRoute(req: RoutingMatchRequest): Promise<RoutingMatchRespon
   return useApiClient().post<RoutingMatchResponse>('/routing/match', req)
 }
 
-export function fetchCatalogueOverview(): Promise<CatalogueOverviewResponse> {
-  return useApiClient().get<CatalogueOverviewResponse>('/catalogue/overview')
+export async function fetchCatalogueOverview(): Promise<CatalogueOverviewResponse> {
+  const res = await useApiClient().get<CatalogueOverviewResponse>('/catalogue/overview')
+  const raw = res.catalogue as Partial<CatalogueOverviewResponse['catalogue']> | undefined
+  return {
+    ...res,
+    catalogue: {
+      inbounds: raw?.inbounds ?? {},
+      hosts: raw?.hosts ?? {},
+      groups: raw?.groups ?? {},
+      upstreams: raw?.upstreams ?? {},
+      rules: raw?.rules ?? {},
+    },
+  }
 }
 
 export function commitCatalogue(req: CatalogueCommitRequest): Promise<CatalogueCommitResponse> {

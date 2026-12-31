@@ -51,8 +51,19 @@ export function fetchAccessConfig(): Promise<ConfigResponse> {
   return useApiClient().get<ConfigResponse>('/config')
 }
 
-export function fetchCatalogueOverview(): Promise<CatalogueOverviewResponse> {
-  return useApiClient().get<CatalogueOverviewResponse>('/catalogue/overview')
+export async function fetchCatalogueOverview(): Promise<CatalogueOverviewResponse> {
+  const res = await useApiClient().get<CatalogueOverviewResponse>('/catalogue/overview')
+  const raw = res.catalogue as Partial<Catalogue> | undefined
+  return {
+    ...res,
+    catalogue: {
+      inbounds: raw?.inbounds ?? {},
+      hosts: raw?.hosts ?? {},
+      groups: raw?.groups ?? {},
+      upstreams: raw?.upstreams ?? {},
+      rules: raw?.rules ?? {},
+    },
+  }
 }
 
 export function fetchCatalogueCapabilities(): Promise<CatalogueCapabilitiesResponse> {

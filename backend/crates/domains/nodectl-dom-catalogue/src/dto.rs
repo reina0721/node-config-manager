@@ -86,11 +86,26 @@ pub struct CatalogueOverviewResponse {
     pub using_implicit_hosts: bool,
     pub builtin_inbounds: Vec<BuiltinInboundView>,
     pub implicit_hosts: Vec<Host>,
+    #[serde(serialize_with = "serialize_catalogue_full")]
     pub catalogue: Catalogue,
     /// Upstream UUIDs that currently have an encrypted credential stored in `secrets.json` (never exposes secret values).
     pub configured_upstream_credentials: Vec<Uuid>,
     pub builtin_outbounds: Vec<BuiltinOutboundView>,
     pub swrr_schedule: Vec<SwrrSlotShare>,
+}
+
+fn serialize_catalogue_full<S>(cat: &Catalogue, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    use serde::ser::SerializeStruct;
+    let mut state = serializer.serialize_struct("Catalogue", 5)?;
+    state.serialize_field("inbounds", &cat.inbounds)?;
+    state.serialize_field("hosts", &cat.hosts)?;
+    state.serialize_field("groups", &cat.groups)?;
+    state.serialize_field("upstreams", &cat.upstreams)?;
+    state.serialize_field("rules", &cat.rules)?;
+    state.end()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
