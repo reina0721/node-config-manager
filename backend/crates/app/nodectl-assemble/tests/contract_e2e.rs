@@ -1933,10 +1933,39 @@ async fn wave2_catalogue_hosts_seed_share_links_and_commit_e2e() {
     assert!(!sl["bundle_base64"].as_str().unwrap().is_empty());
 
     // Enroll a ProxyAccess account + device and verify device-scoped share links
+    let (st_pa_create, _, _) = http_req(
+        addr,
+        "POST",
+        "/nc/api/proxy-access",
+        &[
+            ("Origin", "http://127.0.0.1"),
+            ("Cookie", &cookie),
+            ("X-CSRF-Token", &csrf),
+        ],
+        Some(
+            &json!({
+                "action": "create_account",
+                "payload": {
+                    "username": "alice",
+                    "password": "alice-pass-123",
+                    "device_limit": 2,
+                    "auth_mode": "device_claim",
+                },
+            })
+            .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(st_pa_create, 200);
     let acct_id = app
         .proxy_access
-        .create_account("alice", "alice-pass-123", 2, None)
-        .unwrap();
+        .snapshot()
+        .unwrap()
+        .accounts
+        .into_iter()
+        .find(|a| a.username == "alice")
+        .unwrap()
+        .id;
     let dev_id = app.proxy_access.register_device(acct_id, "iphone").unwrap();
     let (st_sl_dev, _, sl_dev) = http_req(
         addr,
