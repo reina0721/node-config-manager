@@ -242,14 +242,14 @@ function clearFilters() {
   statusFilter.value = ''
 }
 
-// Crisp 3x-ui aligned columns sized so Enabled & Actions are never clipped at 1015px–1440px
+// Crisp 3x-ui aligned columns sized so Enabled & Actions never clip or overlap at 1015px–1440px
 const columns = computed<DkTableColumn<HostRow>[]>(() => [
-  { key: 'order', label: t('access.hosts.colOrder'), width: '86px' },
-  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '108px' },
-  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '148px' },
-  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '154px' },
-  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '54px', align: 'center' },
-  { key: 'actions', label: t('access.hosts.colActions'), width: '132px', align: 'right', sticky: 'right' },
+  { key: 'order', label: t('access.hosts.colOrder'), width: '68px' },
+  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '92px' },
+  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '120px' },
+  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '124px' },
+  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '52px', align: 'center' },
+  { key: 'actions', label: t('access.hosts.colActions'), width: '118px', align: 'right', sticky: 'right' },
 ])
 
 function openCreate() {

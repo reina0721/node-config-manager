@@ -399,7 +399,7 @@ function resetFromProps() {
   security.value = 'same'
   sni.value = ''
   fingerprint.value = 'chrome'
-  alpnSelected.value = props.overview.http3_enabled ? ['h3', 'h2'] : ['h2', 'http/1.1']
+  alpnSelected.value = []
   pinnedCert.value = ''
   echConfigList.value = ''
   realitySpiderX.value = ''

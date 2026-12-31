@@ -110,6 +110,7 @@ function toggleCurve(curve: string, checked: boolean) {
     />
 
     <DkSegmentedControl
+      v-if="!isSharedHttps"
       :model-value="security"
       :label="t('access.inbounds.securityLabel')"
       :options="securityOptions"
@@ -117,14 +118,14 @@ function toggleCurve(curve: string, checked: boolean) {
     />
 
     <DkSelect
-      v-if="isReality || isTls"
+      v-if="!isSharedHttps && (isReality || isTls)"
       v-model="xver"
       :label="t('access.inbounds.xverLabel')"
       :options="xverOptions"
     />
 
     <!-- TLS -->
-    <template v-if="isTls">
+    <template v-if="!isSharedHttps && isTls">
       <DkTonalRow
         :label="t('access.inbounds.tlsCertStatusTitle')"
         :description="t('access.inbounds.tlsCertStatusDesc', { domain: overviewDomain || '-' })"

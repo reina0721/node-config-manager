@@ -294,6 +294,7 @@
       "portLabel": "独占监听端口",
       "portHint": "请避开系统保留端口（如 22、9080、9443）。",
       "pathLabelInput": "共享 HTTPS / 传输路径",
+      "pathLabelDedicated": "传输路径 (Path)",
       "pathHint": "共享 443 监听需填写以 / 开头的多段路径（例如 /api/v1/stream）。",
       "fallbackParentLabel": "Fallback 上级 TLS 入站",
       "xhttpModeLabel": "XHTTP 模式",

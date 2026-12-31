@@ -294,6 +294,7 @@
       "portLabel": "Dedicated Port",
       "portHint": "Avoid reserved host ports (such as 22, 9080, 9443).",
       "pathLabelInput": "Shared HTTPS / Transport Path",
+      "pathLabelDedicated": "Transport Path",
       "pathHint": "Shared 443 listeners require a multi-segment path starting with / (e.g. /api/v1/stream).",
       "fallbackParentLabel": "Fallback Parent TLS Inbound",
       "xhttpModeLabel": "XHTTP Mode",

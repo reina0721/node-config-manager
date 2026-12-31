@@ -97,8 +97,8 @@ const mkcpHeaderTypeOptions = computed<DkSelectOption[]>(() => [
     <DkField
       v-if="needsPath"
       v-model="path"
-      :label="t('access.inbounds.pathLabelInput')"
-      placeholder="/api/v1/stream"
+      :label="isSharedHttps ? t('access.inbounds.pathLabelInput') : t('access.inbounds.pathLabelDedicated')"
+      placeholder="/ws"
       :supporting-text="t('access.inbounds.pathHint')"
     />
 
