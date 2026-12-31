@@ -781,6 +781,7 @@
         "shadowsocks",
         "shadowsocks-2022",
         "hysteria2",
+        "wireguard",
         "round-robin",
         "least-ping"
       ]
@@ -2441,6 +2442,12 @@
         "outbound"
       ],
       "properties": {
+        "balancer_tag": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "domains": {
           "type": "array",
           "items": {
@@ -2501,6 +2508,24 @@
           "minimum": 0.0
         },
         "protocols": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_ips": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_ports": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "users": {
           "type": "array",
           "items": {
             "type": "string"
@@ -2915,6 +2940,16 @@
           },
           "uniqueItems": true
         },
+        "multiplex": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UpstreamMultiplex"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "type": "string"
         },
@@ -2942,6 +2977,81 @@
         "via": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "wireguard": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UpstreamWireguardSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "UpstreamMultiplex": {
+      "type": "object",
+      "properties": {
+        "concurrency": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "xudp_concurrency": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int16"
+        },
+        "xudp_proxy_udp443": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/XudpProxyUdp443"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "UpstreamSockopt": {
+      "type": "object",
+      "properties": {
+        "mark": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "tcp_congestion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tcp_fast_open": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "tcp_mptcp": {
+          "type": [
+            "boolean",
             "null"
           ]
         }
@@ -2991,6 +3101,18 @@
             "null"
           ]
         },
+        "pinned_peer_cert_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reality_mldsa65_verify": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "reality_public_key": {
           "type": [
             "string",
@@ -3003,10 +3125,26 @@
             "null"
           ]
         },
+        "reality_spider_x": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "security": {
           "anyOf": [
             {
               "$ref": "#/definitions/OutboundSecurity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sockopt": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UpstreamSockopt"
             },
             {
               "type": "null"
@@ -3023,6 +3161,12 @@
             }
           ]
         },
+        "verify_peer_cert_by_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "xhttp_mode": {
           "anyOf": [
             {
@@ -3032,6 +3176,61 @@
               "type": "null"
             }
           ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "UpstreamWireguardSettings": {
+      "type": "object",
+      "properties": {
+        "allowed_ips": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "keep_alive": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "local_addresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mtu": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "no_kernel_tun": {
+          "default": true,
+          "type": "boolean"
+        },
+        "peer_public_key": {
+          "default": "",
+          "type": "string"
+        },
+        "reserved": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0.0
+          },
+          "maxItems": 3,
+          "minItems": 3
         }
       },
       "additionalProperties": false
@@ -3266,6 +3465,12 @@
     "XrayDnsConfig": {
       "type": "object",
       "properties": {
+        "client_ip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "disable_cache": {
           "type": "boolean"
         },
@@ -3273,6 +3478,9 @@
           "type": "boolean"
         },
         "disable_fallback_if_match": {
+          "type": "boolean"
+        },
+        "enable_parallel_query": {
           "type": "boolean"
         },
         "enabled": {
@@ -3293,6 +3501,17 @@
             }
           ]
         },
+        "serve_expired_ttl": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "serve_stale": {
+          "type": "boolean"
+        },
         "servers": {
           "type": "array",
           "items": {
@@ -3304,6 +3523,9 @@
             "string",
             "null"
           ]
+        },
+        "use_system_hosts": {
+          "type": "boolean"
         }
       },
       "additionalProperties": false
@@ -3339,6 +3561,9 @@
             "type": "string"
           }
         },
+        "final_query": {
+          "type": "boolean"
+        },
         "port": {
           "type": [
             "integer",
@@ -3349,6 +3574,20 @@
         },
         "skip_fallback": {
           "type": "boolean"
+        },
+        "timeout_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "unexpected_ips": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
@@ -3368,6 +3607,80 @@
         "IPOnDemand"
       ]
     },
+    "XrayFakeDnsConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "pools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/XrayFakeDnsPool"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "XrayFakeDnsPool": {
+      "type": "object",
+      "required": [
+        "ip_pool",
+        "pool_size"
+      ],
+      "properties": {
+        "ip_pool": {
+          "type": "string"
+        },
+        "pool_size": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "XrayLogConfig": {
+      "type": "object",
+      "properties": {
+        "access": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dns_log": {
+          "type": "boolean"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "loglevel": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/XrayLogLevel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mask_address": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/XrayMaskAddress"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
     "XrayLogLevel": {
       "type": "string",
       "enum": [
@@ -3377,6 +3690,97 @@
         "error",
         "none"
       ]
+    },
+    "XrayMaskAddress": {
+      "type": "string",
+      "enum": [
+        "quarter",
+        "half",
+        "full"
+      ]
+    },
+    "XrayObservatoryConfig": {
+      "type": "object",
+      "properties": {
+        "enable_concurrency": {
+          "type": "boolean"
+        },
+        "probe_interval": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "probe_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "XrayPolicyConfig": {
+      "type": "object",
+      "properties": {
+        "buffer_size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "conn_idle": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "downlink_only": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "handshake": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "stats_inbound_downlink": {
+          "default": true,
+          "type": "boolean"
+        },
+        "stats_inbound_uplink": {
+          "default": true,
+          "type": "boolean"
+        },
+        "stats_outbound_downlink": {
+          "default": true,
+          "type": "boolean"
+        },
+        "stats_outbound_uplink": {
+          "default": true,
+          "type": "boolean"
+        },
+        "uplink_only": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
     },
     "XrayRuntimeConfig": {
       "type": "object",
@@ -3407,11 +3811,51 @@
             }
           ]
         },
+        "fakedns": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/XrayFakeDnsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "log": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/XrayLogConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "log_level": {
           "default": "warning",
           "allOf": [
             {
               "$ref": "#/definitions/XrayLogLevel"
+            }
+          ]
+        },
+        "observatory": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/XrayObservatoryConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/XrayPolicyConfig"
+            },
+            {
+              "type": "null"
             }
           ]
         },
@@ -3421,6 +3865,14 @@
         }
       },
       "additionalProperties": false
+    },
+    "XudpProxyUdp443": {
+      "type": "string",
+      "enum": [
+        "reject",
+        "allow",
+        "skip"
+      ]
     }
   }
 }

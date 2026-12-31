@@ -2329,7 +2329,7 @@ export interface components {
             kind: "upstream";
         };
         /** @enum {string} */
-        EgressProtocol: "socks5" | "socks5-tls" | "https-connect" | "vless" | "vmess" | "trojan" | "shadowsocks" | "shadowsocks-2022" | "hysteria2" | "round-robin" | "least-ping";
+        EgressProtocol: "socks5" | "socks5-tls" | "https-connect" | "vless" | "vmess" | "trojan" | "shadowsocks" | "shadowsocks-2022" | "hysteria2" | "wireguard" | "round-robin" | "least-ping";
         EncryptionPair: {
             decryption: string;
             encryption: string;
@@ -3439,6 +3439,10 @@ export interface components {
             network: components["schemas"]["Network"];
             /** Format: int32 */
             port: number;
+            source_ip?: string;
+            /** Format: int32 */
+            source_port?: number | null;
+            user?: string;
         };
         RoutingMatchResponse: {
             /** Format: uuid */
@@ -3447,6 +3451,7 @@ export interface components {
             rule_name?: string | null;
         };
         Rule: {
+            balancer_tag?: string | null;
             domains: string[];
             enabled: boolean;
             inbounds: string[];
@@ -3461,6 +3466,9 @@ export interface components {
             /** Format: int32 */
             port_min?: number | null;
             protocols?: string[];
+            source_ips?: string[];
+            source_ports?: string | null;
+            users?: string[];
         };
         Runtime: {
             log_root: string;
@@ -3931,6 +3939,7 @@ export interface components {
             address: string;
             enabled: boolean;
             members?: string[];
+            multiplex?: null | components["schemas"]["UpstreamMultiplex"];
             name: string;
             /** Format: int32 */
             port: number;
@@ -3939,6 +3948,36 @@ export interface components {
             stream?: null | components["schemas"]["UpstreamStreamSettings"];
             /** Format: uuid */
             via?: string | null;
+            wireguard?: null | components["schemas"]["UpstreamWireguardSettings"];
+        };
+        UpstreamMultiplex: {
+            /**
+             * Format: int32
+             * @default null
+             */
+            concurrency: number | null;
+            /** @default false */
+            enabled: boolean;
+            /**
+             * Format: int32
+             * @default null
+             */
+            xudp_concurrency: number | null;
+            /** @default null */
+            xudp_proxy_udp443: null | components["schemas"]["XudpProxyUdp443"];
+        };
+        UpstreamSockopt: {
+            /**
+             * Format: int32
+             * @default null
+             */
+            mark: number | null;
+            /** @default null */
+            tcp_congestion: string | null;
+            /** @default null */
+            tcp_fast_open: boolean | null;
+            /** @default null */
+            tcp_mptcp: boolean | null;
         };
         UpstreamStreamSettings: {
             /** @default false */
@@ -3954,15 +3993,47 @@ export interface components {
             /** @default null */
             path: string | null;
             /** @default null */
+            pinned_peer_cert_sha256: string | null;
+            /** @default null */
+            reality_mldsa65_verify: string | null;
+            /** @default null */
             reality_public_key: string | null;
             /** @default null */
             reality_short_id: string | null;
             /** @default null */
+            reality_spider_x: string | null;
+            /** @default null */
             security: null | components["schemas"]["OutboundSecurity"];
+            /** @default null */
+            sockopt: null | components["schemas"]["UpstreamSockopt"];
             /** @default null */
             transport: null | components["schemas"]["OutboundTransport"];
             /** @default null */
+            verify_peer_cert_by_name: string | null;
+            /** @default null */
             xhttp_mode: null | components["schemas"]["XhttpMode"];
+        };
+        UpstreamWireguardSettings: {
+            /** @default [] */
+            allowed_ips: string[];
+            /**
+             * Format: int32
+             * @default null
+             */
+            keep_alive: number | null;
+            /** @default [] */
+            local_addresses: string[];
+            /**
+             * Format: int32
+             * @default null
+             */
+            mtu: number | null;
+            /** @default true */
+            no_kernel_tun: boolean;
+            /** @default  */
+            peer_public_key: string;
+            /** @default null */
+            reserved: number[] | null;
         };
         VersionsData: {
             components: {
@@ -4068,12 +4139,16 @@ export interface components {
             max_connections: string | null;
         };
         XrayDnsConfig: {
+            /** @default null */
+            client_ip: string | null;
             /** @default false */
             disable_cache: boolean;
             /** @default false */
             disable_fallback: boolean;
             /** @default false */
             disable_fallback_if_match: boolean;
+            /** @default false */
+            enable_parallel_query: boolean;
             /** @default false */
             enabled: boolean;
             /** @default {} */
@@ -4082,10 +4157,19 @@ export interface components {
             };
             /** @default UseIP */
             query_strategy: components["schemas"]["XrayDnsQueryStrategy"];
+            /**
+             * Format: int32
+             * @default null
+             */
+            serve_expired_ttl: number | null;
+            /** @default false */
+            serve_stale: boolean;
             /** @default [] */
             servers: components["schemas"]["XrayDnsServer"][];
             /** @default null */
             tag: string | null;
+            /** @default false */
+            use_system_hosts: boolean;
         };
         /** @enum {string} */
         XrayDnsQueryStrategy: "UseIP" | "UseIPv4" | "UseIPv6" | "UseSystem";
@@ -4094,16 +4178,88 @@ export interface components {
             address: string;
             domains?: string[];
             expect_ips?: string[];
+            final_query?: boolean;
             /** Format: int32 */
             port?: number | null;
             skip_fallback?: boolean;
+            /** Format: int32 */
+            timeout_ms?: number | null;
+            unexpected_ips?: string[];
         };
         /** @enum {string} */
         XrayDomainMatcher: "hybrid" | "linear";
         /** @enum {string} */
         XrayDomainStrategy: "AsIs" | "IPIfNonMatch" | "IPOnDemand";
+        XrayFakeDnsConfig: {
+            /** @default false */
+            enabled: boolean;
+            /** @default [] */
+            pools: components["schemas"]["XrayFakeDnsPool"][];
+        };
+        XrayFakeDnsPool: {
+            ip_pool: string;
+            /** Format: int32 */
+            pool_size: number;
+        };
+        XrayLogConfig: {
+            /** @default null */
+            access: string | null;
+            /** @default false */
+            dns_log: boolean;
+            /** @default null */
+            error: string | null;
+            /** @default null */
+            loglevel: null | components["schemas"]["XrayLogLevel"];
+            /** @default null */
+            mask_address: null | components["schemas"]["XrayMaskAddress"];
+        };
         /** @enum {string} */
         XrayLogLevel: "debug" | "info" | "warning" | "error" | "none";
+        /** @enum {string} */
+        XrayMaskAddress: "quarter" | "half" | "full";
+        XrayObservatoryConfig: {
+            /** @default false */
+            enable_concurrency: boolean;
+            /** @default null */
+            probe_interval: string | null;
+            /** @default null */
+            probe_url: string | null;
+        };
+        XrayPolicyConfig: {
+            /**
+             * Format: int32
+             * @default null
+             */
+            buffer_size: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            conn_idle: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            downlink_only: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            handshake: number | null;
+            /** @default true */
+            stats_inbound_downlink: boolean;
+            /** @default true */
+            stats_inbound_uplink: boolean;
+            /** @default true */
+            stats_outbound_downlink: boolean;
+            /** @default true */
+            stats_outbound_uplink: boolean;
+            /**
+             * Format: int32
+             * @default null
+             */
+            uplink_only: number | null;
+        };
         XrayRuntimeConfig: {
             /** @default null */
             dns: null | components["schemas"]["XrayDnsConfig"];
@@ -4111,8 +4267,16 @@ export interface components {
             domain_matcher: components["schemas"]["XrayDomainMatcher"];
             /** @default IPIfNonMatch */
             domain_strategy: components["schemas"]["XrayDomainStrategy"];
+            /** @default null */
+            fakedns: null | components["schemas"]["XrayFakeDnsConfig"];
+            /** @default null */
+            log: null | components["schemas"]["XrayLogConfig"];
             /** @default warning */
             log_level: components["schemas"]["XrayLogLevel"];
+            /** @default null */
+            observatory: null | components["schemas"]["XrayObservatoryConfig"];
+            /** @default null */
+            policy: null | components["schemas"]["XrayPolicyConfig"];
             /** @default true */
             stats_enabled: boolean;
         };
@@ -4124,6 +4288,8 @@ export interface components {
             redacted?: boolean;
             release: string;
         };
+        /** @enum {string} */
+        XudpProxyUdp443: "reject" | "allow" | "skip";
     };
     responses: never;
     parameters: never;

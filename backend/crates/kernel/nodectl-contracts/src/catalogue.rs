@@ -636,6 +636,7 @@ pub fn inbound_capabilities() -> Value {
     let mtg = lock.version("mtg-multi").unwrap_or("1.16.1");
 
     json!({
+        "cn_warp_defaults": crate::config::CnWarp::default_managed(false),
         "combinations": Protocol::MANAGED.into_iter().flat_map(|protocol| {
             protocol.stacks().iter().map(move |stack| json!({
                 "protocol": protocol,

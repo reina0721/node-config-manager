@@ -54,7 +54,7 @@ use utoipa::OpenApi;
 use uuid::Uuid;
 
 const MAX_QR_LINKS: usize = 64;
-const MAX_COMMIT_EDITS: usize = 32;
+const MAX_COMMIT_EDITS: usize = 128;
 
 /// RAII guard guaranteeing a started job in `JobRunner` is always finalized on drop.
 struct JobSlotGuard {

@@ -9,7 +9,10 @@ use axum::{Json, Router, extract::State, response::Response, routing::post};
 use nodectl_contracts::{
     JobStepStatus,
     api_dto::{ApiErrorResponse, TaskResponse},
-    egress::{OutboundSecurity, OutboundTransport, UpstreamStreamSettings},
+    egress::{
+        OutboundSecurity, OutboundTransport, UpstreamMultiplex, UpstreamSockopt,
+        UpstreamStreamSettings, UpstreamWireguardSettings, XudpProxyUdp443,
+    },
 };
 use nodectl_http::{
     AuthedWrite, DomainHttpContributor, DomainState, HttpRuntime, error_response, json_ok,
@@ -492,6 +495,10 @@ async fn handle_catalogue_egress_probe(
         EgressProbeResponse,
         OutboundTransport,
         OutboundSecurity,
+        UpstreamSockopt,
+        XudpProxyUdp443,
+        UpstreamMultiplex,
+        UpstreamWireguardSettings,
         UpstreamStreamSettings,
         TaskResponse,
     ))

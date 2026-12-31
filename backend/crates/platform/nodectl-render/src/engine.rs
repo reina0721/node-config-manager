@@ -204,6 +204,79 @@ pub fn render_xray(
         && let Some(xray_cfg) = &c.xray
     {
         rendered["log"]["loglevel"] = json!(xray_cfg.log_level.as_str());
+        if let Some(log_cfg) = &xray_cfg.log {
+            if let Some(lvl) = log_cfg.loglevel {
+                rendered["log"]["loglevel"] = json!(lvl.as_str());
+            }
+            if let Some(access) = &log_cfg.access {
+                rendered["log"]["access"] = json!(access);
+            }
+            if let Some(error) = &log_cfg.error {
+                rendered["log"]["error"] = json!(error);
+            }
+            if log_cfg.dns_log {
+                rendered["log"]["dnsLog"] = json!(true);
+            }
+            if let Some(mask) = log_cfg.mask_address {
+                rendered["log"]["maskAddress"] = json!(mask.as_str());
+            }
+        }
+        if let Some(pol) = &xray_cfg.policy {
+            if !rendered["policy"].is_object() {
+                rendered["policy"] = json!({
+                    "levels": { "0": {} },
+                    "system": {}
+                });
+            }
+            if let Some(lvl0) = rendered["policy"]["levels"]["0"].as_object_mut() {
+                if let Some(v) = pol.handshake {
+                    lvl0.insert("handshake".into(), json!(v));
+                }
+                if let Some(v) = pol.conn_idle {
+                    lvl0.insert("connIdle".into(), json!(v));
+                }
+                if let Some(v) = pol.uplink_only {
+                    lvl0.insert("uplinkOnly".into(), json!(v));
+                }
+                if let Some(v) = pol.downlink_only {
+                    lvl0.insert("downlinkOnly".into(), json!(v));
+                }
+                if let Some(v) = pol.buffer_size {
+                    lvl0.insert("bufferSize".into(), json!(v));
+                }
+            }
+            if let Some(sys) = rendered["policy"]["system"].as_object_mut() {
+                sys.insert("statsInboundUplink".into(), json!(pol.stats_inbound_uplink));
+                sys.insert(
+                    "statsInboundDownlink".into(),
+                    json!(pol.stats_inbound_downlink),
+                );
+                sys.insert(
+                    "statsOutboundUplink".into(),
+                    json!(pol.stats_outbound_uplink),
+                );
+                sys.insert(
+                    "statsOutboundDownlink".into(),
+                    json!(pol.stats_outbound_downlink),
+                );
+            }
+        }
+        if let Some(fd) = &xray_cfg.fakedns
+            && fd.enabled
+            && !fd.pools.is_empty()
+        {
+            let pools: Vec<Value> = fd
+                .pools
+                .iter()
+                .map(|p| {
+                    json!({
+                        "ipPool": p.ip_pool,
+                        "poolSize": p.pool_size
+                    })
+                })
+                .collect();
+            rendered["fakedns"] = Value::Array(pools);
+        }
         if xray_cfg.domain_strategy != Default::default()
             || xray_cfg.domain_matcher != Default::default()
         {
@@ -230,6 +303,26 @@ pub fn render_xray(
             if let Some(tag) = &dns.tag {
                 dns_obj.insert("tag".into(), json!(tag));
             }
+            if let Some(cip) = dns
+                .client_ip
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                dns_obj.insert("clientIp".into(), json!(cip));
+            }
+            if dns.enable_parallel_query {
+                dns_obj.insert("enableParallelQuery".into(), json!(true));
+            }
+            if dns.use_system_hosts {
+                dns_obj.insert("useSystemHosts".into(), json!(true));
+            }
+            if dns.serve_stale {
+                dns_obj.insert("serveStale".into(), json!(true));
+            }
+            if let Some(ttl) = dns.serve_expired_ttl {
+                dns_obj.insert("serveExpiredTTL".into(), json!(ttl));
+            }
             if !dns.hosts.is_empty() {
                 dns_obj.insert("hosts".into(), json!(dns.hosts));
             }
@@ -241,6 +334,9 @@ pub fn render_xray(
                         && srv.domains.is_empty()
                         && srv.expect_ips.is_empty()
                         && !srv.skip_fallback
+                        && !srv.final_query
+                        && srv.timeout_ms.is_none()
+                        && srv.unexpected_ips.is_empty()
                     {
                         json!(srv.address)
                     } else {
@@ -257,6 +353,15 @@ pub fn render_xray(
                         }
                         if srv.skip_fallback {
                             s_obj.insert("skipFallback".into(), json!(true));
+                        }
+                        if let Some(t) = srv.timeout_ms {
+                            s_obj.insert("timeoutMs".into(), json!(t));
+                        }
+                        if srv.final_query {
+                            s_obj.insert("finalQuery".into(), json!(true));
+                        }
+                        if !srv.unexpected_ips.is_empty() {
+                            s_obj.insert("unexpectedIPs".into(), json!(srv.unexpected_ips));
                         }
                         Value::Object(s_obj)
                     }
@@ -2053,10 +2158,7 @@ mod tests {
                 hosts: BTreeMap::from([("internal.example".into(), "127.0.0.1".into())]),
                 servers: vec![XrayDnsServer {
                     address: "https://9.9.9.9/dns-query".into(),
-                    port: None,
-                    domains: vec![],
-                    expect_ips: vec![],
-                    skip_fallback: false,
+                    ..Default::default()
                 }],
                 ..Default::default()
             }),
@@ -2085,5 +2187,165 @@ mod tests {
         assert_eq!(servers[0], "https://9.9.9.9/dns-query");
         assert_eq!(servers[1]["tag"], "dns-cn");
         assert_eq!(servers[2]["tag"], "dns-direct");
+    }
+
+    #[test]
+    fn wave_g_xray_global_config_validation_and_compilation() {
+        use nodectl_contracts::config::{
+            XrayDnsConfig, XrayDnsQueryStrategy, XrayDnsServer, XrayFakeDnsConfig, XrayFakeDnsPool,
+            XrayLogConfig, XrayLogLevel, XrayMaskAddress, XrayObservatoryConfig, XrayPolicyConfig,
+            XrayRuntimeConfig,
+        };
+
+        let base_cfg = sample_generic_config();
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
+            vless: None,
+            upstreams: Default::default(),
+            inbounds: Default::default(),
+        };
+
+        // Negative control: log path outside log_root or not ending in .log must be rejected
+        let mut bad_log = base_cfg.clone();
+        bad_log.xray = Some(XrayRuntimeConfig {
+            log: Some(XrayLogConfig {
+                access: Some("/etc/passwd".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!(ValidatedConfig::try_new(bad_log, secrets.clone()).is_err());
+
+        let mut bad_ext = base_cfg.clone();
+        bad_ext.xray = Some(XrayRuntimeConfig {
+            log: Some(XrayLogConfig {
+                error: Some("/var/log/xray/error.txt".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!(ValidatedConfig::try_new(bad_ext, secrets.clone()).is_err());
+
+        // Negative control: fakedns invalid CIDR or > 8 pools rejected
+        let mut bad_fd = base_cfg.clone();
+        bad_fd.xray = Some(XrayRuntimeConfig {
+            fakedns: Some(XrayFakeDnsConfig {
+                enabled: true,
+                pools: vec![XrayFakeDnsPool {
+                    ip_pool: "198.18.0.1".into(),
+                    pool_size: 65535,
+                }],
+            }),
+            ..Default::default()
+        });
+        assert!(ValidatedConfig::try_new(bad_fd, secrets.clone()).is_err());
+
+        // Full valid Wave G global Xray config
+        let mut cfg = base_cfg;
+        cfg.xray = Some(XrayRuntimeConfig {
+            log_level: XrayLogLevel::Warning,
+            log: Some(XrayLogConfig {
+                access: Some("none".into()),
+                error: Some("/var/log/xray/custom-error.log".into()),
+                loglevel: Some(XrayLogLevel::Info),
+                dns_log: true,
+                mask_address: Some(XrayMaskAddress::Half),
+            }),
+            policy: Some(XrayPolicyConfig {
+                handshake: Some(6),
+                conn_idle: Some(600),
+                uplink_only: Some(2),
+                downlink_only: Some(5),
+                buffer_size: Some(10240),
+                stats_inbound_uplink: true,
+                stats_inbound_downlink: true,
+                stats_outbound_uplink: false,
+                stats_outbound_downlink: false,
+            }),
+            fakedns: Some(XrayFakeDnsConfig {
+                enabled: true,
+                pools: vec![
+                    XrayFakeDnsPool {
+                        ip_pool: "198.18.0.0/15".into(),
+                        pool_size: 65535,
+                    },
+                    XrayFakeDnsPool {
+                        ip_pool: "fc00::/18".into(),
+                        pool_size: 65535,
+                    },
+                ],
+            }),
+            observatory: Some(XrayObservatoryConfig {
+                probe_url: Some("https://cp.cloudflare.com/generate_204".into()),
+                probe_interval: Some("30s".into()),
+                enable_concurrency: true,
+            }),
+            dns: Some(XrayDnsConfig {
+                enabled: true,
+                query_strategy: XrayDnsQueryStrategy::UseIP,
+                client_ip: Some("203.0.113.1".into()),
+                enable_parallel_query: true,
+                use_system_hosts: true,
+                serve_stale: true,
+                serve_expired_ttl: Some(3600),
+                servers: vec![
+                    XrayDnsServer {
+                        address: "1.1.1.1".into(),
+                        ..Default::default()
+                    },
+                    XrayDnsServer {
+                        address: "https://8.8.8.8/dns-query".into(),
+                        timeout_ms: Some(2500),
+                        final_query: true,
+                        unexpected_ips: vec!["geoip:cn".into()],
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+
+        let val = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let rendered = render_xray(&val, &[], "8").unwrap();
+
+        assert_eq!(rendered["log"]["access"], "none");
+        assert_eq!(rendered["log"]["error"], "/var/log/xray/custom-error.log");
+        assert_eq!(rendered["log"]["loglevel"], "info");
+        assert_eq!(rendered["log"]["dnsLog"], true);
+        assert_eq!(rendered["log"]["maskAddress"], "half");
+
+        assert_eq!(rendered["policy"]["levels"]["0"]["handshake"], 6);
+        assert_eq!(rendered["policy"]["levels"]["0"]["connIdle"], 600);
+        assert_eq!(rendered["policy"]["levels"]["0"]["uplinkOnly"], 2);
+        assert_eq!(rendered["policy"]["levels"]["0"]["downlinkOnly"], 5);
+        assert_eq!(rendered["policy"]["levels"]["0"]["bufferSize"], 10240);
+        assert_eq!(rendered["policy"]["system"]["statsOutboundUplink"], false);
+
+        assert_eq!(rendered["fakedns"][0]["ipPool"], "198.18.0.0/15");
+        assert_eq!(rendered["fakedns"][0]["poolSize"], 65535);
+        assert_eq!(rendered["fakedns"][1]["ipPool"], "fc00::/18");
+
+        assert_eq!(rendered["dns"]["clientIp"], "203.0.113.1");
+        assert_eq!(rendered["dns"]["enableParallelQuery"], true);
+        assert_eq!(rendered["dns"]["useSystemHosts"], true);
+        assert_eq!(rendered["dns"]["serveStale"], true);
+        assert_eq!(rendered["dns"]["serveExpiredTTL"], 3600);
+        assert_eq!(rendered["dns"]["servers"][0], "1.1.1.1");
+        assert_eq!(
+            rendered["dns"]["servers"][1]["address"],
+            "https://8.8.8.8/dns-query"
+        );
+        assert_eq!(rendered["dns"]["servers"][1]["timeoutMs"], 2500);
+        assert_eq!(rendered["dns"]["servers"][1]["finalQuery"], true);
+        assert_eq!(
+            rendered["dns"]["servers"][1]["unexpectedIPs"],
+            json!(["geoip:cn"])
+        );
     }
 }
