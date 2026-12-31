@@ -15,6 +15,10 @@ export type FleetRegisterResponse = ApiSchemas['FleetRegisterResponse']
 export type FleetRemoveRequest = ApiSchemas['FleetRemoveRequest']
 export type FleetRemoveResponse = ApiSchemas['FleetRemoveResponse']
 export type FleetProbeResponse = ApiSchemas['FleetProbeResponse']
+export type FleetCopyPreviewRequest = ApiSchemas['FleetCopyPreviewRequest']
+export type FleetCopyResourceRef = ApiSchemas['FleetCopyResourceRef']
+export type CatalogueOverviewResponse = ApiSchemas['CatalogueOverviewResponse']
+export type GenericPayloadResponse = ApiSchemas['GenericPayloadResponse']
 export type BackupsListResponse = ApiSchemas['BackupsListResponse']
 export type BackupSnapshotItem = ApiSchemas['BackupSnapshotItem']
 export type BackupCreateResponse = ApiSchemas['BackupCreateResponse']
@@ -145,4 +149,27 @@ export function fetchDiagnosticsBundle(): Promise<DiagnosticBundleReport> {
     injectUnlock: true,
     noDedup: true,
   })
+}
+
+export function triggerRecovery(): Promise<GenericPayloadResponse> {
+  return useApiClient().post<GenericPayloadResponse>('/recovery', {}, { injectUnlock: true })
+}
+
+export function fetchPeerCatalogueOverview(peerId?: string): Promise<CatalogueOverviewResponse> {
+  if (peerId && peerId !== 'local') {
+    return useApiClient().get<CatalogueOverviewResponse>('/catalogue/overview', {
+      localOnly: true,
+      noDedup: true,
+      headers: { 'X-Nodectl-Peer': peerId },
+      query: { peer: peerId },
+    })
+  }
+  return useApiClient().get<CatalogueOverviewResponse>('/catalogue/overview', {
+    localOnly: true,
+    noDedup: true,
+  })
+}
+
+export function previewFleetCopy(req: FleetCopyPreviewRequest): Promise<ConfigPreviewResponse> {
+  return useApiClient().post<ConfigPreviewResponse>('/fleet/copy-preview', req, { localOnly: true })
 }

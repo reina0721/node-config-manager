@@ -7,12 +7,15 @@ import {
   DkButton,
   DkConfirmDangerDialog,
   DkDataTable,
+  DkElevatedCard,
+  DkGrid,
   DkIconButton,
   DkKeyValue,
   DkSettingGroup,
   DkSwitch,
   DkText,
   DkTonalRow,
+  DkTrafficPill,
   DkWorkPage,
   useToast,
   type DkTableColumn,
@@ -21,11 +24,14 @@ import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   fetchNetwork,
+  fetchTrafficStats,
   testOutbound,
   type EgressProtocol,
   type OutboundProbeResult,
+  type TrafficCounterDto,
   type Upstream,
 } from '../../api/trafficApi.ts'
+import TrafficWorkspaceTabs from '../../components/TrafficWorkspaceTabs.vue'
 import UpstreamEditorDrawer from '../../components/UpstreamEditorDrawer.vue'
 import {
   upstreamOutboundTag,
@@ -50,7 +56,37 @@ const networkQuery = useScopedQuery({
   queryFn: fetchNetwork,
 })
 
+const statsQuery = useScopedQuery({
+  queryKey: ['nodectl', 'traffic-stats'],
+  queryFn: fetchTrafficStats,
+  refetchInterval: 15_000,
+})
+
 const { overviewQuery, overview, committing, runDryRun, commitEdits } = useTrafficCatalogue()
+
+const outboundStats = computed<Record<string, TrafficCounterDto>>(
+  () => statsQuery.data.value?.outbounds ?? {},
+)
+
+function lookupOutboundTraffic(tags: readonly string[]): { upBytes: number; downBytes: number } {
+  for (const tag of tags) {
+    const counter = outboundStats.value[tag]
+    if (counter) {
+      return { upBytes: counter.up_bytes, downBytes: counter.down_bytes }
+    }
+  }
+  return { upBytes: 0, downBytes: 0 }
+}
+
+const warpEnabled = computed(() =>
+  builtinOutbounds.value.some(b => b.tag === 'warp' && b.enabled)
+  || Boolean(networkPayload.value?.warp_enabled),
+)
+
+const cnWarpEnabled = computed(() =>
+  builtinOutbounds.value.some(b => b.tag === 'cn-warp' && b.enabled)
+  || Boolean(networkPayload.value?.cn_warp_enabled),
+)
 
 const networkPayload = computed(() => networkQuery.data.value?.data)
 const upstreamsMap = computed<Record<string, Upstream>>(
@@ -147,12 +183,13 @@ function protocolTone(protocol: EgressProtocol): 'primary' | 'info' | 'neutral' 
 const columns = computed<DkTableColumn<UpstreamRow>[]>(() => [
   { key: 'name', label: t('traffic.egress.colName'), minWidth: '160px' },
   { key: 'protocol', label: t('traffic.egress.colProtocol'), width: '126px' },
-  { key: 'endpoint', label: t('traffic.egress.colEndpoint'), minWidth: '210px' },
-  { key: 'via', label: t('traffic.egress.colVia'), minWidth: '130px' },
-  { key: 'credential', label: t('traffic.egress.colCredential'), width: '120px' },
-  { key: 'probe', label: t('traffic.egress.colProbe'), minWidth: '170px' },
-  { key: 'enabled', label: t('traffic.egress.colEnabled'), width: '88px' },
-  { key: 'actions', label: t('traffic.egress.colActions'), width: '110px', align: 'right' },
+  { key: 'endpoint', label: t('traffic.egress.colEndpoint'), minWidth: '190px' },
+  { key: 'via', label: t('traffic.egress.colVia'), minWidth: '120px' },
+  { key: 'traffic', label: t('traffic.egress.colTraffic'), width: '150px' },
+  { key: 'credential', label: t('traffic.egress.colCredential'), width: '110px' },
+  { key: 'probe', label: t('traffic.egress.colProbe'), minWidth: '160px' },
+  { key: 'enabled', label: t('traffic.egress.colEnabled'), width: '84px' },
+  { key: 'actions', label: t('traffic.egress.colActions'), width: '104px', align: 'right' },
 ])
 
 // Editor drawer state
@@ -252,6 +289,7 @@ async function runProbe(row: UpstreamRow) {
 function refreshAll() {
   void networkQuery.refetch()
   void overviewQuery.refetch()
+  void statsQuery.refetch()
 }
 
 function builtinLabel(tag: string): string {
@@ -289,6 +327,8 @@ function builtinDesc(tag: string, fallback: string): string {
         {{ t('traffic.common.refresh') }}
       </DkButton>
     </template>
+
+    <TrafficWorkspaceTabs active="egress" />
 
     <DkAsyncBoundary
       :loading="networkQuery.isFetching.value && overviewQuery.isFetching.value"
@@ -358,6 +398,14 @@ function builtinDesc(tag: string, fallback: string): string {
             <DkText v-else as="span" variant="caption" tone="muted">—</DkText>
           </template>
 
+          <template #cell-traffic="{ row }">
+            <DkTrafficPill
+              compact
+              :up-bytes="lookupOutboundTraffic([upstreamOutboundTag(row.id), `upstream-${row.id}`, row.id]).upBytes"
+              :down-bytes="lookupOutboundTraffic([upstreamOutboundTag(row.id), `upstream-${row.id}`, row.id]).downBytes"
+            />
+          </template>
+
           <template #cell-credential="{ row }">
             <DkText v-if="row.upstream.protocol === 'round-robin'" as="span" variant="caption" tone="muted">
               —
@@ -423,7 +471,56 @@ function builtinDesc(tag: string, fallback: string): string {
         </DkDataTable>
       </DkSettingGroup>
 
-      <!-- 2. BUILT-IN SYSTEM OUTBOUNDS -->
+      <!-- 2. ISOLATED WARP & CN-WARP STATUS CARDS -->
+      <DkGrid :cols="2" gap="md" class="nc-warp-cards">
+        <DkElevatedCard>
+          <div class="nc-warp-card__head">
+            <div class="nc-warp-card__title-group">
+              <h3>{{ t('traffic.egress.warpCardTitle') }}</h3>
+              <DkBadge :tone="warpEnabled ? 'success' : 'neutral'" size="sm">
+                {{ warpEnabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
+              </DkBadge>
+            </div>
+            <DkTrafficPill
+              compact
+              :up-bytes="lookupOutboundTraffic(['warp']).upBytes"
+              :down-bytes="lookupOutboundTraffic(['warp']).downBytes"
+            />
+          </div>
+          <p class="nc-warp-card__desc">{{ t('traffic.egress.warpCardDesc') }}</p>
+          <div class="nc-warp-card__foot">
+            <DkBadge tone="info" size="sm">{{ t('traffic.egress.nonHijackingBadge') }}</DkBadge>
+            <DkButton variant="text" size="sm" icon="sliders" @click="router.push('/config/node?section=warp')">
+              {{ t('traffic.egress.configureWarpAction') }}
+            </DkButton>
+          </div>
+        </DkElevatedCard>
+
+        <DkElevatedCard>
+          <div class="nc-warp-card__head">
+            <div class="nc-warp-card__title-group">
+              <h3>{{ t('traffic.egress.cnWarpCardTitle') }}</h3>
+              <DkBadge :tone="cnWarpEnabled ? 'success' : 'neutral'" size="sm">
+                {{ cnWarpEnabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
+              </DkBadge>
+            </div>
+            <DkTrafficPill
+              compact
+              :up-bytes="lookupOutboundTraffic(['cn-warp']).upBytes"
+              :down-bytes="lookupOutboundTraffic(['cn-warp']).downBytes"
+            />
+          </div>
+          <p class="nc-warp-card__desc">{{ t('traffic.egress.cnWarpCardDesc') }}</p>
+          <div class="nc-warp-card__foot">
+            <DkBadge tone="info" size="sm">{{ t('traffic.egress.nonHijackingBadge') }}</DkBadge>
+            <DkButton variant="text" size="sm" icon="sliders" @click="router.push('/config/node?section=cn_warp')">
+              {{ t('traffic.egress.configureCnWarpAction') }}
+            </DkButton>
+          </div>
+        </DkElevatedCard>
+      </DkGrid>
+
+      <!-- 3. BUILT-IN SYSTEM OUTBOUNDS -->
       <DkSettingGroup
         icon="shield"
         :title="t('traffic.egress.tunnelTitle')"
@@ -436,6 +533,11 @@ function builtinDesc(tag: string, fallback: string): string {
           :description="builtinDesc(item.tag, item.detail)"
         >
           <div class="nc-builtin-badges">
+            <DkTrafficPill
+              compact
+              :up-bytes="lookupOutboundTraffic([item.tag]).upBytes"
+              :down-bytes="lookupOutboundTraffic([item.tag]).downBytes"
+            />
             <DkText as="code" variant="mono" tone="muted">{{ item.tag }}</DkText>
             <DkBadge :tone="item.enabled ? 'success' : 'neutral'" size="sm">
               {{ item.enabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
@@ -513,7 +615,49 @@ function builtinDesc(tag: string, fallback: string): string {
 
 .nc-builtin-badges {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+}
+
+.nc-warp-cards {
+  margin-block: 4px;
+}
+
+.nc-warp-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nc-warp-card__title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nc-warp-card__title-group h3 {
+  margin: 0;
+  font-size: var(--dk-text-md);
+  font-weight: var(--dk-weight-semibold);
+}
+
+.nc-warp-card__desc {
+  margin: 8px 0 12px;
+  font-size: var(--dk-text-sm);
+  color: var(--md-sys-color-on-surface-variant);
+  line-height: 1.5;
+}
+
+.nc-warp-card__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
 }
 </style>

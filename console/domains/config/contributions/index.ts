@@ -4,18 +4,10 @@ export const configNavContributions: readonly NavContribution[] = [
   {
     id: 'config.node',
     group: 'config',
-    labelKey: 'config.nav.node',
+    labelKey: 'config.nav.workspace',
     icon: 'file-code',
     to: '/config/node',
     order: 50,
-  },
-  {
-    id: 'config.presets',
-    group: 'config',
-    labelKey: 'config.nav.presets',
-    icon: 'sparkles',
-    to: '/config/presets',
-    order: 51,
   },
 ]
 

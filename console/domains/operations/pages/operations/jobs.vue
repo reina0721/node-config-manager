@@ -15,6 +15,7 @@ import {
 } from '~/ui'
 import { computed } from 'vue'
 import { fetchOperations, type JobStatusResponse } from '../../api/operationsApi.ts'
+import OperationsWorkspaceTabs from '../../components/OperationsWorkspaceTabs.vue'
 
 const { t, formatDateTime } = useConsoleI18n()
 
@@ -88,6 +89,8 @@ function stepStatusLabel(status: string): string {
         {{ t('operations.common.refresh') }}
       </DkButton>
     </template>
+
+    <OperationsWorkspaceTabs active="jobs" />
 
     <DkAsyncBoundary
       :loading="query.isFetching.value"

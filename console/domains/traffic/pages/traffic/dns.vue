@@ -28,6 +28,7 @@ import {
   type DnsVerifyResponse,
   type JobStatusResponse,
 } from '../../api/trafficApi.ts'
+import TrafficWorkspaceTabs from '../../components/TrafficWorkspaceTabs.vue'
 
 const { t, tError, formatDateTime } = useConsoleI18n()
 const toast = useToast()
@@ -41,8 +42,22 @@ const query = useScopedQuery({
 
 const payload = computed(() => query.data.value?.data)
 
+const REDACTED_SENTINEL = '[REDACTED]'
+
 const cloudflareToken = ref('')
 const acmeEmail = ref('')
+
+function sanitizeTokenInput(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed === REDACTED_SENTINEL) return null
+  return trimmed
+}
+
+const cfTokenPlaceholder = computed(() =>
+  payload.value?.cloudflare_token_configured
+    ? t('traffic.dns.cfTokenSavedPlaceholder')
+    : t('traffic.dns.cfTokenPlaceholder'),
+)
 const busy = ref(false)
 const verifying = ref(false)
 const activeJob = ref<JobStatusResponse | null>(null)
@@ -93,7 +108,7 @@ async function onVerifyToken() {
   verifyResult.value = null
   try {
     const res = await verifyDnsToken({
-      cloudflare_token: cloudflareToken.value.trim() || null,
+      cloudflare_token: sanitizeTokenInput(cloudflareToken.value),
     })
     verifyResult.value = res
     if (res.valid) {
@@ -113,7 +128,7 @@ async function onSaveCredentials() {
   lastError.value = null
   try {
     await updateDns({
-      cloudflare_token: cloudflareToken.value.trim() || null,
+      cloudflare_token: sanitizeTokenInput(cloudflareToken.value),
       acme_email: acmeEmail.value.trim() || null,
       provision: false,
     })
@@ -172,7 +187,7 @@ async function onStartProvision() {
   activeJob.value = null
   try {
     const task = await startDnsProvision({
-      cloudflare_token: cloudflareToken.value.trim() || null,
+      cloudflare_token: sanitizeTokenInput(cloudflareToken.value),
       acme_email: acmeEmail.value.trim() || null,
     })
     cloudflareToken.value = ''
@@ -230,6 +245,8 @@ function openDomainConsole() {
         {{ t('traffic.common.refresh') }}
       </DkButton>
     </template>
+
+    <TrafficWorkspaceTabs active="dns" />
 
     <DkAsyncBoundary
       :loading="query.isFetching.value"
@@ -391,8 +408,8 @@ function openDomainConsole() {
           <DkField
             v-model="cloudflareToken"
             type="password"
-            :placeholder="t('traffic.dns.cfTokenPlaceholder')"
-            autocomplete="off"
+            :placeholder="cfTokenPlaceholder"
+            autocomplete="new-password"
           />
         </DkSettingRow>
         <DkSettingRow

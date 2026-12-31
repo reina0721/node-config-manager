@@ -2,36 +2,12 @@ import type { CommandContribution, NavContribution } from '~/sdk'
 
 export const trafficNavContributions: readonly NavContribution[] = [
   {
-    id: 'traffic.nodes',
-    group: 'traffic',
-    labelKey: 'traffic.nav.nodes',
-    icon: 'globe',
-    to: '/traffic/nodes',
-    order: 30,
-  },
-  {
     id: 'traffic.routing',
     group: 'traffic',
-    labelKey: 'traffic.nav.routing',
+    labelKey: 'traffic.nav.workspace',
     icon: 'git-branch',
     to: '/traffic/routing',
-    order: 31,
-  },
-  {
-    id: 'traffic.egress',
-    group: 'traffic',
-    labelKey: 'traffic.nav.egress',
-    icon: 'shield',
-    to: '/traffic/egress',
-    order: 32,
-  },
-  {
-    id: 'traffic.dns',
-    group: 'traffic',
-    labelKey: 'traffic.nav.dns',
-    icon: 'radar',
-    to: '/traffic/dns',
-    order: 33,
+    order: 30,
   },
 ]
 
@@ -49,5 +25,12 @@ export const trafficCommandContributions: readonly CommandContribution[] = [
     icon: 'shield',
     to: '/traffic/egress',
     keywords: ['egress', 'upstream', 'outbound', 'socks5', 'vless', 'round-robin', 'warp'],
+  },
+  {
+    id: 'traffic.cmd.dns',
+    titleKey: 'traffic.nav.dns',
+    icon: 'radar',
+    to: '/traffic/dns',
+    keywords: ['dns', 'tls', 'cloudflare', 'acme', 'certificate', 'domain'],
   },
 ]

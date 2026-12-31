@@ -13,6 +13,7 @@ import {
   DkWorkPage,
 } from '~/ui'
 import { fetchNodeConfig, fetchPresets } from '../../api/configApi.ts'
+import ConfigWorkspaceTabs from '../../components/ConfigWorkspaceTabs.vue'
 import PresetDefaultsDialog from '../../components/PresetDefaultsDialog.vue'
 
 const { t } = useConsoleI18n()
@@ -62,6 +63,8 @@ function openApplyDialog(id: string, name: string) {
         {{ t('config.common.refresh') }}
       </DkButton>
     </template>
+
+    <ConfigWorkspaceTabs active="presets" />
 
     <HighSecSessionBanner />
 

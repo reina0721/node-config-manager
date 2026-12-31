@@ -28,6 +28,7 @@ import {
   type Rule,
 } from '../../api/trafficApi.ts'
 import RuleEditorDrawer from '../../components/RuleEditorDrawer.vue'
+import TrafficWorkspaceTabs from '../../components/TrafficWorkspaceTabs.vue'
 import {
   resolveOutboundName,
   useTrafficCatalogue,
@@ -283,6 +284,8 @@ async function simulateFromRule(row: RuleRow) {
         {{ t('traffic.common.refresh') }}
       </DkButton>
     </template>
+
+    <TrafficWorkspaceTabs active="routing" />
 
     <DkAsyncBoundary
       :loading="overviewQuery.isFetching.value"

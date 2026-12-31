@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useQueryClient } from '@tanstack/vue-query'
+import { HighSecSessionBanner } from '~/platform/auth'
 import { reportApiErrorToast, useJobTracker, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
@@ -26,9 +27,11 @@ import {
   restoreBackupSnapshot,
   rollbackRelease,
   runOperation,
+  triggerRecovery,
   type BackupSnapshotItem,
   type ConfigPreviewResponse,
 } from '../../api/operationsApi.ts'
+import OperationsWorkspaceTabs from '../../components/OperationsWorkspaceTabs.vue'
 
 const { t, formatDateTime } = useConsoleI18n()
 const toast = useToast()
@@ -49,6 +52,9 @@ const previewBusy = ref(false)
 
 const restoreTarget = ref<BackupSnapshotItem | null>(null)
 const restoreBusy = ref(false)
+
+const recoveryOpen = ref(false)
+const recoveryBusy = ref(false)
 
 const backupsQuery = useScopedQuery({
   queryKey: ['nodectl', 'backups'],
@@ -118,6 +124,20 @@ async function onConfirmRestore() {
   }
 }
 
+async function onConfirmRecovery() {
+  recoveryBusy.value = true
+  try {
+    await triggerRecovery()
+    recoveryOpen.value = false
+    toast.success(t('operations.backups.recoverySuccessToast'))
+    await queryClient.invalidateQueries({ queryKey: ['nodectl', 'backups'] })
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    recoveryBusy.value = false
+  }
+}
+
 async function onConfirmRollback() {
   const prev = payload.value?.previous_release
   if (!prev) return
@@ -140,6 +160,14 @@ async function onConfirmRollback() {
   <DkWorkPage :title="t('operations.backups.title')" :description="t('operations.backups.description')">
     <template #actions>
       <DkButton
+        variant="tonal"
+        icon="shield-alert"
+        :loading="recoveryBusy"
+        @click="recoveryOpen = true"
+      >
+        {{ t('operations.backups.recoveryAction') }}
+      </DkButton>
+      <DkButton
         v-if="payload?.previous_release"
         variant="tonal"
         icon="rotate-ccw"
@@ -157,6 +185,10 @@ async function onConfirmRollback() {
         {{ t('operations.common.refresh') }}
       </DkButton>
     </template>
+
+    <OperationsWorkspaceTabs active="backups" />
+
+    <HighSecSessionBanner />
 
     <DkAsyncBoundary
       :loading="backupsQuery.isFetching.value"
@@ -276,6 +308,19 @@ async function onConfirmRollback() {
       :loading="restoreBusy"
       @update:open="v => { if (!v) restoreTarget = null }"
       @confirm="onConfirmRestore"
+    />
+
+    <DkConfirmDangerDialog
+      :open="recoveryOpen"
+      :title="t('operations.backups.recoveryDialogTitle')"
+      :description="t('operations.backups.recoveryDialogDesc')"
+      confirm-keyword="recover"
+      :require-reason="false"
+      :confirm-label="t('operations.backups.recoveryAction')"
+      :cancel-label="t('operations.common.cancel')"
+      :loading="recoveryBusy"
+      @update:open="v => { recoveryOpen = v }"
+      @confirm="onConfirmRecovery"
     />
 
     <DkConfirmDangerDialog

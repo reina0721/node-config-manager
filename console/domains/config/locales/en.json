@@ -9,12 +9,38 @@
       "confirm": "Confirm"
     },
     "nav": {
-      "node": "Node Config Workbench",
-      "presets": "Presets & Safety Policy"
+      "workspace": "Web & Node Config",
+      "node": "Node Config (node.toml)",
+      "presets": "Presets & Policy"
+    },
+    "tabs": {
+      "web": "Web Services & Camouflage",
+      "node": "Node Config (node.toml)",
+      "presets": "Presets & Policy"
+    },
+    "webOverview": {
+      "title": "443 Camouflage & Web Services",
+      "description": "Manage the public HTTPS 443 front door and companion web services without digging through raw configuration sections. Backends bind to loopback (127.0.0.1) only.",
+      "masterToggleLabel": "Enable Companion Web Services",
+      "advancedSettingsAction": "Ports & Paths",
+      "nginxTitle": "Nginx 443 Front Door",
+      "nginxDesc": "Primary TLS 1.3 entry serving HTTP/2, HTTP/3 (QUIC), static camouflage, and the shared /nc/ admin console.",
+      "networkLabTitle": "Network Lab Landing Page",
+      "networkLabDesc": "Static camouflage homepage on your primary domain with a Range-capable download test file at /downloads/test.bin.",
+      "librespeedTitle": "LibreSpeed Speedtest",
+      "librespeedDesc": "Self-hosted bandwidth and latency test reverse-proxied under /librespeed/ on your primary HTTPS domain.",
+      "openlistTitle": "OpenList File Space",
+      "openlistDesc": "Web file portal reverse-proxied on your REALITY domain over port 443 with zero public backend ports.",
+      "domainNotSet": "Primary domain not configured",
+      "realityDomainNotSet": "REALITY domain not configured",
+      "openAction": "Open",
+      "configureTlsAction": "TLS Settings",
+      "configureSiteAction": "Site Root",
+      "configurePortAction": "Port Settings"
     },
     "node": {
-      "title": "Node Configuration Workbench",
-      "description": "Master-detail editor across all 13 node.toml sections with field search, 300s step-up protection, structured diff, and snapshot rollback.",
+      "title": "Web & Node Configuration",
+      "description": "Manage 443 camouflage web services, edit node.toml sections with structured diffs, and roll back release snapshots.",
       "presetBadge": "Preset · {preset}",
       "masterTitle": "Sections",
       "masterGroup": "node.toml Sections",
@@ -72,7 +98,7 @@
         "web_services": "Companion Services (LibreSpeed / OpenList)",
         "distribution": "Subscription Share (/nodes/)",
         "auth_portal": "Browser Auth Portal",
-        "policy": "SafetyPolicy Guardrails"
+        "policy": "Safety Guardrails"
       },
       "field": {
         "aliases": "Domain Aliases (comma-separated)",
@@ -125,7 +151,7 @@
       "checkSubmitted": "Configuration preflight job submitted",
       "applyConfirmTitle": "Apply Node Configuration Changes",
       "applyConfirmDesc": "Persist {count} staged changes to disk, render a new snapshot, and reload affected services.",
-      "revisionsTitle": "Immutable Release Snapshots (releases/)",
+      "revisionsTitle": "Release Snapshots",
       "revisionsDesc": "Roll back atomically to any prior release snapshot",
       "revisionsEmptyTitle": "No release snapshots recorded",
       "revColId": "Snapshot Digest ID",
