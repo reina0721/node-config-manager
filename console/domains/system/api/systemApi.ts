@@ -20,6 +20,10 @@ export type CredentialsInventoryResponse = ApiSchemas['CredentialsInventoryRespo
 export type CredentialsRequest = ApiSchemas['CredentialsRequest']
 export type TaskResponse = ApiSchemas['TaskResponse']
 export type ArchitectureDiagnosticsResponse = ApiSchemas['ArchitectureDiagnosticsResponse']
+export type TotpSetupResponse = ApiSchemas['TotpSetupResponse']
+export type TotpEnableRequest = ApiSchemas['TotpEnableRequest']
+export type TotpEnableResponse = ApiSchemas['TotpEnableResponse']
+export type TotpDisableResponse = ApiSchemas['TotpDisableResponse']
 
 export function fetchPanelStatus(): Promise<PanelStatusResponse> {
   return useApiClient().get<PanelStatusResponse>('/panel')
@@ -46,6 +50,27 @@ export function fetchArchitectureDiagnostics(): Promise<ArchitectureDiagnosticsR
 
 export function changeAdminPassword(req: ChangePasswordRequest): Promise<LoginResponse> {
   return useApiClient().post<LoginResponse>('/panel/password', req, { injectUnlock: true })
+}
+
+export function setupTotp(): Promise<TotpSetupResponse> {
+  return useApiClient().post<TotpSetupResponse>('/panel/totp/setup', {}, {
+    localOnly: true,
+    injectUnlock: true,
+  })
+}
+
+export function enableTotp(req: TotpEnableRequest): Promise<TotpEnableResponse> {
+  return useApiClient().post<TotpEnableResponse>('/panel/totp/enable', req, {
+    localOnly: true,
+    injectUnlock: true,
+  })
+}
+
+export function disableTotp(): Promise<TotpDisableResponse> {
+  return useApiClient().post<TotpDisableResponse>('/panel/totp/disable', {}, {
+    localOnly: true,
+    injectUnlock: true,
+  })
 }
 
 export function fetchXraySnapshot(): Promise<XraySnapshotResponse> {

@@ -14,6 +14,7 @@ import {
   type DkTableColumn,
 } from '~/ui'
 import { computed } from 'vue'
+import SystemWorkspaceTabs from '../../components/SystemWorkspaceTabs.vue'
 import { fetchOpenApiSpec } from '../../api/systemApi.ts'
 
 const { t } = useConsoleI18n()
@@ -112,6 +113,8 @@ function downloadSpec() {
         {{ t('system.openapi.downloadAction') }}
       </DkButton>
     </template>
+
+    <SystemWorkspaceTabs active="openapi" />
 
     <DkAsyncBoundary
       :loading="query.isFetching.value"

@@ -2,32 +2,53 @@
   "overview": {
     "nav": {
       "title": "节点总览",
-      "subtitle": "实时遥测、当前发布版本与预设"
+      "subtitle": "运行状态、实时流量与核心服务"
     },
     "page": {
       "title": "节点总览",
-      "description": "宿主机实时遥测、当前激活预设、原子发布指针与 systemd 服务健康状态。",
+      "description": "查看节点运行状态、累计代理流量、系统资源占用与核心服务管理。",
       "refresh": "刷新",
-      "manageServices": "管理服务"
+      "manageServices": "全部服务"
+    },
+    "recovery": {
+      "title": "检测到未完成的配置变更",
+      "desc": "上一次配置应用或升级中途异常中断。请点击一键恢复，自动回滚并清理异常状态。",
+      "action": "一键恢复中断事务",
+      "success": "事务恢复已完成"
     },
     "kpi": {
-      "status": "部署状态",
+      "status": "节点状态",
       "healthy": "运行正常",
       "undeployed": "尚未部署",
-      "preset": "当前预设",
+      "preset": "配置预设",
+      "onlineDevices": "在线设备",
       "cpu": "CPU 负载",
       "memory": "内存占用"
     },
+    "traffic": {
+      "title": "代理流量统计",
+      "desc": "各代理入站的累计上行与下行流量统计",
+      "totalTransferred": "总计：{total}",
+      "onlineBadge": "{count} 台在线",
+      "resetAction": "清零统计",
+      "resetDialogTitle": "确认清零流量统计",
+      "resetDialogDesc": "将所有累计上行与下行代理流量计数器归零，不会断开已连接的客户端。",
+      "resetSuccess": "代理流量统计已清零"
+    },
     "detail": {
-      "telemetryTitle": "宿主机实时遥测",
-      "telemetryDesc": "CPU、内存、磁盘与网络实时指标 · 已运行 {uptime}",
-      "version": "引擎版本",
-      "release": "当前发布版本",
+      "telemetryTitle": "系统资源",
+      "telemetryDesc": "实时 CPU、内存、磁盘与网络速率 · 已运行 {uptime}",
+      "version": "当前版本",
+      "release": "激活快照",
       "disk": "磁盘使用",
-      "network": "网络吞吐",
-      "uptime": "宿主机运行时长"
+      "network": "实时网速",
+      "uptime": "运行时长"
     },
     "telemetry": {
+      "rangeLabel": "时间范围",
+      "range10m": "10 分钟",
+      "range24h": "24 小时",
+      "range7d": "7 天",
       "swap": "Swap 交换区",
       "avgPeak": "均值 {avg} · 峰值 {peak}",
       "peakShort": "峰值 {peak}",
@@ -36,34 +57,39 @@
       "rxPeak": "下行峰值：{value}",
       "txPeak": "上行峰值：{value}",
       "socketsTitle": "活跃连接数 (TCP / UDP)",
-      "socketsDesc": "宿主机实时打开的 TCP 与 UDP 套接字数量趋势",
+      "socketsDesc": "实时 TCP 与 UDP 连接数量趋势",
       "tcpPeak": "TCP 峰值：{value}",
       "udpPeak": "UDP 峰值：{value}"
     },
     "services": {
-      "cardTitle": "受管 Systemd 服务",
-      "cardDesc": "核心代理与控制台守护进程实时状态",
+      "cardTitle": "核心服务",
+      "cardDesc": "代理与 Web 服务实时运行状态及快捷重启",
       "stateActive": "运行中",
-      "stateInactive": "未运行",
+      "stateInactive": "已停止",
       "stateFailed": "异常",
       "stateActivating": "启动中",
-      "emptyTitle": "尚无运行中的受管服务",
-      "emptyDesc": "完成节点部署后，nginx、xray、usque 等 systemd 服务状态将实时上报于此。"
+      "restartAction": "重启",
+      "restartDialogTitle": "确认重启服务",
+      "restartDialogDesc": "确定立即重启 {name}？通过该服务的连接将短暂重连。",
+      "restartSubmitted": "已提交重启任务：{name}",
+      "cancel": "取消",
+      "emptyTitle": "尚无运行中的服务",
+      "emptyDesc": "完成节点部署后，nginx、xray、usque 等服务状态将实时显示于此。"
     },
     "checks": {
-      "title": "宿主机健康检查",
-      "desc": "实时校验发布指针、TLS 证书与核心运行时组件状态",
+      "title": "健康检查",
+      "desc": "实时检查配置、TLS 证书与各运行组件状态",
       "compConfig": "节点配置",
-      "compTls": "TLS 正式证书",
+      "compTls": "TLS 证书",
       "compShare": "订阅分发 (/nodes/)",
       "compEgress": "出站链路 (WARP)",
-      "compCnWarp": "CN WARP 回流路由",
+      "compCnWarp": "CN WARP 分流",
       "compWebServices": "伴生 Web 服务",
       "compProxyAccess": "代理入站与访问",
       "compFleet": "多节点集群",
-      "compDeploy": "发布与部署快照",
-      "compCatalogue": "组件版本清单",
-      "compService": "受管服务 · {name}",
+      "compDeploy": "当前发布状态",
+      "compCatalogue": "组件版本",
+      "compService": "服务 · {name}",
       "pass": "正常",
       "warn": "待处理"
     },
@@ -75,10 +101,10 @@
       "dnsTlsDesc": "验证 Cloudflare API Token 并一键同步解析与签发证书",
       "dnsTlsAction": "管理证书",
       "exportTitle": "导出客户端配置",
-      "exportDesc": "一键复制或下载 Clash / Mihomo v1.19.36 与 Xray 配置",
+      "exportDesc": "一键复制或下载 Clash / Mihomo 与 Xray 配置",
       "exportAction": "导出订阅",
       "servicesTitle": "服务与快照运维",
-      "servicesDesc": "查看 systemd 服务、重启节点与管理发布快照",
+      "servicesDesc": "查看服务状态、实时日志与管理发布快照",
       "servicesAction": "查看服务"
     }
   }

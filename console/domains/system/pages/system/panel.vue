@@ -5,7 +5,10 @@ import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
   DkBadge,
+  DkBanner,
   DkButton,
+  DkConfirmDangerDialog,
+  DkCopyable,
   DkDataTable,
   DkField,
   DkKeyValue,
@@ -20,18 +23,23 @@ import {
   type DkTableColumn,
 } from '~/ui'
 import { computed, reactive, ref, watch } from 'vue'
+import SystemWorkspaceTabs from '../../components/SystemWorkspaceTabs.vue'
 import {
   changeAdminPassword,
+  disableTotp,
+  enableTotp,
   fetchArchitectureDiagnostics,
   fetchAuditLogs,
   fetchPanelStatus,
   fetchSessions,
   revokeSessions,
+  setupTotp,
   updateAuthPolicy,
   type AuditLogEntry,
   type AuthPolicy,
   type SessionInfo,
   type SudoMode,
+  type TotpSetupResponse,
 } from '../../api/systemApi.ts'
 
 const { t, formatDateTime } = useConsoleI18n()
@@ -74,6 +82,111 @@ const currentPassword = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
 const busy = ref(false)
+
+function stripRedacted(val: string): string {
+  return val.trim() === '[REDACTED]' ? '' : val
+}
+
+watch(currentPassword, (val) => {
+  if (val.trim() === '[REDACTED]') currentPassword.value = ''
+})
+watch(newPassword, (val) => {
+  if (val.trim() === '[REDACTED]') newPassword.value = ''
+})
+watch(confirmPassword, (val) => {
+  if (val.trim() === '[REDACTED]') confirmPassword.value = ''
+})
+
+// TOTP 2FA state
+const totpSetup = ref<TotpSetupResponse | null>(null)
+const totpVerifyCode = ref('')
+const totpRecoveryCodes = ref<string[]>([])
+const totpBusy = ref(false)
+const totpDisableDialogOpen = ref(false)
+
+const totpEnabled = computed(() => Boolean(query.data.value?.totp_enabled))
+const totpRecoveryRemaining = computed(() => query.data.value?.totp_recovery_remaining ?? 0)
+
+function qrDataUrl(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+}
+
+async function onStartTotpSetup() {
+  totpBusy.value = true
+  try {
+    totpSetup.value = await setupTotp()
+    totpVerifyCode.value = ''
+    totpRecoveryCodes.value = []
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    totpBusy.value = false
+  }
+}
+
+function onCancelTotpSetup() {
+  totpSetup.value = null
+  totpVerifyCode.value = ''
+}
+
+async function onEnableTotp() {
+  const code = totpVerifyCode.value.trim()
+  if (!code) return
+  totpBusy.value = true
+  try {
+    const res = await enableTotp({ code })
+    totpSetup.value = null
+    totpVerifyCode.value = ''
+    totpRecoveryCodes.value = res.recovery_codes
+    toast.success(t('system.panel.totpEnabledToast'))
+    await Promise.all([query.refetch(), auditQuery.refetch(), auth.hydrateSession()])
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    totpBusy.value = false
+  }
+}
+
+async function confirmDisableTotp() {
+  totpBusy.value = true
+  try {
+    await disableTotp()
+    totpDisableDialogOpen.value = false
+    totpSetup.value = null
+    totpRecoveryCodes.value = []
+    toast.success(t('system.panel.totpDisabledToast'))
+    await Promise.all([query.refetch(), auditQuery.refetch(), auth.hydrateSession()])
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    totpBusy.value = false
+  }
+}
+
+async function copyRecoveryCodes() {
+  if (!totpRecoveryCodes.value.length) return
+  await navigator.clipboard.writeText(totpRecoveryCodes.value.join('\n'))
+  toast.success(t('system.panel.totpCodesCopiedToast'))
+}
+
+function downloadRecoveryCodes() {
+  if (!totpRecoveryCodes.value.length) return
+  const content = [
+    'nodectl Console TOTP 2FA Recovery Codes',
+    'Each code can only be used once. Store in a safe place.',
+    '',
+    ...totpRecoveryCodes.value,
+    '',
+  ].join('\n')
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'nodectl-2fa-recovery-codes.txt'
+  a.click()
+  URL.revokeObjectURL(url)
+  toast.success(t('system.panel.totpCodesDownloadedToast'))
+}
 
 const policyDraft = reactive<AuthPolicy>({
   sudo_mode: 'sensitive',
@@ -194,11 +307,14 @@ async function onRevokeOtherSessions() {
 }
 
 async function onChangePassword() {
-  if (newPassword.value.length < 8) {
+  const safeCurrent = stripRedacted(currentPassword.value)
+  const safeNew = stripRedacted(newPassword.value)
+  const safeConfirm = stripRedacted(confirmPassword.value)
+  if (safeNew.length < 8) {
     toast.warning(t('system.panel.passwordTooShort'))
     return
   }
-  if (newPassword.value !== confirmPassword.value) {
+  if (safeNew !== safeConfirm) {
     toast.warning(t('system.panel.passwordMismatch'))
     return
   }
@@ -206,8 +322,8 @@ async function onChangePassword() {
   try {
     const res = await changeAdminPassword({
       username: username.value.trim() || resolvedUsername.value,
-      current_password: currentPassword.value,
-      new_password: newPassword.value,
+      current_password: safeCurrent,
+      new_password: safeNew,
     })
     auth.applySessionResponse({
       csrf: res.csrf,
@@ -261,6 +377,8 @@ function refreshAll() {
         {{ t('system.common.refresh') }}
       </DkButton>
     </template>
+
+    <SystemWorkspaceTabs active="panel" />
 
     <HighSecSessionBanner />
 
@@ -423,6 +541,111 @@ function refreshAll() {
       </DkSettingGroup>
 
       <DkSettingGroup
+        icon="shield-check"
+        :title="t('system.panel.totpTitle')"
+        :description="t('system.panel.totpDesc')"
+      >
+        <template #badge>
+          <DkBadge :tone="totpEnabled ? 'success' : 'neutral'" size="sm">
+            {{ totpEnabled ? t('system.panel.totpEnabledBadge') : t('system.panel.totpDisabledBadge') }}
+          </DkBadge>
+        </template>
+        <template #actions>
+          <DkButton
+            v-if="!totpEnabled && !totpSetup"
+            variant="filled"
+            size="sm"
+            icon="shield-check"
+            :loading="totpBusy"
+            @click="onStartTotpSetup"
+          >
+            {{ t('system.panel.totpEnableAction') }}
+          </DkButton>
+          <DkButton
+            v-else-if="totpEnabled"
+            variant="tonal"
+            size="sm"
+            icon="shield-off"
+            :loading="totpBusy"
+            @click="totpDisableDialogOpen = true"
+          >
+            {{ t('system.panel.totpDisableAction') }}
+          </DkButton>
+        </template>
+
+        <DkKeyValue
+          v-if="totpEnabled && !totpSetup"
+          :columns="2"
+          :items="[
+            { key: 'totp-status', label: t('system.panel.totpTitle'), value: t('system.panel.totpEnabledBadge') },
+            { key: 'totp-recovery', label: t('system.panel.totpRecoveryRemaining'), value: String(totpRecoveryRemaining), tabular: true },
+          ]"
+        />
+
+        <div v-if="totpSetup" class="nc-totp-setup">
+          <p class="nc-totp-hint">{{ t('system.panel.totpSetupHint') }}</p>
+          <div class="nc-totp-setup__body">
+            <img
+              :src="qrDataUrl(totpSetup.qr_svg)"
+              :alt="t('system.panel.totpTitle')"
+              class="nc-totp-qr"
+              width="176"
+              height="176"
+            >
+            <div class="nc-totp-setup__fields">
+              <div class="nc-totp-secret-block">
+                <span class="nc-totp-secret-label">{{ t('system.panel.totpManualSecret') }}</span>
+                <DkCopyable :value="totpSetup.secret" mono />
+              </div>
+              <DkField
+                v-model="totpVerifyCode"
+                :label="t('system.panel.totpVerifyLabel')"
+                :placeholder="t('system.panel.totpVerifyPlaceholder')"
+                autocomplete="one-time-code"
+                @enter="onEnableTotp"
+              />
+              <div class="nc-totp-setup__actions">
+                <DkButton variant="tonal" size="sm" :disabled="totpBusy" @click="onCancelTotpSetup">
+                  {{ t('system.common.cancel') }}
+                </DkButton>
+                <DkButton
+                  variant="filled"
+                  size="sm"
+                  :loading="totpBusy"
+                  :disabled="!totpVerifyCode.trim()"
+                  @click="onEnableTotp"
+                >
+                  {{ t('system.panel.totpVerifyAction') }}
+                </DkButton>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="totpRecoveryCodes.length > 0" class="nc-totp-recovery">
+          <DkBanner
+            tone="warning"
+            :title="t('system.panel.totpRecoveryTitle')"
+            :description="t('system.panel.totpRecoveryDesc')"
+          />
+          <div class="nc-totp-codes-grid">
+            <code v-for="code in totpRecoveryCodes" :key="code" class="nc-totp-code">{{ code }}</code>
+          </div>
+          <div class="nc-totp-setup__actions">
+            <DkButton variant="tonal" size="sm" icon="copy" @click="copyRecoveryCodes">
+              {{ t('system.panel.totpCopyCodesAction') }}
+            </DkButton>
+            <DkButton variant="tonal" size="sm" icon="download" @click="downloadRecoveryCodes">
+              {{ t('system.panel.totpDownloadCodesAction') }}
+            </DkButton>
+            <DkButton variant="filled" size="sm" @click="totpRecoveryCodes = []">
+              {{ t('system.panel.totpDoneAction') }}
+            </DkButton>
+          </div>
+        </div>
+      </DkSettingGroup>
+
+      <DkSettingGroup
         icon="key"
         :title="t('system.panel.passwordTitle')"
         :description="t('system.panel.passwordDesc')"
@@ -439,7 +662,7 @@ function refreshAll() {
             v-model="currentPassword"
             type="password"
             :placeholder="t('system.panel.currentPasswordPlaceholder')"
-            autocomplete="current-password"
+            autocomplete="off"
           />
         </DkSettingRow>
         <DkSettingRow :title="t('system.panel.newPasswordLabel')">
@@ -531,10 +754,83 @@ function refreshAll() {
         </div>
       </DkSettingGroup>
     </DkAsyncBoundary>
+
+    <DkConfirmDangerDialog
+      :open="totpDisableDialogOpen"
+      :title="t('system.panel.totpDisableDialogTitle')"
+      :description="t('system.panel.totpDisableDialogDesc')"
+      confirm-keyword="disable"
+      :require-reason="false"
+      :confirm-label="t('system.panel.totpDisableAction')"
+      :cancel-label="t('system.common.cancel')"
+      :loading="totpBusy"
+      @update:open="v => { totpDisableDialogOpen = v }"
+      @confirm="confirmDisableTotp"
+    />
   </DkWorkPage>
 </template>
 
 <style scoped>
+.nc-totp-setup,
+.nc-totp-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.nc-totp-hint {
+  margin: 0;
+  font-size: var(--dk-text-sm);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.nc-totp-setup__body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 20px;
+}
+.nc-totp-qr {
+  border-radius: var(--dk-radius-md);
+  background: #ffffff;
+  padding: 8px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  flex-shrink: 0;
+}
+.nc-totp-setup__fields {
+  flex: 1 1 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.nc-totp-secret-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.nc-totp-secret-label {
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.nc-totp-setup__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.nc-totp-codes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+.nc-totp-code {
+  padding: 8px 10px;
+  border-radius: var(--dk-radius-sm);
+  background: var(--md-sys-color-surface-container-high);
+  font-family: var(--dk-font-mono);
+  font-size: var(--dk-text-sm);
+  text-align: center;
+  letter-spacing: 0.06em;
+}
 .nc-actions {
   display: flex;
   justify-content: flex-end;

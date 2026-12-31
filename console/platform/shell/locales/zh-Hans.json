@@ -8,8 +8,8 @@
     },
     "moreTools": "工作台工具",
     "navigation": "控制台导航",
-    "brandSubtitle": "裸金属节点引擎",
-    "brandTagline": "裸金属节点引擎",
+    "brandSubtitle": "节点控制面",
+    "brandTagline": "节点控制面",
     "logout": "退出登录",
     "emptyPalette": "未找到匹配的命令或页面",
     "openCommunity": "打开节点文档",
@@ -61,7 +61,7 @@
       "traffic": "流量与路由",
       "operations": "运维与集群",
       "config": "节点配置",
-      "system": "系统与透视"
+      "system": "系统与安全"
     },
     "appearance": {
       "title": "外观",

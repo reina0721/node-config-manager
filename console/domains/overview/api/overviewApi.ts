@@ -8,11 +8,50 @@ export type TelemetryHistoryResponse = ApiSchemas['TelemetryHistoryResponse']
 export type TelemetryHistorySample = ApiSchemas['TelemetryHistorySample']
 export type ServiceInfo = ApiSchemas['ServiceInfo']
 export type HealthCheck = ApiSchemas['HealthCheck']
+export type TrafficStatsResponse = ApiSchemas['TrafficStatsResponse']
+export type TrafficStatsResetRequest = ApiSchemas['TrafficStatsResetRequest']
+export type SetupStatusResponse = ApiSchemas['SetupStatusResponse']
+export type TaskResponse = ApiSchemas['TaskResponse']
+export type GenericPayloadResponse = ApiSchemas['GenericPayloadResponse']
+
+export type TelemetryRange = '10m' | '24h' | '7d'
 
 export function fetchOverview(): Promise<OverviewResponse> {
   return useApiClient().get<OverviewResponse>('/overview')
 }
 
-export function fetchOverviewTelemetry(): Promise<TelemetryHistoryResponse> {
-  return useApiClient().get<TelemetryHistoryResponse>('/overview/telemetry')
+export function fetchOverviewTelemetry(range: TelemetryRange = '10m'): Promise<TelemetryHistoryResponse> {
+  return useApiClient().get<TelemetryHistoryResponse>('/overview/telemetry', {
+    query: { range },
+  })
+}
+
+export function fetchTrafficStats(): Promise<TrafficStatsResponse> {
+  return useApiClient().get<TrafficStatsResponse>('/traffic/stats')
+}
+
+export function resetTrafficStats(req: TrafficStatsResetRequest = { scope: 'all' }): Promise<TrafficStatsResponse> {
+  return useApiClient().post<TrafficStatsResponse>('/traffic/stats/reset', req, {
+    injectUnlock: true,
+  })
+}
+
+export function fetchNodeSetupStatus(): Promise<SetupStatusResponse> {
+  return useApiClient().get<SetupStatusResponse>('/setup/status', {
+    localOnly: true,
+  })
+}
+
+export function triggerRecovery(): Promise<GenericPayloadResponse> {
+  return useApiClient().post<GenericPayloadResponse>('/recovery', {}, {
+    injectUnlock: true,
+  })
+}
+
+export function restartService(name: string): Promise<TaskResponse> {
+  return useApiClient().post<TaskResponse>(
+    '/operations',
+    { operation: 'restart', service: name, confirm: name },
+    { injectUnlock: true },
+  )
 }

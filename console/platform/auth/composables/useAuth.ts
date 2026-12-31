@@ -1,5 +1,6 @@
 import {
   DEFAULT_VISUAL_SETTINGS,
+  isApiError,
   normalizeSupportedLocale,
   type components,
   type UserVisualSettings,
@@ -233,6 +234,19 @@ export function resolveStepUpPrompt(ticket: string | null): void {
   for (const resolve of waiters) {
     resolve(ticket)
   }
+}
+
+export function isTotpRequiredError(err: unknown): boolean {
+  if (!isApiError(err) || err.status !== 401) return false
+  const code = err.code?.toLowerCase() ?? ''
+  const msg = err.message?.toLowerCase() ?? ''
+  const detail = (err.params?.detail ?? '').toLowerCase()
+  return (
+    code === 'totp_required'
+    || detail === 'totp_required'
+    || msg === 'totp_required'
+    || msg.includes('totp_required')
+  )
 }
 
 export function useAuth() {
