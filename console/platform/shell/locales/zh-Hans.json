@@ -150,7 +150,7 @@
       "requestId": "请求追踪 ID"
     },
     "settings": {
-      "title": "设置",
+      "title": "界面偏好",
       "groupConsole": "控制台设置",
       "searchPlaceholder": "搜索设置...",
       "searchResults": "搜索结果（{count}）",

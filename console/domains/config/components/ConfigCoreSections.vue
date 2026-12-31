@@ -2,6 +2,7 @@
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkBadge,
+  DkBanner,
   DkButton,
   DkField,
   DkSettingGroup,
@@ -9,10 +10,12 @@ import {
   DkSwitch,
 } from '~/ui'
 import { computed } from 'vue'
+import { useRouter } from 'vue-router'
 import type { ConfigResponse } from '../api/configApi.ts'
 
 defineProps<{
   section: 'node' | 'ports' | 'transport' | 'tls'
+  builtinsMaterialized?: boolean
   isFieldProtected: (path: string) => boolean
   isFieldDirty: (path: string) => boolean
 }>()
@@ -24,6 +27,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useConsoleI18n()
+const router = useRouter()
 
 const aliasesText = computed({
   get: () => (draft.value.node.aliases ?? []).join(', '),
@@ -89,35 +93,67 @@ const aliasesText = computed({
         <DkField :model-value="String(draft.ports.https)" type="number" @update:model-value="v => { draft.ports.https = Number(v) || 443 }" />
       </div>
     </DkSettingRow>
-    <DkSettingRow :title="t('config.node.realityPortLabel')" :description="t('config.node.realityPortDesc')">
+    <DkSettingRow v-if="!builtinsMaterialized" :title="t('config.node.realityPortLabel')" :description="t('config.node.realityPortDesc')">
       <div class="nc-field-ctrl">
         <DkBadge v-if="isFieldProtected('ports.reality')" tone="warning" size="sm">{{ t('config.node.protectedBadge') }}</DkBadge>
         <DkField :model-value="String(draft.ports.reality)" type="number" @update:model-value="v => { draft.ports.reality = Number(v) || 8443 }" />
       </div>
     </DkSettingRow>
+    <DkBanner
+      v-else
+      tone="info"
+      :title="t('config.node.materializedNoticeTitle')"
+      :description="t('config.node.materializedNoticeDesc')"
+    >
+      <template #actions>
+        <DkButton variant="tonal" size="sm" icon="cable" @click="router.push('/access/inbounds')">
+          {{ t('config.node.openInboundsAction') }}
+        </DkButton>
+        <DkButton variant="text" size="sm" icon="globe" @click="router.push('/access/hosts')">
+          {{ t('config.node.openHostsAction') }}
+        </DkButton>
+      </template>
+    </DkBanner>
   </DkSettingGroup>
 
   <!-- 3. transport -->
   <DkSettingGroup v-else-if="section === 'transport'" icon="radio" :title="t('config.node.sec.transport')">
-    <DkSettingRow :title="t('config.node.field.xhttpPath')"><DkField v-model="draft.transport.xhttp.path" /></DkSettingRow>
-    <DkSettingRow :title="t('config.node.field.xhttpMode')"><DkField v-model="draft.transport.xhttp.mode" /></DkSettingRow>
-    <DkSettingRow :title="t('config.node.field.wsPath')"><DkField v-model="draft.transport.ws.path" /></DkSettingRow>
-    <DkSettingRow :title="t('config.node.field.realityPath')"><DkField v-model="draft.transport.reality.path" /></DkSettingRow>
-    <DkSettingRow :title="t('config.node.field.realityMode')"><DkField v-model="draft.transport.reality.mode" /></DkSettingRow>
-    <details class="nc-boundary-details">
-      <summary class="nc-boundary-details__summary">
-        {{ t('config.node.showHostBoundaryPaths') }}
-        <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
-      </summary>
-      <div class="nc-boundary-details__body">
-        <DkSettingRow :title="t('config.node.field.xhttpSocket')" :description="t('config.node.immutableBoundaryDesc')">
-          <DkField :model-value="draft.transport.xhttp.socket" readonly disabled />
-        </DkSettingRow>
-        <DkSettingRow :title="t('config.node.field.wsSocket')" :description="t('config.node.immutableBoundaryDesc')">
-          <DkField :model-value="draft.transport.ws.socket" readonly disabled />
-        </DkSettingRow>
-      </div>
-    </details>
+    <DkBanner
+      v-if="builtinsMaterialized"
+      tone="info"
+      :title="t('config.node.materializedNoticeTitle')"
+      :description="t('config.node.materializedNoticeDesc')"
+    >
+      <template #actions>
+        <DkButton variant="tonal" size="sm" icon="cable" @click="router.push('/access/inbounds')">
+          {{ t('config.node.openInboundsAction') }}
+        </DkButton>
+        <DkButton variant="text" size="sm" icon="globe" @click="router.push('/access/hosts')">
+          {{ t('config.node.openHostsAction') }}
+        </DkButton>
+      </template>
+    </DkBanner>
+    <template v-else>
+      <DkSettingRow :title="t('config.node.field.xhttpPath')"><DkField v-model="draft.transport.xhttp.path" /></DkSettingRow>
+      <DkSettingRow :title="t('config.node.field.xhttpMode')"><DkField v-model="draft.transport.xhttp.mode" /></DkSettingRow>
+      <DkSettingRow :title="t('config.node.field.wsPath')"><DkField v-model="draft.transport.ws.path" /></DkSettingRow>
+      <DkSettingRow :title="t('config.node.field.realityPath')"><DkField v-model="draft.transport.reality.path" /></DkSettingRow>
+      <DkSettingRow :title="t('config.node.field.realityMode')"><DkField v-model="draft.transport.reality.mode" /></DkSettingRow>
+      <details class="nc-boundary-details">
+        <summary class="nc-boundary-details__summary">
+          {{ t('config.node.showHostBoundaryPaths') }}
+          <DkBadge tone="neutral" size="sm">{{ t('config.node.immutableBadge') }}</DkBadge>
+        </summary>
+        <div class="nc-boundary-details__body">
+          <DkSettingRow :title="t('config.node.field.xhttpSocket')" :description="t('config.node.immutableBoundaryDesc')">
+            <DkField :model-value="draft.transport.xhttp.socket" readonly disabled />
+          </DkSettingRow>
+          <DkSettingRow :title="t('config.node.field.wsSocket')" :description="t('config.node.immutableBoundaryDesc')">
+            <DkField :model-value="draft.transport.ws.socket" readonly disabled />
+          </DkSettingRow>
+        </div>
+      </details>
+    </template>
   </DkSettingGroup>
 
   <!-- 4. tls -->

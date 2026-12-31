@@ -31,7 +31,7 @@ import {
   type DkVerticalTabItem,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import {
   applyNodeConfig,
   checkNodeConfig,
@@ -46,9 +46,8 @@ import {
 import ConfigAddonSections from '../../components/ConfigAddonSections.vue'
 import ConfigClientSections from '../../components/ConfigClientSections.vue'
 import ConfigCoreSections from '../../components/ConfigCoreSections.vue'
-import ConfigWorkspaceTabs, { type ConfigWorkspaceTab } from '../../components/ConfigWorkspaceTabs.vue'
+import ConfigWorkspaceTabs from '../../components/ConfigWorkspaceTabs.vue'
 import PresetDefaultsDialog from '../../components/PresetDefaultsDialog.vue'
-import WebServicesOverview from '../../components/WebServicesOverview.vue'
 
 type SectionId =
   | 'node'
@@ -92,6 +91,7 @@ const CLIENT_SECTIONS = new Set<SectionId>(['clients', 'vless', 'distribution', 
 
 const { t } = useConsoleI18n()
 const route = useRoute()
+const router = useRouter()
 const toast = useToast()
 const queryClient = useQueryClient()
 const jobTracker = useJobTracker()
@@ -120,31 +120,23 @@ const activeAddonSection = computed<AddonSectionId>(() =>
     ? (activeSection.value as AddonSectionId)
     : 'policy',
 )
-const hasExplicitSection = Boolean(route.query.section)
-const activeView = useRouteQueryState<'web' | 'editor' | 'diff' | 'revisions'>(
+const activeView = useRouteQueryState<'editor' | 'diff' | 'revisions'>(
   'view',
-  hasExplicitSection ? 'editor' : 'web',
+  'editor',
   {
-    allowed: ['web', 'editor', 'diff', 'revisions'],
+    allowed: ['editor', 'diff', 'revisions'],
   },
 )
 
-const activeWorkspaceTab = computed<ConfigWorkspaceTab>(() =>
-  activeView.value === 'web' ? 'web' : 'node',
+watch(
+  () => route.query.view,
+  (v) => {
+    if (v === 'web') {
+      void router.replace('/web/sites')
+    }
+  },
+  { immediate: true },
 )
-
-function onWorkspaceTabSelect(tab: ConfigWorkspaceTab) {
-  if (tab === 'web') {
-    activeView.value = 'web'
-  } else if (tab === 'node' && activeView.value === 'web') {
-    activeView.value = 'editor'
-  }
-}
-
-function jumpToEditorSection(sec: SectionId) {
-  activeSection.value = sec
-  activeView.value = 'editor'
-}
 
 const searchQuery = ref('')
 const categoryFilter = ref<'all' | 'core' | 'network' | 'clients' | 'addons'>('all')
@@ -367,6 +359,10 @@ const weightTotal = computed(() => {
   )
 })
 
+const builtinsMaterialized = computed(() =>
+  Boolean(draft.value?.management?.materialized_builtins),
+)
+
 function toggleOptionalBlock(block: 'vless' | 'cn_warp' | 'web_services' | 'distribution' | 'auth_portal', enable: boolean) {
   if (!draft.value) return
   if (block === 'cn_warp') {
@@ -381,7 +377,7 @@ function toggleOptionalBlock(block: 'vless' | 'cn_warp' | 'web_services' | 'dist
         routing_table: 5271,
         rule_priority: 15271,
         socket_mark: 5271,
-        geodata_dir: '/var/lib/nodectl-geodata/202612290344',
+        geodata_dir: baseline.value?.cn_warp?.geodata_dir || '/var/lib/nodectl-geodata',
       }
     } else {
       draft.value.cn_warp = null
@@ -424,10 +420,6 @@ function ensurePolicyBlock() {
 
 async function onPreview() {
   if (!draft.value) return
-  if (weightTotal.value !== 100) {
-    toast.warning(t('config.node.weightTotalWarning', { total: weightTotal.value }))
-    return
-  }
   busy.value = true
   try {
     const snapshot = JSON.stringify(draft.value)
@@ -560,6 +552,8 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
       </DkButton>
     </template>
 
+    <ConfigWorkspaceTabs active="node" />
+
     <DkAsyncBoundary
       :loading="query.isPending.value || query.isFetching.value"
       :has-data="Boolean(draft)"
@@ -570,11 +564,6 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
       @retry="query.refetch()"
     >
       <div v-if="draft" class="nc-config-workbench">
-        <ConfigWorkspaceTabs
-          :active="activeWorkspaceTab"
-          @select="onWorkspaceTabSelect"
-        />
-
         <HighSecSessionBanner />
 
         <DkBanner
@@ -584,201 +573,193 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
           :description="t('config.node.staleRevisionBanner')"
         />
 
-        <!-- VIEW 0: FIRST-CLASS 443 CAMOUFLAGE & WEB SERVICES OVERVIEW -->
-        <WebServicesOverview
-          v-if="activeView === 'web'"
-          :draft="draft"
-          @toggle-web-services="en => toggleOptionalBlock('web_services', en)"
-          @open-section="sec => jumpToEditorSection(sec)"
-        />
-
-        <template v-else>
-          <div class="nc-view-toolbar">
-            <DkTabs v-model="activeView" :items="viewTabs" :label="t('config.node.title')" />
-            <div class="nc-view-toolbar__right">
-              <DkSegmentedControl
-                v-if="activeView === 'editor'"
-                v-model="editorMode"
-                name="config-editor-mode"
-                hide-label
-                :label="t('config.node.editorModeLabel')"
-                :options="modeOptions"
-              />
-            </div>
+        <div class="nc-view-toolbar">
+          <DkTabs v-model="activeView" :items="viewTabs" :label="t('config.node.title')" />
+          <div class="nc-view-toolbar__right">
+            <DkSegmentedControl
+              v-if="activeView === 'editor'"
+              v-model="editorMode"
+              name="config-editor-mode"
+              hide-label
+              :label="t('config.node.editorModeLabel')"
+              :options="modeOptions"
+            />
           </div>
+        </div>
 
-          <!-- VIEW 1: EDITOR (Master-Detail 13 sections OR Editable Raw JSON) -->
-          <template v-if="activeView === 'editor'">
-            <DkSettingGroup
-              v-if="editorMode === 'raw'"
-              icon="code"
-              :title="t('config.node.rawJsonLabel')"
-            >
-              <DkField
-                v-model="rawJsonText"
-                type="textarea"
-                :rows="22"
-                :aria-label="t('config.node.rawJsonLabel')"
-                class="nc-raw-textarea"
-              />
-              <div class="nc-inline-actions">
-                <DkButton variant="filled" size="sm" @click="applyRawJsonToDraft">
-                  {{ t('config.node.rawJsonApply') }}
-                </DkButton>
-              </div>
-            </DkSettingGroup>
-
-            <DkMasterDetailLayout
-              v-else
-              master-width="276px"
-              :master-aria-label="t('config.node.masterTitle')"
-              :master-title="t('config.node.masterTitle')"
-              :master-group-label="t('config.node.masterGroup')"
-              master-group-icon="sliders"
-            >
-              <template #master-header>
-                <div class="nc-master-controls">
-                  <DkField
-                    v-model="searchQuery"
-                    data-dk-search
-                    type="search"
-                    :placeholder="t('config.node.searchPlaceholder')"
-                  />
-                  <DkSegmentedControl
-                    v-model="categoryFilter"
-                    name="config-category-filter"
-                    hide-label
-                    :label="t('config.node.categoryFilterLabel')"
-                    :options="categoryOptions"
-                  />
-                </div>
-              </template>
-
-              <template #master>
-                <div class="nc-nav-groups">
-                  <div v-if="commonNavItems.length > 0" class="nc-nav-group">
-                    <div class="nc-nav-group__header">
-                      {{ t('config.node.navGroupCommon') }}
-                    </div>
-                    <DkVerticalTabs
-                      :model-value="activeSection"
-                      :items="commonNavItems"
-                      :label="t('config.node.navGroupCommon')"
-                      @update:model-value="(val: string) => { activeSection = val as SectionId }"
-                    />
-                  </div>
-                  <div v-if="advancedNavItems.length > 0" class="nc-nav-group">
-                    <div class="nc-nav-group__header">
-                      {{ t('config.node.navGroupAdvanced') }}
-                    </div>
-                    <DkVerticalTabs
-                      :model-value="activeSection"
-                      :items="advancedNavItems"
-                      :label="t('config.node.navGroupAdvanced')"
-                      @update:model-value="(val: string) => { activeSection = val as SectionId }"
-                    />
-                  </div>
-                </div>
-              </template>
-
-              <template #detail>
-                <ConfigCoreSections
-                  v-if="activeCoreSection"
-                  v-model:draft="draft"
-                  :section="activeCoreSection"
-                  :is-field-protected="isFieldProtected"
-                  :is-field-dirty="isFieldDirty"
-                  @reset-field="resetField"
-                />
-                <ConfigClientSections
-                  v-else-if="activeClientSection"
-                  v-model:draft="draft"
-                  :section="activeClientSection"
-                  :weight-total="weightTotal"
-                  @toggle-optional="(b, en) => toggleOptionalBlock(b, en)"
-                />
-                <ConfigAddonSections
-                  v-else
-                  v-model:draft="draft"
-                  :section="activeAddonSection"
-                  :fallback-policy="query.data.value?.policy"
-                  @toggle-optional="(b, en) => toggleOptionalBlock(b, en)"
-                  @ensure-policy="ensurePolicyBlock"
-                />
-              </template>
-            </DkMasterDetailLayout>
-          </template>
-
-          <!-- VIEW 2: CHANGES & DIFF -->
+        <!-- VIEW 1: EDITOR (Master-Detail 13 sections OR Editable Raw JSON) -->
+        <template v-if="activeView === 'editor'">
           <DkSettingGroup
-            v-else-if="activeView === 'diff'"
-            icon="git-branch"
-            :title="previewResult ? t('config.node.planReadyTitle', { count: previewResult.changes.length }) : t('config.node.viewDiff')"
+            v-if="editorMode === 'raw'"
+            icon="code"
+            :title="t('config.node.rawJsonLabel')"
           >
-            <template #actions>
-              <DkButton variant="tonal" size="sm" :disabled="!previewResult || busy" @click="onPreflightCheck">
-                {{ t('config.node.checkButton') }}
+            <DkField
+              v-model="rawJsonText"
+              type="textarea"
+              :rows="22"
+              :aria-label="t('config.node.rawJsonLabel')"
+              class="nc-raw-textarea"
+            />
+            <div class="nc-inline-actions">
+              <DkButton variant="filled" size="sm" @click="applyRawJsonToDraft">
+                {{ t('config.node.rawJsonApply') }}
+              </DkButton>
+            </div>
+          </DkSettingGroup>
+
+          <DkMasterDetailLayout
+            v-else
+            master-width="276px"
+            :master-aria-label="t('config.node.masterTitle')"
+            :master-title="t('config.node.masterTitle')"
+            :master-group-label="t('config.node.masterGroup')"
+            master-group-icon="sliders"
+          >
+            <template #master-header>
+              <div class="nc-master-controls">
+                <DkField
+                  v-model="searchQuery"
+                  data-dk-search
+                  type="search"
+                  :placeholder="t('config.node.searchPlaceholder')"
+                />
+                <DkSegmentedControl
+                  v-model="categoryFilter"
+                  name="config-category-filter"
+                  hide-label
+                  :label="t('config.node.categoryFilterLabel')"
+                  :options="categoryOptions"
+                />
+              </div>
+            </template>
+
+            <template #master>
+              <div class="nc-nav-groups">
+                <div v-if="commonNavItems.length > 0" class="nc-nav-group">
+                  <div class="nc-nav-group__header">
+                    {{ t('config.node.navGroupCommon') }}
+                  </div>
+                  <DkVerticalTabs
+                    :model-value="activeSection"
+                    :items="commonNavItems"
+                    :label="t('config.node.navGroupCommon')"
+                    @update:model-value="(val: string) => { activeSection = val as SectionId }"
+                  />
+                </div>
+                <div v-if="advancedNavItems.length > 0" class="nc-nav-group">
+                  <div class="nc-nav-group__header">
+                    {{ t('config.node.navGroupAdvanced') }}
+                  </div>
+                  <DkVerticalTabs
+                    :model-value="activeSection"
+                    :items="advancedNavItems"
+                    :label="t('config.node.navGroupAdvanced')"
+                    @update:model-value="(val: string) => { activeSection = val as SectionId }"
+                  />
+                </div>
+              </div>
+            </template>
+
+            <template #detail>
+              <ConfigCoreSections
+                v-if="activeCoreSection"
+                v-model:draft="draft"
+                :section="activeCoreSection"
+                :builtins-materialized="builtinsMaterialized"
+                :is-field-protected="isFieldProtected"
+                :is-field-dirty="isFieldDirty"
+                @reset-field="resetField"
+              />
+              <ConfigClientSections
+                v-else-if="activeClientSection"
+                v-model:draft="draft"
+                :section="activeClientSection"
+                :builtins-materialized="builtinsMaterialized"
+                :weight-total="weightTotal"
+                @toggle-optional="(b, en) => toggleOptionalBlock(b, en)"
+              />
+              <ConfigAddonSections
+                v-else
+                v-model:draft="draft"
+                :section="activeAddonSection"
+                :fallback-policy="query.data.value?.policy"
+                @toggle-optional="(b, en) => toggleOptionalBlock(b, en)"
+                @ensure-policy="ensurePolicyBlock"
+              />
+            </template>
+          </DkMasterDetailLayout>
+        </template>
+
+        <!-- VIEW 2: CHANGES & DIFF -->
+        <DkSettingGroup
+          v-else-if="activeView === 'diff'"
+          icon="git-branch"
+          :title="previewResult ? t('config.node.planReadyTitle', { count: previewResult.changes.length }) : t('config.node.viewDiff')"
+        >
+          <template #actions>
+            <DkButton variant="tonal" size="sm" :disabled="!previewResult || busy" @click="onPreflightCheck">
+              {{ t('config.node.checkButton') }}
+            </DkButton>
+          </template>
+          <DkDataTable
+            :rows="previewResult ? previewResult.changes.map(c => ({ field: c.field, before: JSON.stringify(c.before), after: JSON.stringify(c.after), protected: c.protected })) : localDiffs"
+            :columns="diffColumns"
+            row-key="field"
+            :empty-title="t('config.node.noFieldDiff')"
+          >
+            <template #cell-field="{ row }">
+              <DkText as="code" variant="mono" class="nc-mono-break">{{ row.field }}</DkText>
+            </template>
+            <template #cell-before="{ row }">
+              <DkText as="code" variant="mono" tone="muted" class="nc-mono-break">{{ row.before }}</DkText>
+            </template>
+            <template #cell-after="{ row }">
+              <DkText as="code" variant="mono" class="nc-mono-break">{{ row.after }}</DkText>
+            </template>
+            <template #cell-protected="{ row }">
+              <DkBadge :tone="row.protected ? 'warning' : 'success'" size="sm">
+                {{ row.protected ? t('config.node.protectedBadge') : t('config.node.safeBadge') }}
+              </DkBadge>
+            </template>
+          </DkDataTable>
+        </DkSettingGroup>
+
+        <!-- VIEW 3: REVISIONS & ROLLBACK -->
+        <DkSettingGroup
+          v-else
+          icon="archive"
+          :title="t('config.node.revisionsTitle')"
+          :description="t('config.node.revisionsDesc')"
+        >
+          <DkDataTable
+            :rows="revisionsQ.data.value?.revisions ?? []"
+            :columns="revisionColumns"
+            row-key="id"
+            :loading="revisionsQ.isFetching.value"
+            :empty-title="t('config.node.revisionsEmptyTitle')"
+          >
+            <template #cell-id="{ row }">
+              <DkText as="code" variant="mono">{{ row.id }}</DkText>
+            </template>
+            <template #cell-status="{ row }">
+              <DkBadge v-if="row.current" tone="success" size="sm">{{ t('config.node.revCurrent') }}</DkBadge>
+              <DkBadge v-else-if="row.previous" tone="info" size="sm">{{ t('config.node.revPrevious') }}</DkBadge>
+              <span v-else>—</span>
+            </template>
+            <template #cell-actions="{ row }">
+              <DkButton
+                v-if="!row.current"
+                variant="tonal"
+                size="sm"
+                icon="rotate-ccw"
+                @click="rollbackTarget = row"
+              >
+                {{ t('config.node.revRollback') }}
               </DkButton>
             </template>
-            <DkDataTable
-              :rows="previewResult ? previewResult.changes.map(c => ({ field: c.field, before: JSON.stringify(c.before), after: JSON.stringify(c.after), protected: c.protected })) : localDiffs"
-              :columns="diffColumns"
-              row-key="field"
-              :empty-title="t('config.node.noFieldDiff')"
-            >
-              <template #cell-field="{ row }">
-                <DkText as="code" variant="mono" class="nc-mono-break">{{ row.field }}</DkText>
-              </template>
-              <template #cell-before="{ row }">
-                <DkText as="code" variant="mono" tone="muted" class="nc-mono-break">{{ row.before }}</DkText>
-              </template>
-              <template #cell-after="{ row }">
-                <DkText as="code" variant="mono" class="nc-mono-break">{{ row.after }}</DkText>
-              </template>
-              <template #cell-protected="{ row }">
-                <DkBadge :tone="row.protected ? 'warning' : 'success'" size="sm">
-                  {{ row.protected ? t('config.node.protectedBadge') : t('config.node.safeBadge') }}
-                </DkBadge>
-              </template>
-            </DkDataTable>
-          </DkSettingGroup>
-
-          <!-- VIEW 3: REVISIONS & ROLLBACK -->
-          <DkSettingGroup
-            v-else
-            icon="archive"
-            :title="t('config.node.revisionsTitle')"
-            :description="t('config.node.revisionsDesc')"
-          >
-            <DkDataTable
-              :rows="revisionsQ.data.value?.revisions ?? []"
-              :columns="revisionColumns"
-              row-key="id"
-              :loading="revisionsQ.isFetching.value"
-              :empty-title="t('config.node.revisionsEmptyTitle')"
-            >
-              <template #cell-id="{ row }">
-                <DkText as="code" variant="mono">{{ row.id }}</DkText>
-              </template>
-              <template #cell-status="{ row }">
-                <DkBadge v-if="row.current" tone="success" size="sm">{{ t('config.node.revCurrent') }}</DkBadge>
-                <DkBadge v-else-if="row.previous" tone="info" size="sm">{{ t('config.node.revPrevious') }}</DkBadge>
-                <span v-else>—</span>
-              </template>
-              <template #cell-actions="{ row }">
-                <DkButton
-                  v-if="!row.current"
-                  variant="tonal"
-                  size="sm"
-                  icon="rotate-ccw"
-                  @click="rollbackTarget = row"
-                >
-                  {{ t('config.node.revRollback') }}
-                </DkButton>
-              </template>
-            </DkDataTable>
-          </DkSettingGroup>
-        </template>
+          </DkDataTable>
+        </DkSettingGroup>
 
         <DkStickyActionBar :visible="isDirty || Boolean(previewResult)">
           <template #summary>

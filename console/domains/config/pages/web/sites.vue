@@ -50,6 +50,7 @@ import {
   type NginxTestResponse,
   type RouteConflict,
 } from '../../api/nginxApi.ts'
+import ConfigWorkspaceTabs from '../../components/ConfigWorkspaceTabs.vue'
 import SiteEditorDrawer from '../../components/SiteEditorDrawer.vue'
 import TlsCertTab from '../../components/TlsCertTab.vue'
 
@@ -441,12 +442,6 @@ function refreshAll() {
 <template>
   <DkWorkPage wide :title="t('config.nginx.title')" :description="t('config.nginx.description')">
     <template #actions>
-      <DkButton variant="text" size="sm" icon="sliders" @click="router.push('/config/node?view=editor')">
-        {{ t('config.nginx.openNodeConfig') }}
-      </DkButton>
-      <DkButton variant="text" size="sm" icon="sparkles" @click="router.push('/config/presets')">
-        {{ t('config.nginx.openPresets') }}
-      </DkButton>
       <DkButton
         variant="tonal"
         size="sm"
@@ -467,6 +462,8 @@ function refreshAll() {
         {{ t('config.common.refresh') }}
       </DkButton>
     </template>
+
+    <ConfigWorkspaceTabs active="web" />
 
     <DkAsyncBoundary
       :loading="overviewQuery.isPending.value || overviewQuery.isFetching.value"

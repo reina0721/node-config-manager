@@ -277,7 +277,7 @@ async function confirmServiceAction() {
       :open="Boolean(pendingAction)"
       :title="actionDialogMeta.title"
       :description="actionDialogMeta.desc"
-      :confirm-keyword="pendingAction?.service ?? 'confirm'"
+      :confirm-keyword="pendingAction?.operation === 'stop' ? pendingAction.service : undefined"
       :require-reason="false"
       :confirm-label="actionDialogMeta.confirmLabel"
       :cancel-label="t('operations.common.cancel')"

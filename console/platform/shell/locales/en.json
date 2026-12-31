@@ -150,7 +150,7 @@
       "requestId": "Request ID"
     },
     "settings": {
-      "title": "Settings",
+      "title": "UI Preferences",
       "groupConsole": "Console Settings",
       "searchPlaceholder": "Search settings...",
       "searchResults": "Search results ({count})",

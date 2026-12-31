@@ -52,6 +52,7 @@ const previewBusy = ref(false)
 
 const restoreTarget = ref<BackupSnapshotItem | null>(null)
 const restoreBusy = ref(false)
+const downloadingId = ref<string | null>(null)
 
 const recoveryOpen = ref(false)
 const recoveryBusy = ref(false)
@@ -104,6 +105,35 @@ async function onPreviewSnapshot(item: BackupSnapshotItem) {
     previewTarget.value = null
   } finally {
     previewBusy.value = false
+  }
+}
+
+async function onDownloadSnapshot(item: BackupSnapshotItem) {
+  downloadingId.value = item.id
+  try {
+    const preview = await previewBackupSnapshot(item.id)
+    const exportPayload = JSON.stringify(
+      {
+        snapshot: item,
+        changes: preview.changes,
+        diff: preview.diff,
+      },
+      null,
+      2,
+    )
+    const filename = `nodectl-snapshot-${item.id}.json`
+    const blob = new Blob([exportPayload], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    toast.success(t('operations.backups.downloadSuccessToast', { id: item.id }))
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    downloadingId.value = null
   }
 }
 
@@ -233,6 +263,15 @@ async function onConfirmRollback() {
             <div class="nc-row-actions">
               <DkButton variant="tonal" size="sm" icon="file-diff" @click="onPreviewSnapshot(item)">
                 {{ t('operations.backups.previewDiffAction') }}
+              </DkButton>
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="download"
+                :loading="downloadingId === item.id"
+                @click="onDownloadSnapshot(item)"
+              >
+                {{ t('operations.backups.downloadAction') }}
               </DkButton>
               <DkButton variant="text" size="sm" icon="rotate-ccw" @click="restoreTarget = item">
                 {{ t('operations.backups.restoreAction') }}
