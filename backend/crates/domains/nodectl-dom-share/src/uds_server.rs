@@ -11,13 +11,18 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use nodectl_contracts::{
     catalogue::{Protocol, adapt_legacy_v1_to_catalogue},
-    ports::{EnrolledClientView, EnrollmentPort, ProxyClientLookupPort},
+    ports::{EnrolledClientView, EnrollmentPort, ProxyClientLookupPort, SubscriptionClientView},
 };
 use nodectl_http::{BlockingPool, error_response};
 use nodectl_kernel::{DomainError, ErrorCode, ShutdownCoordinator};
 use nodectl_render::{
-    ShareClientIdentity, compile_host_share_links, mihomo_proxies_yaml, mihomo_weighted_yaml,
-    render_profiles,
+    ShareClientIdentity,
+    client_export::{
+        mihomo_proxies_yaml_for_client, mihomo_weighted_yaml_for_client,
+        singbox_config_doc_for_client, xray_profiles_for_client,
+    },
+    compile_host_share_links, mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles,
+    share_uri::compile_client_share_links,
 };
 use nodectl_sys_store::ReleaseStore;
 use serde::Deserialize;
@@ -82,12 +87,162 @@ fn negotiate_format_from_ua(user_agent: Option<&str>) -> &'static str {
     }
 }
 
+fn negotiate_direct_sub_format(user_agent: Option<&str>, accept: Option<&str>) -> &'static str {
+    let ua = user_agent.unwrap_or_default().to_ascii_lowercase();
+    let acc = accept.unwrap_or_default().to_ascii_lowercase();
+
+    if ua.contains("clash")
+        || ua.contains("mihomo")
+        || ua.contains("stash")
+        || ua.contains("flclash")
+        || ua.contains("verge")
+    {
+        return "mihomo-weighted";
+    }
+    if ua.contains("sing-box")
+        || ua.contains("singbox")
+        || ua.contains("sfa")
+        || ua.contains("sfi")
+        || ua.contains("hiddify")
+    {
+        return "singbox";
+    }
+    let is_proxy_ua = ua.contains("v2ray")
+        || ua.contains("shadowrocket")
+        || ua.contains("streisand")
+        || ua.contains("nekobox")
+        || ua.contains("nekoray")
+        || ua.contains("karing")
+        || ua.contains("loon")
+        || ua.contains("surge")
+        || ua.contains("quantumult")
+        || ua.contains("curl")
+        || ua.contains("wget");
+    if !is_proxy_ua && acc.contains("text/html") {
+        return "html";
+    }
+    "base64"
+}
+
 fn format_subscription_userinfo(view: &EnrolledClientView) -> String {
     let total = view.quota_bytes.unwrap_or(0);
     let expire = view.expires_at.map_or(0i64, |ts| ts as i64);
     format!(
         "upload={}; download={}; total={}; expire={}",
         view.used_up_bytes, view.used_down_bytes, total, expire
+    )
+}
+
+fn format_direct_subscription_userinfo(view: &SubscriptionClientView) -> String {
+    let total = view.quota_bytes.unwrap_or(0);
+    let expire = view.expires_at.unwrap_or(0);
+    format!(
+        "upload={}; download={}; total={}; expire={}",
+        view.used_up_bytes, view.used_down_bytes, total, expire
+    )
+}
+
+fn sanitize_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches(|c| c == '.' || c == '_');
+    if trimmed.is_empty() {
+        "subscription".to_owned()
+    } else {
+        trimmed.chars().take(64).collect()
+    }
+}
+
+fn escape_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn format_bytes_human(bytes: u64) -> String {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const KIB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.2} GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.2} MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1} KiB", b / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn render_direct_sub_html(
+    client: &SubscriptionClientView,
+    sub_id: &str,
+    uris: &[String],
+) -> String {
+    let safe_name = escape_html(&client.name);
+    let safe_sub_id = escape_html(sub_id);
+    let used_up = format_bytes_human(client.used_up_bytes);
+    let used_down = format_bytes_human(client.used_down_bytes);
+    let quota_str = match client.quota_bytes {
+        Some(q) if q > 0 => format_bytes_human(q),
+        _ => "Unlimited".to_owned(),
+    };
+    let expire_str = match client.expires_at {
+        Some(ts) if ts > 0 => format!("Unix {ts}"),
+        _ => "Never".to_owned(),
+    };
+    let links_block = escape_html(&uris.join("\n"));
+
+    format!(
+        "<!doctype html>\n\
+<html lang=\"en\">\n\
+<head>\n\
+<meta charset=\"utf-8\">\n\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+<title>{safe_name} - Subscription</title>\n\
+<style>\n\
+body{{font-family:system-ui,-apple-system,sans-serif;max-width:760px;margin:2rem auto;padding:0 1rem;color:#111;background:#fafafa}}\n\
+.card{{background:#fff;border:1px solid #e5e7eb;border-radius:10px;padding:1.25rem;margin-bottom:1rem}}\n\
+.links a{{display:inline-block;margin:0 .5rem .5rem 0;padding:.45rem .8rem;border-radius:6px;background:#111;color:#fff;text-decoration:none;font-size:.9rem}}\n\
+pre{{background:#f3f4f6;padding:.75rem;border-radius:6px;overflow-x:auto;font-size:.82rem;white-space:pre-wrap;word-break:break-all}}\n\
+</style>\n\
+</head>\n\
+<body>\n\
+<div class=\"card\">\n\
+<h1>{safe_name}</h1>\n\
+<p>Upload: {used_up} &middot; Download: {used_down} &middot; Quota: {quota_str} &middot; Expire: {expire_str}</p>\n\
+<div class=\"links\">\n\
+<a href=\"/nodes/sub/{safe_sub_id}?format=mihomo-weighted\">Clash / Mihomo (YAML)</a>\n\
+<a href=\"/nodes/sub/{safe_sub_id}?format=singbox\">sing-box (JSON)</a>\n\
+<a href=\"/nodes/sub/{safe_sub_id}?format=base64\">v2rayN / Shadowrocket (Base64)</a>\n\
+<a href=\"/nodes/sub/{safe_sub_id}?format=xray\">Xray (JSON)</a>\n\
+</div>\n\
+</div>\n\
+<div class=\"card\">\n\
+<h2>Share URIs ({count})</h2>\n\
+<pre>{links_block}</pre>\n\
+</div>\n\
+</body>\n\
+</html>\n",
+        count = uris.len()
     )
 }
 
@@ -386,6 +541,192 @@ async fn handle_sub(
     render_subscription_response(state, headers, "auto".to_owned(), query).await
 }
 
+#[derive(Deserialize, Default)]
+struct DirectSubQuery {
+    #[serde(default)]
+    format: Option<String>,
+}
+
+async fn render_direct_sub_response(
+    state: Arc<SharePortalState>,
+    headers: HeaderMap,
+    sub_id: String,
+    explicit_format: Option<String>,
+) -> Response {
+    let user_agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let accept = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let effective_format = explicit_format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| {
+            negotiate_direct_sub_format(user_agent.as_deref(), accept.as_deref()).to_owned()
+        });
+
+    let store = state.store.clone();
+    let clients = state.clients.clone();
+    let sub_id_clean = sub_id.trim().to_owned();
+
+    let res = state
+        .blocking
+        .run(move || {
+            check_clean_release(&store)?;
+            let lookup = clients.as_ref().ok_or_else(|| {
+                DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "proxy-access client lookup is unavailable",
+                )
+            })?;
+            let client = lookup.get_client_by_sub_id(&sub_id_clean)?.ok_or_else(|| {
+                DomainError::new(ErrorCode::NotFound, "subscription not found")
+            })?;
+            if !client.active || !client.enabled {
+                return Err(DomainError::new(
+                    ErrorCode::Forbidden,
+                    "subscription is disabled, expired, or over quota",
+                ));
+            }
+            let validated = store.load_validated_inputs()?;
+            let cfg = validated.config();
+            let secrets = validated.secrets();
+
+            let collect_uris = || -> Result<Vec<String>, DomainError> {
+                let mut uris: Vec<String> = compile_client_share_links(cfg, secrets, &client, false)?
+                    .into_iter()
+                    .map(|link| link.uri)
+                    .collect();
+                for ext in &client.external_links {
+                    let trimmed = ext.trim();
+                    if !trimmed.is_empty() {
+                        uris.push(trimmed.to_owned());
+                    }
+                }
+                Ok(uris)
+            };
+
+            let (ct, body, ext_opt): (&'static str, String, Option<&'static str>) =
+                match effective_format.as_str() {
+                    "base64" | "v2ray" | "links" => {
+                        let uris = collect_uris()?;
+                        let encoded = BASE64_STANDARD.encode(uris.join("\n").as_bytes());
+                        ("text/plain; charset=utf-8", encoded, Some("txt"))
+                    }
+                    "mihomo" => {
+                        let bytes = mihomo_proxies_yaml_for_client(cfg, secrets, &client)?;
+                        let body = String::from_utf8(bytes).map_err(|e| {
+                            DomainError::new(ErrorCode::Internal, "decode mihomo YAML")
+                                .with_source(e)
+                        })?;
+                        ("application/yaml; charset=utf-8", body, Some("yaml"))
+                    }
+                    "mihomo-weighted" => {
+                        let bytes = mihomo_weighted_yaml_for_client(cfg, secrets, &client, None)?;
+                        let body = String::from_utf8(bytes).map_err(|e| {
+                            DomainError::new(ErrorCode::Internal, "decode mihomo weighted YAML")
+                                .with_source(e)
+                        })?;
+                        ("application/yaml; charset=utf-8", body, Some("yaml"))
+                    }
+                    "singbox" | "sing-box" => {
+                        let doc = singbox_config_doc_for_client(cfg, secrets, &client)?;
+                        let body = serde_json::to_string_pretty(&doc).map_err(|e| {
+                            DomainError::new(ErrorCode::Internal, "encode sing-box JSON")
+                                .with_source(e)
+                        })?;
+                        ("application/json; charset=utf-8", body, Some("json"))
+                    }
+                    "xray" => {
+                        let doc = xray_profiles_for_client(cfg, secrets, &client)?;
+                        let body = serde_json::to_string_pretty(&doc).map_err(|e| {
+                            DomainError::new(ErrorCode::Internal, "encode xray JSON").with_source(e)
+                        })?;
+                        ("application/json; charset=utf-8", body, Some("json"))
+                    }
+                    "html" => {
+                        let uris = collect_uris()?;
+                        let html = render_direct_sub_html(&client, &sub_id_clean, &uris);
+                        ("text/html; charset=utf-8", html, None)
+                    }
+                    other => {
+                        return Err(DomainError::validation(format!(
+                            "unsupported subscription format `{other}`"
+                        )));
+                    }
+                };
+
+            let userinfo = format_direct_subscription_userinfo(&client);
+            let title = format!("base64:{}", BASE64_STANDARD.encode(client.name.as_bytes()));
+            let disposition = ext_opt.map(|ext| {
+                format!(
+                    "attachment; filename=\"{}.{ext}\"",
+                    sanitize_filename(&client.name)
+                )
+            });
+            Ok((ct, body, userinfo, title, disposition, ext_opt.is_none()))
+        })
+        .await;
+
+    match res {
+        Ok((ct, body, userinfo, title, disposition, is_html)) => {
+            let mut resp = (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, ct),
+                    (header::CACHE_CONTROL, "no-store"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                body,
+            )
+                .into_response();
+            let hdrs = resp.headers_mut();
+            if let Ok(val) = HeaderValue::from_str(&userinfo) {
+                hdrs.insert(HeaderName::from_static("subscription-userinfo"), val);
+            }
+            hdrs.insert(
+                HeaderName::from_static("profile-update-interval"),
+                HeaderValue::from_static("12"),
+            );
+            if let Ok(val) = HeaderValue::from_str(&title) {
+                hdrs.insert(HeaderName::from_static("profile-title"), val);
+            }
+            if let Some(disp) = disposition
+                && let Ok(val) = HeaderValue::from_str(&disp)
+            {
+                hdrs.insert(header::CONTENT_DISPOSITION, val);
+            }
+            if is_html {
+                hdrs.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+            }
+            resp
+        }
+        Err(err) => error_response(err),
+    }
+}
+
+async fn handle_direct_sub(
+    State(state): State<Arc<SharePortalState>>,
+    headers: HeaderMap,
+    Path(sub_id): Path<String>,
+    Query(query): Query<DirectSubQuery>,
+) -> Response {
+    render_direct_sub_response(state, headers, sub_id, query.format).await
+}
+
+async fn handle_direct_sub_with_format(
+    State(state): State<Arc<SharePortalState>>,
+    headers: HeaderMap,
+    Path((sub_id, format)): Path<(String, String)>,
+) -> Response {
+    render_direct_sub_response(state, headers, sub_id, Some(format)).await
+}
+
 #[derive(Deserialize)]
 struct ClaimAuthRequest {
     request: Uuid,
@@ -446,6 +787,11 @@ pub fn build_share_router(state: Arc<SharePortalState>) -> Router {
             get(|| async { portal_asset(SHARE_CLAIM_JS, "application/javascript; charset=utf-8") }),
         )
         .route("/nodes/sub", get(handle_sub))
+        .route("/nodes/sub/{sub_id}", get(handle_direct_sub))
+        .route(
+            "/nodes/sub/{sub_id}/{format}",
+            get(handle_direct_sub_with_format),
+        )
         .route("/nodes/api/verify", post(handle_verify))
         .route("/nodes/api/profiles/{format}", get(handle_profile))
         .route("/nodes/claim/authenticate", post(handle_claim_auth))
@@ -464,6 +810,7 @@ mod tests {
 
     struct StubClients {
         items: BTreeMap<Uuid, EnrolledClientView>,
+        sub_clients: BTreeMap<String, SubscriptionClientView>,
     }
 
     impl ProxyClientLookupPort for StubClients {
@@ -473,6 +820,13 @@ mod tests {
 
         fn get_client(&self, device_id: Uuid) -> Result<Option<EnrolledClientView>, DomainError> {
             Ok(self.items.get(&device_id).cloned())
+        }
+
+        fn get_client_by_sub_id(
+            &self,
+            sub_id: &str,
+        ) -> Result<Option<SubscriptionClientView>, DomainError> {
+            Ok(self.sub_clients.get(sub_id).cloned())
         }
     }
 
@@ -653,7 +1007,10 @@ mod tests {
         let state = Arc::new(SharePortalState {
             store,
             enrollment: None,
-            clients: Some(Arc::new(StubClients { items })),
+            clients: Some(Arc::new(StubClients {
+                items,
+                sub_clients: BTreeMap::new(),
+            })),
             shutdown: shutdown.clone(),
             blocking: BlockingPool::new(shutdown),
         });
@@ -729,6 +1086,372 @@ mod tests {
         )
         .await;
         assert_eq!(st, 403);
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn direct_sub_id_zero_header_auth_ua_negotiation_headers_and_external_links() {
+        use nodectl_contracts::ports::ProxyAuthMode;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, _token) = seed_store(&tmp);
+        // Revoke global distribution token to prove /nodes/sub/{sub_id} does NOT need it!
+        ShareDomain::revoke_token(&store).unwrap();
+
+        let active_uuid = Uuid::new_v4();
+        let mut sub_clients = BTreeMap::new();
+        sub_clients.insert(
+            "secret_sub_alice".to_owned(),
+            SubscriptionClientView {
+                account_id: Uuid::new_v4(),
+                name: "Alice Team".into(),
+                auth_mode: ProxyAuthMode::Direct,
+                uuid: active_uuid,
+                password: "alice-password".into(),
+                flow: Some("xtls-rprx-vision".into()),
+                sub_id: "secret_sub_alice".into(),
+                enabled: true,
+                active: true,
+                groups: Vec::new(),
+                inbounds: Vec::new(),
+                used_up_bytes: 1024,
+                used_down_bytes: 2048,
+                quota_bytes: Some(10_000_000),
+                expires_at: Some(1_950_000_000),
+                external_links: vec!["vless://ext-node@example.org:443#ExternalBackup".into()],
+            },
+        );
+        sub_clients.insert(
+            "disabled_sub".to_owned(),
+            SubscriptionClientView {
+                account_id: Uuid::new_v4(),
+                name: "Disabled".into(),
+                auth_mode: ProxyAuthMode::Direct,
+                uuid: Uuid::new_v4(),
+                password: "pw".into(),
+                flow: None,
+                sub_id: "disabled_sub".into(),
+                enabled: false,
+                active: true,
+                groups: Vec::new(),
+                inbounds: Vec::new(),
+                used_up_bytes: 0,
+                used_down_bytes: 0,
+                quota_bytes: None,
+                expires_at: None,
+                external_links: Vec::new(),
+            },
+        );
+        sub_clients.insert(
+            "overquota_sub".to_owned(),
+            SubscriptionClientView {
+                account_id: Uuid::new_v4(),
+                name: "OverQuota".into(),
+                auth_mode: ProxyAuthMode::Direct,
+                uuid: Uuid::new_v4(),
+                password: "pw".into(),
+                flow: None,
+                sub_id: "overquota_sub".into(),
+                enabled: true,
+                active: false,
+                groups: Vec::new(),
+                inbounds: Vec::new(),
+                used_up_bytes: 999,
+                used_down_bytes: 999,
+                quota_bytes: Some(100),
+                expires_at: None,
+                external_links: Vec::new(),
+            },
+        );
+
+        let shutdown = ShutdownCoordinator::new();
+        let state = Arc::new(SharePortalState {
+            store,
+            enrollment: None,
+            clients: Some(Arc::new(StubClients {
+                items: BTreeMap::new(),
+                sub_clients,
+            })),
+            shutdown: shutdown.clone(),
+            blocking: BlockingPool::new(shutdown),
+        });
+        let router = build_share_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        // 1. Unknown sub_id -> 404
+        let (st, _, _) = http_get(addr, "/nodes/sub/does_not_exist", &[]).await;
+        assert_eq!(st, 404);
+
+        // 2. Disabled or inactive client -> 403
+        let (st, _, _) = http_get(addr, "/nodes/sub/disabled_sub", &[]).await;
+        assert_eq!(st, 403);
+        let (st, _, _) = http_get(addr, "/nodes/sub/overquota_sub", &[]).await;
+        assert_eq!(st, 403);
+
+        let expected_title = format!("base64:{}", BASE64_STANDARD.encode(b"Alice Team"));
+
+        // 3. Clash Verge UA -> mihomo-weighted YAML + standard 3x-ui/Clash headers
+        let (st, hdrs, body) = http_get(
+            addr,
+            "/nodes/sub/secret_sub_alice",
+            &[("User-Agent", "Clash-Verge/2.0.1")],
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(hdrs["content-type"].starts_with("application/yaml"));
+        assert_eq!(
+            hdrs.get("subscription-userinfo").map(String::as_str),
+            Some("upload=1024; download=2048; total=10000000; expire=1950000000")
+        );
+        assert_eq!(
+            hdrs.get("profile-update-interval").map(String::as_str),
+            Some("12")
+        );
+        assert_eq!(
+            hdrs.get("profile-title").map(String::as_str),
+            Some(expected_title.as_str())
+        );
+        assert_eq!(
+            hdrs.get("content-disposition").map(String::as_str),
+            Some("attachment; filename=\"Alice_Team.yaml\"")
+        );
+        assert!(body.contains(&active_uuid.to_string()));
+
+        // 4. Hiddify / sing-box UA -> singbox JSON
+        let (st, hdrs, body) = http_get(
+            addr,
+            "/nodes/sub/secret_sub_alice",
+            &[("User-Agent", "HiddifyNext/2.1.0")],
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(hdrs["content-type"].starts_with("application/json"));
+        assert_eq!(
+            hdrs.get("content-disposition").map(String::as_str),
+            Some("attachment; filename=\"Alice_Team.json\"")
+        );
+        let sb: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(sb["outbounds"].as_array().unwrap().len() >= 3);
+
+        // 5. Browser Accept: text/html -> HTML preview (no Content-Disposition attachment)
+        let (st, hdrs, body) = http_get(
+            addr,
+            "/nodes/sub/secret_sub_alice",
+            &[
+                ("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"),
+                ("Accept", "text/html,application/xhtml+xml"),
+            ],
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(hdrs["content-type"].starts_with("text/html"));
+        assert!(hdrs.get("content-disposition").is_none());
+        assert!(body.contains("Alice Team"));
+        assert!(body.contains("ExternalBackup"));
+
+        // 6. Default (v2rayNG / curl) -> base64 including client.external_links
+        let (st, hdrs, body) = http_get(
+            addr,
+            "/nodes/sub/secret_sub_alice",
+            &[("User-Agent", "v2rayNG/1.8.23")],
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(hdrs["content-type"].starts_with("text/plain"));
+        assert_eq!(
+            hdrs.get("content-disposition").map(String::as_str),
+            Some("attachment; filename=\"Alice_Team.txt\"")
+        );
+        let decoded = String::from_utf8(BASE64_STANDARD.decode(body.trim()).unwrap()).unwrap();
+        assert!(decoded.contains(&active_uuid.to_string()));
+        assert!(decoded.contains("vless://ext-node@example.org:443#ExternalBackup"));
+
+        // 7. Path suffix /{format} overrides UA
+        let (st, hdrs, body) = http_get(
+            addr,
+            "/nodes/sub/secret_sub_alice/xray",
+            &[("User-Agent", "ClashMeta/1.18")],
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(hdrs["content-type"].starts_with("application/json"));
+        let xray: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(xray["client"], "Alice Team");
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn direct_sub_id_renders_standalone_inbounds_with_direct_host_fallback_and_ss2022_user_key()
+    {
+        use nodectl_contracts::{
+            catalogue::{
+                Catalogue, Inbound, Listener, Protocol, Security, Transport as CatTransport,
+                derive_ss2022_user_key,
+            },
+            ports::ProxyAuthMode,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, _) = seed_store(&tmp);
+        let (mut cfg, secrets) = store.load_raw_inputs().unwrap();
+
+        let ib_ss22 = Uuid::new_v4();
+        let ib_trojan = Uuid::new_v4();
+        let mut cat = Catalogue {
+            materialized_builtins: true,
+            ..Default::default()
+        };
+        cat.inbounds.insert(
+            ib_ss22,
+            Inbound {
+                remark: "standalone-ss22".into(),
+                protocol: Protocol::Shadowsocks2022,
+                path: String::new(),
+                port: 10446,
+                enabled: true,
+                transport: Some(CatTransport::Raw),
+                security: Some(Security::None),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: None,
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            },
+        );
+        cat.inbounds.insert(
+            ib_trojan,
+            Inbound {
+                remark: "standalone-trojan".into(),
+                protocol: Protocol::Trojan,
+                path: String::new(),
+                port: 10445,
+                enabled: true,
+                transport: Some(CatTransport::Raw),
+                security: Some(Security::Tls),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: None,
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            },
+        );
+        cfg.management = Some(cat);
+        let validated = nodectl_contracts::ValidatedConfig::try_new(cfg, secrets).unwrap();
+        store.save_inputs(&validated).unwrap();
+
+        let mut sub_clients = BTreeMap::new();
+        sub_clients.insert(
+            "scoped_ss22_only".to_owned(),
+            SubscriptionClientView {
+                account_id: Uuid::new_v4(),
+                name: "ScopedUser".into(),
+                auth_mode: ProxyAuthMode::Direct,
+                uuid: Uuid::new_v4(),
+                password: "user-ss22-pass".into(),
+                flow: None,
+                sub_id: "scoped_ss22_only".into(),
+                enabled: true,
+                active: true,
+                groups: Vec::new(),
+                inbounds: vec![ib_ss22],
+                used_up_bytes: 0,
+                used_down_bytes: 0,
+                quota_bytes: None,
+                expires_at: None,
+                external_links: Vec::new(),
+            },
+        );
+
+        let shutdown = ShutdownCoordinator::new();
+        let state = Arc::new(SharePortalState {
+            store,
+            enrollment: None,
+            clients: Some(Arc::new(StubClients {
+                items: BTreeMap::new(),
+                sub_clients,
+            })),
+            shutdown: shutdown.clone(),
+            blocking: BlockingPool::new(shutdown),
+        });
+        let router = build_share_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let expected_user_key =
+            derive_ss2022_user_key("user-ss22-pass", "2022-blake3-aes-128-gcm");
+
+        // sing-box includes only scoped standalone-ss22 via Direct Host fallback
+        let (st, _, body) = http_get(
+            addr,
+            "/nodes/sub/scoped_ss22_only",
+            &[("User-Agent", "sing-box 1.11.0")],
+        )
+        .await;
+        assert_eq!(st, 200);
+        let sb: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let outbounds = sb["outbounds"].as_array().unwrap();
+        let ss_ob = outbounds
+            .iter()
+            .find(|o| o["type"] == "shadowsocks")
+            .expect("must contain standalone SS-2022 outbound");
+        assert_eq!(ss_ob["tag"], "standalone-ss22");
+        assert!(
+            ss_ob["password"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!(":{expected_user_key}"))
+        );
+        assert!(
+            !outbounds.iter().any(|o| o["type"] == "trojan"),
+            "unbound trojan inbound must be excluded"
+        );
+
+        // mihomo-weighted YAML also contains standalone-ss22 and derived user key
+        let (st, _, body) = http_get(
+            addr,
+            "/nodes/sub/scoped_ss22_only/mihomo-weighted",
+            &[],
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(body.contains("standalone-ss22"));
+        assert!(body.contains(&expected_user_key));
+        assert!(!body.contains("standalone-trojan"));
 
         srv.abort();
     }
