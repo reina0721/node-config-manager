@@ -116,11 +116,11 @@ const resetCycleOptions = computed<DkSelectOption[]>(() => [
   { value: 'monthly', label: t('access.clients.editor.resetCycleMonthly') },
 ])
 
-const flowOptions: DkSelectOption[] = [
-  { value: 'none', label: 'none' },
+const flowOptions = computed<DkSelectOption[]>(() => [
+  { value: 'none', label: t('access.common.none') },
   { value: 'xtls-rprx-vision', label: 'xtls-rprx-vision' },
   { value: 'xtls-rprx-vision-udp443', label: 'xtls-rprx-vision-udp443' },
-]
+])
 
 function generateUuidV4(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -157,7 +157,7 @@ function unixToDateInput(ts?: number | null): string {
   if (!ts) return ''
   const d = new Date(ts * 1000)
   if (Number.isNaN(d.getTime())) return ''
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`
 }
 
 function dateInputToUnix(raw: string): number | null {
@@ -379,6 +379,7 @@ function onSubmit() {
         </div>
 
         <DkSwitch
+          v-if="isEdit"
           v-model="enabled"
           justify="between"
           :label="t('access.clients.editor.enabledLabel')"

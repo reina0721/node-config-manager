@@ -18,7 +18,7 @@ import {
   type DkSegmentOption,
   type DkSelectOption,
 } from '~/ui'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   fetchDeviceLinks,
   fetchShareLinks,
@@ -90,6 +90,10 @@ const activeQrUrl = computed(() => {
 
 let requestSeq = 0
 
+onBeforeUnmount(() => {
+  requestSeq += 1
+})
+
 async function loadLinks(targetId: string, deviceIdForShare?: string) {
   const seq = ++requestSeq
   if (!targetId || !props.open) {
@@ -102,11 +106,13 @@ async function loadLinks(targetId: string, deviceIdForShare?: string) {
   try {
     const shareReq = deviceIdForShare
       ? { device_id: deviceIdForShare, include_qr: false }
-      : {
-          inbounds: props.account?.inbounds?.length ? [...props.account.inbounds] : undefined,
-          group_id: props.account?.groups?.length === 1 ? props.account.groups[0] : undefined,
-          include_qr: false,
-        }
+      : isDirectAccount.value && props.account?.id
+        ? { device_id: props.account.id, include_qr: false }
+        : {
+            inbounds: props.account?.inbounds?.length ? [...props.account.inbounds] : undefined,
+            group_id: props.account?.groups?.length === 1 ? props.account.groups[0] : undefined,
+            include_qr: false,
+          }
     const [devRes, shareRes] = await Promise.all([
       fetchDeviceLinks(targetId),
       fetchShareLinks(shareReq).catch(() => null),
@@ -138,7 +144,7 @@ watch(
     }
     if (direct) {
       selectedDeviceId.value = ''
-      void loadLinks(accountId)
+      void loadLinks(accountId, accountId)
       return
     }
     const firstActive = activeDevices.value[0]?.id ?? ''

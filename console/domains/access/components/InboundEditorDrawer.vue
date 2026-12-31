@@ -725,18 +725,18 @@ function buildDefaultHostForInbound(inboundUuid: string, ib: Inbound): Host {
 }
 
 function buildSecretPatch(): InboundSecretPatch | null {
-  const clientUuid = generatedUuid.value.trim() || null
-  const password = generatedSsPassword.value.trim() || null
+  const clientUuid = isVless.value ? (generatedUuid.value.trim() || null) : null
+  const password = isShadowsocks.value ? (generatedSsPassword.value.trim() || null) : null
   const ssMethodVal = password && isShadowsocks.value ? ssMethod.value : null
-  const realityPriv = generatedRealityKeys.value?.privateKey.trim() || null
-  const realityShortId = generatedShortIds.value[0]?.trim() || null
-  const vlessEnc = generatedVlessEnc.value
+  const realityPriv = isReality.value ? (generatedRealityKeys.value?.privateKey.trim() || null) : null
+  const realityShortId = isReality.value ? (generatedShortIds.value[0]?.trim() || null) : null
+  const vlessEnc = isVless.value && generatedVlessEnc.value
     ? {
         encryption: generatedVlessEnc.value.encryption,
         decryption: generatedVlessEnc.value.decryption,
       }
     : null
-  const wgPriv = generatedWgKeys.value?.privateKey.trim() || null
+  const wgPriv = isWireguard.value ? (generatedWgKeys.value?.privateKey.trim() || null) : null
 
   if (!clientUuid && !password && !ssMethodVal && !realityPriv && !realityShortId && !vlessEnc && !wgPriv) {
     return null

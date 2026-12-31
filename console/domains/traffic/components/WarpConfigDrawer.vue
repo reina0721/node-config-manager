@@ -14,7 +14,7 @@ import {
   DkSwitch,
   useToast,
 } from '~/ui'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
   applyTrafficNodeConfig,
   fetchTrafficNodeConfig,
@@ -58,17 +58,30 @@ const drawerSubtitle = computed(() =>
     : t('traffic.egress.warpDrawer.warpSubtitle'),
 )
 
+let requestSeq = 0
+let alive = true
+
+onBeforeUnmount(() => {
+  alive = false
+  requestSeq += 1
+})
+
 async function loadConfig() {
+  const seq = ++requestSeq
   loading.value = true
   loadError.value = null
   try {
     const res = await fetchTrafficNodeConfig()
+    if (!alive || seq !== requestSeq || !props.open) return
     draft.value = JSON.parse(JSON.stringify(res.config)) as ConfigResponse['config']
   } catch (err) {
+    if (!alive || seq !== requestSeq || !props.open) return
     loadError.value = err instanceof Error ? err.message : t('traffic.common.commitFailed')
     reportApiErrorToast(err)
   } finally {
-    loading.value = false
+    if (alive && seq === requestSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -78,8 +91,11 @@ watch(
     if (isOpen) {
       void loadConfig()
     } else {
+      requestSeq += 1
       draft.value = null
       loadError.value = null
+      loading.value = false
+      saving.value = false
     }
   },
   { immediate: true },
@@ -105,14 +121,18 @@ function setCnWarpEnabled(nextEnabled: boolean) {
 
 async function onSaveAndApply() {
   if (!draft.value) return
+  const seq = ++requestSeq
   saving.value = true
   try {
     const preview = await previewTrafficNodeConfig({ config: draft.value })
+    if (!alive || seq !== requestSeq) return
     const task = await applyTrafficNodeConfig({
       plan: preview.plan,
       confirm: preview.plan,
     })
+    if (!alive || seq !== requestSeq) return
     const status = await jobTracker.pollJob(task.job, 1000, 180)
+    if (!alive || seq !== requestSeq) return
     if (status.ok === false) {
       const failedStep = status.steps?.find(s => s.status === 'failed')?.detail
       toast.error(
@@ -128,12 +148,16 @@ async function onSaveAndApply() {
       queryClient.invalidateQueries({ queryKey: ['nodectl', 'config'] }),
       queryClient.invalidateQueries({ queryKey: ['nodectl', 'overview'] }),
     ])
+    if (!alive || seq !== requestSeq) return
     emit('saved')
     emit('update:open', false)
   } catch (err) {
+    if (!alive || seq !== requestSeq) return
     reportApiErrorToast(err)
   } finally {
-    saving.value = false
+    if (alive && seq === requestSeq) {
+      saving.value = false
+    }
   }
 }
 </script>

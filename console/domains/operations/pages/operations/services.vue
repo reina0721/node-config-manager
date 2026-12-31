@@ -141,6 +141,8 @@ async function confirmServiceAction() {
     const task = await runOperation({ operation, service: name, confirm: name })
     pendingAction.value = null
     void jobTracker.pollJob(task.job)
+      .then(() => queryClient.invalidateQueries({ queryKey: ['nodectl', 'services'] }))
+      .catch(() => {})
     const toastKey =
       operation === 'start'
         ? 'operations.services.startSubmitted'

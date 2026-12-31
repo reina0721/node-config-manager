@@ -68,6 +68,7 @@ const props = withDefaults(
     clearFiltersLabel?: string
     rowActionLabel?: string
     selectable?: boolean
+    rowSelectable?: (row: T) => boolean
     selectAllLabel?: string
     selectRowLabel?: string
     selectedKeys?: readonly string[]
@@ -161,18 +162,27 @@ const tableMinWidth = computed(() => 'calc(' + [
 ].join(' + ') + ')')
 const selectedSet = computed(() => new Set(props.selectedKeys))
 
+function isRowSelectable(row: T): boolean {
+  return props.rowSelectable ? props.rowSelectable(row) : true
+}
+
+const selectableRows = computed(() =>
+  props.rows
+    .map((row, index) => ({ row, index, id: resolveRowId(row, index) }))
+    .filter(item => isRowSelectable(item.row)),
+)
+
 const allSelected = computed(
-  () => props.rows.length > 0 && props.rows.every((r, i) => selectedSet.value.has(resolveRowId(r, i))),
+  () => selectableRows.value.length > 0 && selectableRows.value.every(item => selectedSet.value.has(item.id)),
 )
 
 const someSelected = computed(
-  () => !allSelected.value && props.rows.some((r, i) => selectedSet.value.has(resolveRowId(r, i))),
+  () => !allSelected.value && selectableRows.value.some(item => selectedSet.value.has(item.id)),
 )
 
 function toggleAll(checked: boolean) {
   const next = new Set(props.selectedKeys)
-  props.rows.forEach((row, index) => {
-    const id = resolveRowId(row, index)
+  selectableRows.value.forEach(({ id }) => {
     if (checked) next.add(id)
     else next.delete(id)
   })
@@ -300,11 +310,13 @@ const renderedRows = computed(() => {
     if (!modelRow) return []
     const visibleCells = modelRow.getVisibleCells()
     const cellValues = props.columns.map((_, colIdx) => visibleCells[colIdx]?.getValue())
+    const rowCanSelect = isRowSelectable(modelRow.original)
     return [{
       vRow,
       id: modelRow.id,
       original: modelRow.original,
-      selected: selected.has(modelRow.id),
+      selectable: rowCanSelect,
+      selected: rowCanSelect && selected.has(modelRow.id),
       active: active === modelRow.id,
       cellValues,
     }]
@@ -442,7 +454,7 @@ function formatCellValue(val: unknown): string {
         <div v-if="rowActionLabel" class="dk-table__th dk-table__action-cell" role="columnheader" :aria-label="rowActionLabel" />
         <div v-if="selectable" class="dk-table__th dk-table__th--check" role="columnheader">
           <DkCheckbox
-            :disabled="!rows.length || isFailed"
+            :disabled="!selectableRows.length || isFailed"
             :aria-label="selectAllLabel ?? labels.selectAll"
             :model-value="allSelected"
             :indeterminate="someSelected"
@@ -588,6 +600,7 @@ function formatCellValue(val: unknown): string {
               @click.stop
             >
               <DkCheckbox
+                v-if="entry.selectable"
                 :aria-label="(selectRowLabel ?? labels.selectRow) + ' ' + entry.id"
                 :model-value="entry.selected"
                 @update:model-value="checked => toggleRow(entry.id, checked)"
