@@ -13,9 +13,11 @@ import {
   DkTonalRow,
   type DkSelectOption,
 } from '~/ui'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { KeygenKind, Security } from '../../api/accessApi.ts'
 import {
+  hasCustomTlsCert,
+  hasRealityLimits,
   TLS_ALPN_OPTIONS,
   TLS_CURVE_OPTIONS,
   type InboundSecurityDraft,
@@ -49,20 +51,29 @@ const { t } = useConsoleI18n()
 const showCustomCert = ref(false)
 const showRealityLimits = ref(false)
 
+watch(
+  () => draft.value,
+  (next) => {
+    showCustomCert.value = hasCustomTlsCert(next)
+    showRealityLimits.value = hasRealityLimits(next)
+  },
+  { immediate: true },
+)
+
 const isTls = computed(() => props.security === 'tls')
 const isReality = computed(() => props.security === 'reality')
 
-const xverOptions: DkSelectOption[] = [
-  { value: '0', label: '0 (Off)' },
+const xverOptions = computed<DkSelectOption[]>(() => [
+  { value: '0', label: t('access.inbounds.xverOffOption') },
   { value: '1', label: '1 (PROXY v1)' },
   { value: '2', label: '2 (PROXY v2)' },
-]
+])
 
-const tlsVersionOptions: DkSelectOption[] = [
-  { value: '', label: 'Default' },
+const tlsVersionOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('access.common.default') },
   { value: '1.2', label: 'TLS 1.2' },
   { value: '1.3', label: 'TLS 1.3' },
-]
+])
 
 function toggleArrayItem(arr: string[], item: string, checked: boolean): string[] {
   if (checked) return arr.includes(item) ? arr : [...arr, item]

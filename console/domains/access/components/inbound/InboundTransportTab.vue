@@ -10,10 +10,14 @@ import {
   DkSwitch,
   type DkSelectOption,
 } from '~/ui'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { CatalogueTransport, MkcpHeaderType } from '../../api/accessApi.ts'
 import InboundSockoptSection from './InboundSockoptSection.vue'
-import type { InboundTransportDraft } from './inboundFormModel.ts'
+import {
+  hasRawHttpHeader,
+  hasXmuxSettings,
+  type InboundTransportDraft,
+} from './inboundFormModel.ts'
 
 const props = defineProps<{
   transport: CatalogueTransport
@@ -37,6 +41,15 @@ const { t } = useConsoleI18n()
 const showRawHttpHeader = ref(false)
 const showXmux = ref(false)
 
+watch(
+  () => draft.value,
+  (next) => {
+    showRawHttpHeader.value = hasRawHttpHeader(next)
+    showXmux.value = hasXmuxSettings(next)
+  },
+  { immediate: true },
+)
+
 const isRaw = computed(() => props.transport === 'raw')
 const isXhttp = computed(() => props.transport === 'xhttp')
 const isWs = computed(() => props.transport === 'ws')
@@ -51,8 +64,8 @@ const xhttpModeOptions: DkSelectOption[] = [
   { value: 'packet-up', label: 'packet-up' },
 ]
 
-const mkcpHeaderTypeOptions: DkSelectOption[] = [
-  { value: '', label: 'none (default)' },
+const mkcpHeaderTypeOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('access.inbounds.optionNoneDefault') },
   { value: 'none', label: 'none' },
   { value: 'srtp', label: 'srtp' },
   { value: 'utp', label: 'utp' },
@@ -60,7 +73,7 @@ const mkcpHeaderTypeOptions: DkSelectOption[] = [
   { value: 'dtls', label: 'dtls' },
   { value: 'wireguard', label: 'wireguard' },
   { value: 'dns', label: 'dns' },
-]
+])
 </script>
 
 <template>

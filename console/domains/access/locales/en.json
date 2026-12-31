@@ -18,6 +18,8 @@
       "dryRunOk": "Preflight passed",
       "impactTitle": "Predicted Impact",
       "inherit": "Inherit from Inbound",
+      "default": "Default",
+      "off": "Off",
       "none": "None",
       "optional": "Optional",
       "resetFilters": "Reset",
@@ -476,7 +478,9 @@
       "sniffingDomainsExcludedLabel": "Excluded Domains",
       "sniffingDomainsExcludedPlaceholder": "One domain per line or comma separated",
       "sniffingIpsExcludedLabel": "Excluded IPs / CIDRs",
-      "sniffingIpsExcludedPlaceholder": "10.0.0.0/8, 192.168.0.0/16"
+      "sniffingIpsExcludedPlaceholder": "10.0.0.0/8, 192.168.0.0/16",
+      "xverOffOption": "0 (Off)",
+      "optionNoneDefault": "none (default)"
     },
     "groups": {
       "title": "Groups",

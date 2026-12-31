@@ -9,19 +9,27 @@ import {
   DkSwitch,
   type DkSelectOption,
 } from '~/ui'
-import { ref } from 'vue'
-import type { SockoptDraft } from './inboundFormModel.ts'
+import { computed, ref, watch } from 'vue'
+import { hasSockoptValues, type SockoptDraft } from './inboundFormModel.ts'
 
 const sockopt = defineModel<SockoptDraft>({ required: true })
 
 const { t } = useConsoleI18n()
 const expanded = ref(false)
 
-const tproxyOptions: DkSelectOption[] = [
-  { value: '', label: 'Off' },
+watch(
+  () => sockopt.value,
+  (next) => {
+    expanded.value = hasSockoptValues(next)
+  },
+  { immediate: true },
+)
+
+const tproxyOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('access.common.off') },
   { value: 'redirect', label: 'redirect' },
   { value: 'tproxy', label: 'tproxy' },
-]
+])
 
 const domainStrategyOptions: DkSelectOption[] = [
   { value: '', label: 'AsIs' },
@@ -32,12 +40,12 @@ const domainStrategyOptions: DkSelectOption[] = [
   { value: 'UseIPv6v4', label: 'UseIPv6v4' },
 ]
 
-const congestionOptions: DkSelectOption[] = [
-  { value: '', label: 'Default' },
+const congestionOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('access.common.default') },
   { value: 'bbr', label: 'bbr' },
   { value: 'cubic', label: 'cubic' },
   { value: 'reno', label: 'reno' },
-]
+])
 </script>
 
 <template>

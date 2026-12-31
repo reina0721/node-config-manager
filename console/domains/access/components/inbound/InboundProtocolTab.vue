@@ -13,7 +13,7 @@ import {
   DkTonalRow,
   type DkSelectOption,
 } from '~/ui'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type {
   HysteriaCongestion,
   HysteriaMasqueradeKind,
@@ -27,6 +27,9 @@ import {
   FALLBACK_SS2022_METHODS,
   FALLBACK_SS_AEAD_METHODS,
   generateRandomPassword,
+  hasAwgObfs,
+  hasVlessTestseed,
+  nextDraftRowKey,
   type InboundProtocolDraft,
 } from './inboundFormModel.ts'
 
@@ -71,6 +74,15 @@ const { t } = useConsoleI18n()
 
 const showTestseed = ref(false)
 const showAwgObfs = ref(false)
+
+watch(
+  () => draft.value,
+  (next) => {
+    showTestseed.value = hasVlessTestseed(next)
+    showAwgObfs.value = hasAwgObfs(next)
+  },
+  { immediate: true },
+)
 
 const isVless = computed(() => props.protocol === 'vless')
 const isVmess = computed(() => props.protocol === 'vmess')
@@ -117,19 +129,19 @@ const tunnelNetworkOptions: DkSelectOption[] = [
   { value: 'udp', label: 'UDP' },
 ]
 
-const xverOptions: DkSelectOption[] = [
-  { value: '0', label: '0 (Off)' },
+const xverOptions = computed<DkSelectOption[]>(() => [
+  { value: '0', label: t('access.inbounds.xverOffOption') },
   { value: '1', label: '1 (PROXY v1)' },
   { value: '2', label: '2 (PROXY v2)' },
-]
+])
 
-const hy2CongestionOptions: DkSelectOption[] = [
-  { value: '', label: 'Default' },
+const hy2CongestionOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('access.common.default') },
   { value: 'bbr', label: 'bbr' },
   { value: 'brutal', label: 'brutal' },
   { value: 'force-brutal', label: 'force-brutal' },
   { value: 'reno', label: 'reno' },
-]
+])
 
 const hy2MasqKindOptions = computed<DkSelectOption[]>(() => [
   { value: 'none', label: t('access.common.none') },
@@ -150,7 +162,7 @@ const tuicCongestionOptions: DkSelectOption[] = [
 ]
 
 function addFallback() {
-  draft.value.fallbacks.push({ name: '', alpn: '', path: '', dest: '', xver: '0' })
+  draft.value.fallbacks.push({ _key: nextDraftRowKey(), name: '', alpn: '', path: '', dest: '', xver: '0' })
 }
 
 function removeFallback(idx: number) {
@@ -158,7 +170,7 @@ function removeFallback(idx: number) {
 }
 
 function addAccount() {
-  draft.value.accounts.push({ user: '', pass: '' })
+  draft.value.accounts.push({ _key: nextDraftRowKey(), user: '', pass: '' })
 }
 
 function removeAccount(idx: number) {
@@ -167,6 +179,7 @@ function removeAccount(idx: number) {
 
 function addWgPeer() {
   draft.value.wg_peers.push({
+    _key: nextDraftRowKey(),
     public_key: '',
     pre_shared_key: '',
     endpoint: '',
@@ -181,7 +194,7 @@ function removeWgPeer(idx: number) {
 }
 
 function addPortMap() {
-  draft.value.tunnel_port_map.push({ key: '', value: '' })
+  draft.value.tunnel_port_map.push({ _key: nextDraftRowKey(), key: '', value: '' })
 }
 
 function removePortMap(idx: number) {
@@ -328,7 +341,7 @@ function generateSalamanderPassword() {
         </p>
         <div
           v-for="(fb, idx) in draft.fallbacks"
-          :key="idx"
+          :key="fb._key"
           class="nc-repeater-card"
         >
           <div class="nc-repeater-card__header">
@@ -436,7 +449,7 @@ function generateSalamanderPassword() {
         <p v-if="draft.wg_peers.length === 0" class="nc-muted">
           {{ t('access.inbounds.wgPeersEmptyHint') }}
         </p>
-        <div v-for="(peer, idx) in draft.wg_peers" :key="idx" class="nc-repeater-card">
+        <div v-for="(peer, idx) in draft.wg_peers" :key="peer._key" class="nc-repeater-card">
           <div class="nc-repeater-card__header">
             <span class="nc-repeater-card__title">#{{ idx + 1 }}</span>
             <DkIconButton icon="trash-2" size="sm" :label="t('access.common.delete')" @click="removeWgPeer(idx)" />
@@ -579,7 +592,7 @@ function generateSalamanderPassword() {
         <p v-if="draft.accounts.length === 0" class="nc-muted">
           {{ t('access.inbounds.accountsEmptyHint') }}
         </p>
-        <div v-for="(acc, idx) in draft.accounts" :key="idx" class="nc-repeater-row">
+        <div v-for="(acc, idx) in draft.accounts" :key="acc._key" class="nc-repeater-row">
           <DkField v-model="acc.user" :label="t('access.inbounds.accountUserLabel')" />
           <DkField v-model="acc.pass" :label="t('access.inbounds.accountPassLabel')" />
           <DkIconButton icon="trash-2" size="sm" :label="t('access.common.delete')" @click="removeAccount(idx)" />
@@ -616,7 +629,7 @@ function generateSalamanderPassword() {
         <p v-if="draft.accounts.length === 0" class="nc-muted">
           {{ t('access.inbounds.accountsEmptyHint') }}
         </p>
-        <div v-for="(acc, idx) in draft.accounts" :key="idx" class="nc-repeater-row">
+        <div v-for="(acc, idx) in draft.accounts" :key="acc._key" class="nc-repeater-row">
           <DkField v-model="acc.user" :label="t('access.inbounds.accountUserLabel')" />
           <DkField v-model="acc.pass" :label="t('access.inbounds.accountPassLabel')" />
           <DkIconButton icon="trash-2" size="sm" :label="t('access.common.delete')" @click="removeAccount(idx)" />
@@ -661,7 +674,7 @@ function generateSalamanderPassword() {
         <p v-if="draft.tunnel_port_map.length === 0" class="nc-muted">
           {{ t('access.inbounds.tunnelPortMapEmptyHint') }}
         </p>
-        <div v-for="(pm, idx) in draft.tunnel_port_map" :key="idx" class="nc-repeater-row">
+        <div v-for="(pm, idx) in draft.tunnel_port_map" :key="pm._key" class="nc-repeater-row">
           <DkField v-model="pm.key" :label="t('access.inbounds.tunnelPortMapPortLabel')" placeholder="53" />
           <DkField v-model="pm.value" :label="t('access.inbounds.tunnelPortMapTargetLabel')" placeholder="1.1.1.1:53" />
           <DkIconButton icon="trash-2" size="sm" :label="t('access.common.delete')" @click="removePortMap(idx)" />

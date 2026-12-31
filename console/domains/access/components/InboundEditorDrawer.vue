@@ -83,6 +83,7 @@ const { commitEdits } = useAccessCatalogueMutations()
 const activeTab = ref<string>('basic')
 const busy = ref(false)
 const dryRunResult = ref<CatalogueCommitResponse | null>(null)
+const formSessionId = ref(0)
 
 // Tab 1: Basic
 const remark = ref('')
@@ -299,7 +300,7 @@ const supportsSniffing = computed(() => {
 const supportsSockopt = computed(() => {
   const cap = currentProtocolCap.value
   if (cap) return cap.runtime === 'xray'
-  return !['tuic', 'masque', 'amneziawg', 'mtproto'].includes(protocol.value)
+  return !['hysteria2', 'tuic', 'masque', 'amneziawg', 'mtproto'].includes(protocol.value)
 })
 const isShadowsocks = computed(() => protocol.value === 'shadowsocks' || protocol.value === 'shadowsocks-2022')
 const isWireguard = computed(() => protocol.value === 'wireguard' || protocol.value === 'amneziawg')
@@ -466,6 +467,7 @@ function snapToValidCombination(prefer?: { listener?: Listener }) {
 }
 
 function resetForm() {
+  formSessionId.value += 1
   activeTab.value = 'basic'
   dryRunResult.value = null
   jsonPreviewSlice.value = 'all'
@@ -593,7 +595,12 @@ function resetForm() {
 watch(
   () => [props.open, props.inboundId, props.initialInbound, props.isClone],
   ([isOpen]) => {
-    if (isOpen) resetForm()
+    if (isOpen) {
+      resetForm()
+    } else {
+      formSessionId.value += 1
+      keygenBusy.value = null
+    }
   },
   { immediate: true },
 )
@@ -758,12 +765,14 @@ const activePreviewJson = computed(() => {
 })
 
 async function runKeygen(kind: KeygenKind) {
+  const session = formSessionId.value
   keygenBusy.value = kind
   try {
     const serverName = kind === 'ech'
       ? (securityDraft.value.tls_server_name.trim() || props.overview.domain || null)
       : null
     const res = await generateCatalogueKey({ kind, server_name: serverName })
+    if (session !== formSessionId.value) return
     if (kind === 'vless_encryption' && res.encryption && res.decryption) {
       generatedVlessEnc.value = {
         encryption: res.encryption,
@@ -791,9 +800,12 @@ async function runKeygen(kind: KeygenKind) {
     }
     toast.success(t('access.inbounds.keygenSuccessToast'))
   } catch (err) {
+    if (session !== formSessionId.value) return
     reportApiErrorToast(err)
   } finally {
-    keygenBusy.value = null
+    if (session === formSessionId.value) {
+      keygenBusy.value = null
+    }
   }
 }
 
@@ -846,7 +858,7 @@ function buildSecretPatch(): InboundSecretPatch | null {
   const realityPriv = isReality.value ? (realityPrivateKey.value.trim() || null) : null
   const realitySid = isReality.value ? (realityShortId.value.trim() || null) : null
   const mldsaSeed = isReality.value ? (mldsa65Seed.value.trim() || null) : null
-  const vlessEnc = isVless.value && generatedVlessEnc.value
+  const vlessEnc = isVless.value && vlessEncryption.value && generatedVlessEnc.value
     ? {
         encryption: generatedVlessEnc.value.encryption,
         decryption: generatedVlessEnc.value.decryption,

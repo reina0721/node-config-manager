@@ -20,7 +20,15 @@ import type {
   XmuxSettings,
 } from '../../api/accessApi.ts'
 
+let draftRowKeySeq = 0
+
+export function nextDraftRowKey(): string {
+  draftRowKeySeq += 1
+  return `row-${draftRowKeySeq}`
+}
+
 export interface FallbackDraft {
+  _key: string
   name: string
   alpn: string
   path: string
@@ -29,11 +37,13 @@ export interface FallbackDraft {
 }
 
 export interface AccountCredDraft {
+  _key: string
   user: string
   pass: string
 }
 
 export interface WgPeerDraft {
+  _key: string
   public_key: string
   pre_shared_key: string
   endpoint: string
@@ -43,6 +53,7 @@ export interface WgPeerDraft {
 }
 
 export interface KvPairDraft {
+  _key: string
   key: string
   value: string
 }
@@ -485,6 +496,7 @@ export function hydrateProtocolDraft(ib: Inbound): InboundProtocolDraft {
     draft.testseed3 = String(ps.testseed[3] ?? '')
   }
   draft.fallbacks = (ps.fallbacks ?? []).map(fb => ({
+    _key: nextDraftRowKey(),
     name: fb.name ?? '',
     alpn: fb.alpn ?? '',
     path: fb.path ?? '',
@@ -501,6 +513,7 @@ export function hydrateProtocolDraft(ib: Inbound): InboundProtocolDraft {
   draft.wg_remote_dns = ps.wg_remote_dns ?? ''
   draft.wg_no_kernel_tun = Boolean(ps.wg_no_kernel_tun)
   draft.wg_peers = (ps.wg_peers ?? []).map(p => ({
+    _key: nextDraftRowKey(),
     public_key: p.public_key ?? '',
     pre_shared_key: p.pre_shared_key ?? '',
     endpoint: p.endpoint ?? '',
@@ -535,7 +548,11 @@ export function hydrateProtocolDraft(ib: Inbound): InboundProtocolDraft {
     draft.hy2_masq_content = ps.hy2_masquerade.content ?? ''
   }
 
-  draft.accounts = (ps.accounts ?? []).map(a => ({ user: a.user ?? '', pass: a.pass ?? '' }))
+  draft.accounts = (ps.accounts ?? []).map(a => ({
+    _key: nextDraftRowKey(),
+    user: a.user ?? '',
+    pass: a.pass ?? '',
+  }))
   draft.http_allow_transparent = Boolean(ps.http_allow_transparent)
   draft.mixed_auth = ps.mixed_auth ?? 'noauth'
   draft.mixed_udp = ps.mixed_udp !== false
@@ -543,7 +560,11 @@ export function hydrateProtocolDraft(ib: Inbound): InboundProtocolDraft {
   draft.user_level = ps.user_level !== null && ps.user_level !== undefined ? String(ps.user_level) : ''
 
   draft.tunnel_follow_redirect = Boolean(ps.tunnel_follow_redirect)
-  draft.tunnel_port_map = Object.entries(ps.tunnel_port_map ?? {}).map(([key, value]) => ({ key, value }))
+  draft.tunnel_port_map = Object.entries(ps.tunnel_port_map ?? {}).map(([key, value]) => ({
+    _key: nextDraftRowKey(),
+    key,
+    value,
+  }))
 
   draft.masque_addresses = (ps.masque_addresses ?? []).join(', ')
   draft.masque_mtu = ps.masque_mtu !== null && ps.masque_mtu !== undefined ? String(ps.masque_mtu) : ''
@@ -737,6 +758,95 @@ export function hydrateSecurityDraft(ib: Inbound): InboundSecurityDraft {
   }
 
   return draft
+}
+
+export function hasVlessTestseed(draft: InboundProtocolDraft): boolean {
+  return Boolean(
+    draft.testseed0.trim()
+    || draft.testseed1.trim()
+    || draft.testseed2.trim()
+    || draft.testseed3.trim(),
+  )
+}
+
+export function hasAwgObfs(draft: InboundProtocolDraft): boolean {
+  return Boolean(
+    draft.awg_jc.trim()
+    || draft.awg_jmin.trim()
+    || draft.awg_jmax.trim()
+    || draft.awg_s1.trim()
+    || draft.awg_s2.trim()
+    || draft.awg_h1.trim()
+    || draft.awg_h2.trim()
+    || draft.awg_h3.trim()
+    || draft.awg_h4.trim(),
+  )
+}
+
+export function hasRawHttpHeader(draft: InboundTransportDraft): boolean {
+  return Boolean(
+    draft.raw_http_enabled
+    || draft.raw_http_version.trim()
+    || draft.raw_http_method.trim()
+    || draft.raw_http_paths.trim()
+    || draft.raw_http_headers.trim()
+    || draft.raw_http_response_version.trim()
+    || draft.raw_http_response_status.trim()
+    || draft.raw_http_response_reason.trim()
+    || draft.raw_http_response_headers.trim(),
+  )
+}
+
+export function hasXmuxSettings(draft: InboundTransportDraft): boolean {
+  return Boolean(
+    draft.xmux_max_concurrency.trim()
+    || draft.xmux_max_connections.trim()
+    || draft.xmux_c_max_reuse_times.trim()
+    || draft.xmux_h_max_request_times.trim()
+    || draft.xmux_h_max_reusable_secs.trim()
+    || draft.xmux_h_keep_alive_period.trim(),
+  )
+}
+
+export function hasSockoptValues(sockopt: SockoptDraft): boolean {
+  return Boolean(
+    sockopt.mark.trim()
+    || sockopt.tcp_fast_open
+    || sockopt.tproxy.trim()
+    || sockopt.accept_proxy_protocol
+    || sockopt.domain_strategy.trim()
+    || sockopt.dialer_proxy.trim()
+    || sockopt.tcp_keep_alive_interval.trim()
+    || sockopt.tcp_keep_alive_idle.trim()
+    || sockopt.tcp_congestion.trim()
+    || sockopt.tcp_window_clamp.trim()
+    || sockopt.tcp_max_seg.trim()
+    || sockopt.tcp_user_timeout.trim()
+    || sockopt.tcp_mptcp
+    || sockopt.v6only
+    || sockopt.penetrate
+    || sockopt.interface.trim()
+    || sockopt.trusted_x_forwarded_for.trim(),
+  )
+}
+
+export function hasCustomTlsCert(draft: InboundSecurityDraft): boolean {
+  return Boolean(
+    draft.tls_cert_file.trim()
+    || draft.tls_key_file.trim()
+    || draft.tls_ocsp_stapling.trim(),
+  )
+}
+
+export function hasRealityLimits(draft: InboundSecurityDraft): boolean {
+  return Boolean(
+    draft.reality_limit_upload_after.trim()
+    || draft.reality_limit_upload_bps.trim()
+    || draft.reality_limit_upload_burst.trim()
+    || draft.reality_limit_download_after.trim()
+    || draft.reality_limit_download_bps.trim()
+    || draft.reality_limit_download_burst.trim(),
+  )
 }
 
 function emptyProtocolSettings(): InboundProtocolSettings {

@@ -7,9 +7,17 @@ import {
   createDefaultProtocolDraft,
   createDefaultSecurityDraft,
   createDefaultTransportDraft,
+  hasAwgObfs,
+  hasCustomTlsCert,
+  hasRawHttpHeader,
+  hasRealityLimits,
+  hasSockoptValues,
+  hasVlessTestseed,
+  hasXmuxSettings,
   hydrateProtocolDraft,
   hydrateSecurityDraft,
   hydrateTransportDraft,
+  nextDraftRowKey,
 } from './inboundFormModel.ts'
 
 function baseInbound(overrides: Partial<Inbound> = {}): Inbound {
@@ -55,7 +63,7 @@ describe('inboundFormModel', () => {
 
   it('prunes VLESS fallbacks when vlessEncryption is enabled and prunes testseed when not vision', () => {
     const draft = createDefaultProtocolDraft('vless')
-    draft.fallbacks = [{ name: 'example.com', alpn: 'h2', path: '/ws', dest: '127.0.0.1:8080', xver: '1' }]
+    draft.fallbacks = [{ _key: nextDraftRowKey(), name: 'example.com', alpn: 'h2', path: '/ws', dest: '127.0.0.1:8080', xver: '1' }]
     draft.testseed0 = '900'
     draft.testseed1 = '500'
     draft.testseed2 = '900'
@@ -123,5 +131,54 @@ describe('inboundFormModel', () => {
     expect(rehydrated.reality_spider_x).toBe('/api')
     expect(rehydrated.reality_limit_upload_after).toBe('1024')
     expect(rehydrated.reality_limit_upload_bps).toBe('65536')
+  })
+
+  it('assigns unique stable _key to hydrated repeater rows and excludes _key from serialized payloads', () => {
+    const vlessDraft = createDefaultProtocolDraft('vless')
+    vlessDraft.fallbacks = [
+      { _key: nextDraftRowKey(), name: 'a.example.com', alpn: 'h2', path: '/a', dest: '127.0.0.1:8081', xver: '0' },
+      { _key: nextDraftRowKey(), name: 'b.example.com', alpn: 'h2', path: '/b', dest: '127.0.0.1:8082', xver: '1' },
+    ]
+    const vlessSettings = buildProtocolSettings('vless', vlessDraft, {
+      vlessEncryption: false,
+      isVisionFlow: false,
+    })
+    expect(vlessSettings?.fallbacks).toHaveLength(2)
+    expect('_key' in (vlessSettings?.fallbacks[0] ?? {})).toBe(false)
+
+    const rehydrated = hydrateProtocolDraft(baseInbound({ protocol: 'vless', protocol_settings: vlessSettings }))
+    expect(rehydrated.fallbacks[0]?._key).toBeTruthy()
+    expect(rehydrated.fallbacks[1]?._key).toBeTruthy()
+    expect(rehydrated.fallbacks[0]?._key).not.toBe(rehydrated.fallbacks[1]?._key)
+  })
+
+  it('detects non-empty advanced collapsible sections for auto-expand on hydration', () => {
+    const emptyProto = createDefaultProtocolDraft('vless')
+    const emptyTransport = createDefaultTransportDraft()
+    const emptySecurity = createDefaultSecurityDraft()
+
+    expect(hasVlessTestseed(emptyProto)).toBe(false)
+    expect(hasAwgObfs(emptyProto)).toBe(false)
+    expect(hasRawHttpHeader(emptyTransport)).toBe(false)
+    expect(hasXmuxSettings(emptyTransport)).toBe(false)
+    expect(hasSockoptValues(emptyTransport.sockopt)).toBe(false)
+    expect(hasCustomTlsCert(emptySecurity)).toBe(false)
+    expect(hasRealityLimits(emptySecurity)).toBe(false)
+
+    emptyProto.testseed0 = '900'
+    emptyProto.awg_jc = '4'
+    emptyTransport.raw_http_enabled = true
+    emptyTransport.xmux_max_concurrency = '16-32'
+    emptyTransport.sockopt.tcp_fast_open = true
+    emptySecurity.tls_cert_file = '/etc/ssl/cert.pem'
+    emptySecurity.reality_limit_download_bps = '65536'
+
+    expect(hasVlessTestseed(emptyProto)).toBe(true)
+    expect(hasAwgObfs(emptyProto)).toBe(true)
+    expect(hasRawHttpHeader(emptyTransport)).toBe(true)
+    expect(hasXmuxSettings(emptyTransport)).toBe(true)
+    expect(hasSockoptValues(emptyTransport.sockopt)).toBe(true)
+    expect(hasCustomTlsCert(emptySecurity)).toBe(true)
+    expect(hasRealityLimits(emptySecurity)).toBe(true)
   })
 })

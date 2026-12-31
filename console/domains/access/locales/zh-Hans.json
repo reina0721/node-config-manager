@@ -18,6 +18,8 @@
       "dryRunOk": "预检通过",
       "impactTitle": "变更影响范围",
       "inherit": "跟随入站默认",
+      "default": "默认",
+      "off": "关闭",
       "none": "无",
       "optional": "可选",
       "resetFilters": "重置",
@@ -476,7 +478,9 @@
       "sniffingDomainsExcludedLabel": "排除嗅探域名",
       "sniffingDomainsExcludedPlaceholder": "每行一个域名或用逗号分隔",
       "sniffingIpsExcludedLabel": "排除嗅探 IP / CIDR",
-      "sniffingIpsExcludedPlaceholder": "10.0.0.0/8, 192.168.0.0/16"
+      "sniffingIpsExcludedPlaceholder": "10.0.0.0/8, 192.168.0.0/16",
+      "xverOffOption": "0 (关闭)",
+      "optionNoneDefault": "无 (默认)"
     },
     "groups": {
       "title": "分组管理 (Groups)",
