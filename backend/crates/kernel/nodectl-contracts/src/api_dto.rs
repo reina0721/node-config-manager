@@ -55,6 +55,8 @@ pub struct LoginRequest {
     pub token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember_me: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_code: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -79,6 +81,8 @@ pub struct SessionResponse {
     pub sudo_mode: Option<SudoMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sudo_ttl_secs: Option<u64>,
+    #[serde(default)]
+    pub totp_enabled: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
@@ -302,6 +306,10 @@ pub struct PanelStatusResponse {
     pub auth_policy: AuthPolicy,
     #[serde(default)]
     pub active_sessions: usize,
+    #[serde(default)]
+    pub totp_enabled: bool,
+    #[serde(default)]
+    pub totp_recovery_remaining: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]

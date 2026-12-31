@@ -10,6 +10,16 @@ pub struct ProxyAccountSummary {
     pub device_limit: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub used_up_bytes: u64,
+    #[serde(default)]
+    pub used_down_bytes: u64,
+    #[serde(default)]
+    pub online_devices: u32,
+    #[serde(default)]
+    pub effective_status: String,
     #[serde(default)]
     pub groups: Vec<Uuid>,
     pub device_count: usize,
@@ -24,6 +34,14 @@ pub struct ProxyDeviceSummary {
     pub active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_expires_at: Option<u64>,
+    #[serde(default)]
+    pub used_up_bytes: u64,
+    #[serde(default)]
+    pub used_down_bytes: u64,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
@@ -47,6 +65,8 @@ pub struct BatchAccountInput {
     pub device_limit: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
 fn default_device_limit() -> u32 {

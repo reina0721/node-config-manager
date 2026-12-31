@@ -1,3 +1,5 @@
+pub use nodectl_sys_host::{HostProcessRunner, xray_stats};
+
 use nodectl_contracts::api_dto::{
     AuthPolicy, DEFAULT_SESSION_IDLE_SECS, DEFAULT_SESSION_LIFETIME_SECS, DEFAULT_SUDO_TTL_SECS,
     MAX_SUDO_TTL_SECS, MIN_SUDO_TTL_SECS, SessionInfo, SudoMode,
@@ -154,6 +156,12 @@ struct AccountFile {
     password_hash: String,
     iterations: u32,
     generation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    totp_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    totp_pending_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    totp_recovery_hashes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -203,6 +211,9 @@ pub fn set_admin_account(
     let dir = admin_dir(store);
     private_dir(&dir)?;
     let _lock = FileLockGuard::acquire(&dir.join("credential.lock"), None)?;
+    let existing = fs::read(dir.join("account.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<AccountFile>(&raw).ok());
     let mut salt = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut salt);
     let hash = pbkdf2_hmac_sha256(password.as_bytes(), &salt, PBKDF2_ITERATIONS);
@@ -212,10 +223,348 @@ pub fn set_admin_account(
         password_hash: hex::encode(hash),
         iterations: PBKDF2_ITERATIONS,
         generation: random_hex32(),
+        totp_secret: existing.as_ref().and_then(|a| a.totp_secret.clone()),
+        totp_pending_secret: existing
+            .as_ref()
+            .and_then(|a| a.totp_pending_secret.clone()),
+        totp_recovery_hashes: existing.map(|a| a.totp_recovery_hashes).unwrap_or_default(),
     })
     .map_err(|e| DomainError::new(ErrorCode::Internal, "encode account.json").with_source(e))?;
     atomic_write(&dir.join("account.json"), &payload)?;
     Ok(username)
+}
+
+const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const TOTP_PERIOD_SECS: u64 = 30;
+const TOTP_RECOVERY_CODE_COUNT: usize = 8;
+
+/// RFC 4648 Base32 encoding without padding (used for TOTP secrets).
+pub fn base32_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity((input.len() * 8).div_ceil(5));
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for &byte in input {
+        acc = (acc << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            let idx = ((acc >> bits) & 0x1f) as usize;
+            out.push(BASE32_ALPHABET[idx] as char);
+        }
+    }
+    if bits > 0 {
+        let idx = ((acc << (5 - bits)) & 0x1f) as usize;
+        out.push(BASE32_ALPHABET[idx] as char);
+    }
+    out
+}
+
+/// RFC 4648 Base32 decoding (case-insensitive, ignores spaces, hyphens, and `=` padding).
+pub fn base32_decode(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 5 / 8);
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for b in input.bytes() {
+        if matches!(b, b' ' | b'-' | b'=' | b'\t' | b'\r' | b'\n') {
+            continue;
+        }
+        let val = match b.to_ascii_uppercase() {
+            b'A'..=b'Z' => b.to_ascii_uppercase() - b'A',
+            b'2'..=b'7' => (b - b'2') + 26,
+            _ => return None,
+        };
+        acc = (acc << 5) | u32::from(val);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((acc >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Pure-Rust RFC 3174 SHA-1 used exclusively for RFC 6238 TOTP HMAC-SHA1.
+fn sha1_digest(data: &[u8]) -> [u8; 20] {
+    let mut h0: u32 = 0x6745_2301;
+    let mut h1: u32 = 0xEFCD_AB89;
+    let mut h2: u32 = 0x98BA_DCFE;
+    let mut h3: u32 = 0x1032_5476;
+    let mut h4: u32 = 0xC3D2_E1F0;
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = Vec::with_capacity(data.len() + 72);
+    msg.extend_from_slice(data);
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+
+        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
+        for (i, &wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+
+        h0 = h0.wrapping_add(a);
+        h1 = h1.wrapping_add(b);
+        h2 = h2.wrapping_add(c);
+        h3 = h3.wrapping_add(d);
+        h4 = h4.wrapping_add(e);
+    }
+
+    let mut out = [0u8; 20];
+    out[0..4].copy_from_slice(&h0.to_be_bytes());
+    out[4..8].copy_from_slice(&h1.to_be_bytes());
+    out[8..12].copy_from_slice(&h2.to_be_bytes());
+    out[12..16].copy_from_slice(&h3.to_be_bytes());
+    out[16..20].copy_from_slice(&h4.to_be_bytes());
+    out
+}
+
+fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+    let mut key_block = [0u8; 64];
+    if key.len() > 64 {
+        let digest = sha1_digest(key);
+        key_block[..20].copy_from_slice(&digest);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+    let mut inner = Vec::with_capacity(64 + data.len());
+    inner.extend_from_slice(&ipad);
+    inner.extend_from_slice(data);
+    let inner_hash = sha1_digest(&inner);
+
+    let mut outer = [0u8; 84];
+    outer[..64].copy_from_slice(&opad);
+    outer[64..84].copy_from_slice(&inner_hash);
+    sha1_digest(&outer)
+}
+
+/// Compute a 6-digit RFC 6238 TOTP code (SHA-1, 30s period) for a given Unix timestamp.
+pub fn totp_code_at(secret_bytes: &[u8], unix_secs: u64) -> String {
+    let counter = unix_secs / TOTP_PERIOD_SECS;
+    totp_code_for_counter(secret_bytes, counter)
+}
+
+fn totp_code_for_counter(secret_bytes: &[u8], counter: u64) -> String {
+    let mac = hmac_sha1(secret_bytes, &counter.to_be_bytes());
+    let offset = (mac[19] & 0x0f) as usize;
+    let binary = u32::from_be_bytes([
+        mac[offset] & 0x7f,
+        mac[offset + 1],
+        mac[offset + 2],
+        mac[offset + 3],
+    ]);
+    format!("{:06}", binary % 1_000_000)
+}
+
+/// Verify a 6-digit RFC 6238 TOTP code against a Base32 secret with a ±1 step (±30s) clock-skew window.
+pub fn verify_totp_code_at(secret_base32: &str, code: &str, unix_secs: u64) -> bool {
+    let clean: String = code
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '\t'))
+        .collect();
+    if clean.len() != 6 || !clean.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let Some(secret_bytes) = base32_decode(secret_base32) else {
+        return false;
+    };
+    if secret_bytes.is_empty() {
+        return false;
+    }
+    let step = unix_secs / TOTP_PERIOD_SECS;
+    let candidates = [step.saturating_sub(1), step, step.saturating_add(1)];
+    for counter in candidates {
+        let expected = totp_code_for_counter(&secret_bytes, counter);
+        if bool::from(expected.as_bytes().ct_eq(clean.as_bytes())) {
+            return true;
+        }
+    }
+    false
+}
+
+fn normalize_recovery_code(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+fn generate_recovery_codes() -> (Vec<String>, Vec<String>) {
+    let mut codes = Vec::with_capacity(TOTP_RECOVERY_CODE_COUNT);
+    let mut hashes = Vec::with_capacity(TOTP_RECOVERY_CODE_COUNT);
+    for _ in 0..TOTP_RECOVERY_CODE_COUNT {
+        let mut raw = [0u8; 4];
+        rand::rngs::OsRng.fill_bytes(&mut raw);
+        let hex_up = hex::encode(raw).to_ascii_uppercase();
+        let formatted = format!("{}-{}", &hex_up[0..4], &hex_up[4..8]);
+        let norm = normalize_recovery_code(&formatted);
+        hashes.push(digest_bytes(norm.as_bytes()));
+        codes.push(formatted);
+    }
+    (codes, hashes)
+}
+
+/// Return `(totp_enabled, recovery_codes_remaining)` for the administrator account.
+pub fn totp_status(store: &ReleaseStore) -> (bool, usize) {
+    read_account(store)
+        .map(|a| (a.totp_secret.is_some(), a.totp_recovery_hashes.len()))
+        .unwrap_or((false, 0))
+}
+
+/// Stage a new 160-bit TOTP secret on `account.json` (`totp_pending_secret`) and return `(secret, otpauth_uri)`.
+pub fn begin_totp_setup(
+    store: &ReleaseStore,
+    issuer: &str,
+) -> Result<(String, String), DomainError> {
+    private_dir(&store.state_dir)?;
+    let dir = admin_dir(store);
+    private_dir(&dir)?;
+    let _lock = FileLockGuard::acquire(&dir.join("credential.lock"), None)?;
+    let mut account = read_account(store)?;
+    let mut raw_secret = [0u8; 20];
+    rand::rngs::OsRng.fill_bytes(&mut raw_secret);
+    let secret = base32_encode(&raw_secret);
+    account.totp_pending_secret = Some(secret.clone());
+    let payload = serde_json::to_vec(&account)
+        .map_err(|e| DomainError::new(ErrorCode::Internal, "encode account.json").with_source(e))?;
+    atomic_write(&dir.join("account.json"), &payload)?;
+
+    let clean_issuer = issuer.trim();
+    let label_issuer = if clean_issuer.is_empty() {
+        "nodectl"
+    } else {
+        clean_issuer
+    };
+    let uri = format!(
+        "otpauth://totp/{label_issuer}:{}?secret={secret}&issuer={label_issuer}&algorithm=SHA1&digits=6&period={TOTP_PERIOD_SECS}",
+        account.username
+    );
+    Ok((secret, uri))
+}
+
+/// Verify a 6-digit code against `totp_pending_secret`, promote it to active `totp_secret`,
+/// and generate 8 single-use recovery codes (returning plaintext once; only SHA-256 digests stored).
+pub fn enable_totp(store: &ReleaseStore, code: &str) -> Result<Vec<String>, DomainError> {
+    private_dir(&store.state_dir)?;
+    let dir = admin_dir(store);
+    private_dir(&dir)?;
+    let _lock = FileLockGuard::acquire(&dir.join("credential.lock"), None)?;
+    let mut account = read_account(store)?;
+    let pending = account.totp_pending_secret.clone().ok_or_else(|| {
+        DomainError::validation("TOTP setup has not been initiated; call /panel/totp/setup first")
+    })?;
+    if !verify_totp_code_at(&pending, code, now_secs()) {
+        return Err(DomainError::new(
+            ErrorCode::Unauthorized,
+            "invalid TOTP verification code",
+        ));
+    }
+    let (codes, hashes) = generate_recovery_codes();
+    account.totp_secret = Some(pending);
+    account.totp_pending_secret = None;
+    account.totp_recovery_hashes = hashes;
+    let payload = serde_json::to_vec(&account)
+        .map_err(|e| DomainError::new(ErrorCode::Internal, "encode account.json").with_source(e))?;
+    atomic_write(&dir.join("account.json"), &payload)?;
+    Ok(codes)
+}
+
+/// Disable TOTP 2FA and clear pending secrets and recovery hashes.
+pub fn disable_totp(store: &ReleaseStore) -> Result<(), DomainError> {
+    private_dir(&store.state_dir)?;
+    let dir = admin_dir(store);
+    private_dir(&dir)?;
+    let _lock = FileLockGuard::acquire(&dir.join("credential.lock"), None)?;
+    let mut account = read_account(store)?;
+    account.totp_secret = None;
+    account.totp_pending_secret = None;
+    account.totp_recovery_hashes.clear();
+    let payload = serde_json::to_vec(&account)
+        .map_err(|e| DomainError::new(ErrorCode::Internal, "encode account.json").with_source(e))?;
+    atomic_write(&dir.join("account.json"), &payload)
+}
+
+/// Verify a TOTP 6-digit code or consume a single-use recovery code when TOTP is enabled.
+pub fn verify_totp_or_recovery(
+    store: &ReleaseStore,
+    code: Option<&str>,
+) -> Result<(), DomainError> {
+    let Ok(account) = read_account(store) else {
+        return Ok(());
+    };
+    let Some(secret) = account.totp_secret.as_deref() else {
+        return Ok(());
+    };
+    let raw = code.map(str::trim).unwrap_or_default();
+    if raw.is_empty() {
+        return Err(DomainError::new(ErrorCode::Unauthorized, "totp_required"));
+    }
+    if verify_totp_code_at(secret, raw, now_secs()) {
+        return Ok(());
+    }
+
+    // Attempt single-use recovery code consumption under credential.lock.
+    let dir = admin_dir(store);
+    let _lock = FileLockGuard::acquire(&dir.join("credential.lock"), None)?;
+    let mut locked_account = read_account(store)?;
+    let norm = normalize_recovery_code(raw);
+    if !norm.is_empty() {
+        let candidate = digest_bytes(norm.as_bytes());
+        let matched_idx = locked_account
+            .totp_recovery_hashes
+            .iter()
+            .position(|stored| bool::from(stored.as_bytes().ct_eq(candidate.as_bytes())));
+        if let Some(idx) = matched_idx {
+            locked_account.totp_recovery_hashes.remove(idx);
+            let payload = serde_json::to_vec(&locked_account).map_err(|e| {
+                DomainError::new(ErrorCode::Internal, "encode account.json").with_source(e)
+            })?;
+            atomic_write(&dir.join("account.json"), &payload)?;
+            return Ok(());
+        }
+    }
+    Err(DomainError::new(
+        ErrorCode::Unauthorized,
+        "invalid_totp_code",
+    ))
 }
 
 fn read_account(store: &ReleaseStore) -> Result<AccountFile, DomainError> {
@@ -438,22 +787,24 @@ pub fn verify_token(store: &ReleaseStore, token: &str) -> bool {
         .is_ok_and(|c| bool::from(c.digest.as_bytes().ct_eq(candidate.as_bytes())))
 }
 
-/// Verify administrator login credentials (PBKDF2 password or 256-bit token) without holding
-/// `AdminAuth`'s mutex, preventing expensive PBKDF2 hashing from blocking concurrent requests.
-pub fn verify_login_credentials(
+/// Verify administrator login credentials (PBKDF2 password + optional TOTP 2FA, or 256-bit token)
+/// without holding `AdminAuth`'s mutex, preventing expensive PBKDF2 hashing from blocking concurrent requests.
+pub fn verify_login_credentials_with_totp(
     store: &ReleaseStore,
     username: Option<&str>,
     password: Option<&str>,
     token: Option<&str>,
+    totp_code: Option<&str>,
 ) -> Result<(), DomainError> {
     if let (Some(u), Some(p)) = (username, password) {
-        if verify_password(store, u, p) {
-            return Ok(());
+        if !verify_password(store, u, p) {
+            return Err(DomainError::new(
+                ErrorCode::Unauthorized,
+                "invalid username or password",
+            ));
         }
-        return Err(DomainError::new(
-            ErrorCode::Unauthorized,
-            "invalid username or password",
-        ));
+        verify_totp_or_recovery(store, totp_code)?;
+        return Ok(());
     }
     if let Some(t) = token {
         if verify_token(store, t) {
@@ -468,6 +819,15 @@ pub fn verify_login_credentials(
         ErrorCode::Unauthorized,
         "username and password are required",
     ))
+}
+
+pub fn verify_login_credentials(
+    store: &ReleaseStore,
+    username: Option<&str>,
+    password: Option<&str>,
+    token: Option<&str>,
+) -> Result<(), DomainError> {
+    verify_login_credentials_with_totp(store, username, password, token, None)
 }
 
 /// Verify administrator step-up credentials (PBKDF2 password or 256-bit token) without holding
@@ -1435,5 +1795,96 @@ mod tests {
         assert_eq!(revoked, 1);
         assert!(!reloaded.is_session_valid(&store, &sid2));
         assert!(reloaded.is_session_valid(&store, &sid1));
+    }
+
+    #[test]
+    fn rfc6238_totp_sha1_vectors_window_and_single_use_recovery() {
+        // RFC 6238 Appendix B SHA-1 test vectors (6 digits, 30s period, key = "12345678901234567890")
+        let key = b"12345678901234567890";
+        assert_eq!(totp_code_at(key, 59), "287082");
+        assert_eq!(totp_code_at(key, 1_111_111_109), "081804");
+        assert_eq!(totp_code_at(key, 1_111_111_111), "050471");
+        assert_eq!(totp_code_at(key, 1_234_567_890), "005924");
+        assert_eq!(totp_code_at(key, 2_000_000_000), "279037");
+
+        let b32 = base32_encode(key);
+        assert_eq!(base32_decode(&b32).as_deref(), Some(key.as_slice()));
+
+        // ±1 step clock skew window works; ±2 steps rejected
+        let code_at_120 = totp_code_at(key, 120);
+        assert!(verify_totp_code_at(&b32, &code_at_120, 90));
+        assert!(verify_totp_code_at(&b32, &code_at_120, 120));
+        assert!(verify_totp_code_at(&b32, &code_at_120, 150));
+        assert!(!verify_totp_code_at(&b32, &code_at_120, 180));
+
+        // Full lifecycle: setup -> enable -> require totp on login -> single-use recovery -> disable
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        set_admin_account(&store, "ops_totp", "StrongPass123!").unwrap();
+        assert_eq!(totp_status(&store), (false, 0));
+
+        let (secret, uri) = begin_totp_setup(&store, "nodectl").unwrap();
+        assert!(uri.starts_with("otpauth://totp/nodectl:ops_totp?secret="));
+        let secret_bytes = base32_decode(&secret).unwrap();
+        let live_code = totp_code_at(&secret_bytes, now_secs());
+        let recovery_codes = enable_totp(&store, &live_code).unwrap();
+        assert_eq!(recovery_codes.len(), 8);
+        assert_eq!(totp_status(&store), (true, 8));
+
+        // Missing TOTP code returns totp_required
+        let missing_err = verify_login_credentials_with_totp(
+            &store,
+            Some("ops_totp"),
+            Some("StrongPass123!"),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(missing_err.code, ErrorCode::Unauthorized);
+        assert_eq!(missing_err.detail, "totp_required");
+
+        // Valid TOTP code passes
+        verify_login_credentials_with_totp(
+            &store,
+            Some("ops_totp"),
+            Some("StrongPass123!"),
+            None,
+            Some(&live_code),
+        )
+        .unwrap();
+
+        // Recovery code works ONCE, then is rejected on replay
+        let first_recovery = &recovery_codes[0];
+        verify_login_credentials_with_totp(
+            &store,
+            Some("ops_totp"),
+            Some("StrongPass123!"),
+            None,
+            Some(first_recovery),
+        )
+        .unwrap();
+        assert_eq!(totp_status(&store), (true, 7));
+        assert!(
+            verify_login_credentials_with_totp(
+                &store,
+                Some("ops_totp"),
+                Some("StrongPass123!"),
+                None,
+                Some(first_recovery),
+            )
+            .is_err()
+        );
+
+        // Disable clears everything
+        disable_totp(&store).unwrap();
+        assert_eq!(totp_status(&store), (false, 0));
+        verify_login_credentials_with_totp(
+            &store,
+            Some("ops_totp"),
+            Some("StrongPass123!"),
+            None,
+            None,
+        )
+        .unwrap();
     }
 }

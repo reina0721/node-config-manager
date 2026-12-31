@@ -22,6 +22,7 @@ use nodectl_contracts::{
     ports::{EnrolledClientView, EnrollmentPort, ProxyClientLookupPort, UpgradeStatusPort},
     spi::RenderContext,
 };
+use nodectl_http::auth::xray_stats::{is_device_online, load_traffic_ledger, reset_traffic_stats};
 use nodectl_kernel::{
     DomainError, ErrorCode, digest_bytes,
     fs_atomic::{atomic_write, check_private, private_dir},
@@ -68,6 +69,8 @@ pub struct ProxyAccount {
     pub disabled: bool,
     pub device_limit: u32,
     pub quota_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
     #[serde(default)]
     pub groups: Vec<Uuid>,
 }
@@ -222,6 +225,7 @@ impl ProxyAccessDomain {
                 disabled: false,
                 device_limit: device_limit.max(1),
                 quota_bytes,
+                expires_at: None,
                 groups: Vec::new(),
             },
         );
@@ -290,6 +294,7 @@ impl ProxyAccessDomain {
     pub fn snapshot(&self) -> Result<ProxyAccessData, DomainError> {
         let db = self.load()?;
         let now = now_secs();
+        let ledger = load_traffic_ledger(&self.store.state_dir);
         let active_sessions: BTreeMap<Uuid, &DeviceSession> = db
             .sessions
             .iter()
@@ -301,21 +306,48 @@ impl ProxyAccessDomain {
             .accounts
             .values()
             .map(|a| {
-                let device_count = db
-                    .devices
-                    .values()
-                    .filter(|d| d.account_id == a.id && d.active)
-                    .count();
+                let mut device_count = 0usize;
+                let mut used_up_bytes = 0u64;
+                let mut used_down_bytes = 0u64;
+                let mut online_devices = 0u32;
+                for d in db.devices.values().filter(|d| d.account_id == a.id) {
+                    if d.active {
+                        device_count += 1;
+                    }
+                    if let Some(counter) = ledger.devices.get(&d.id.to_string()) {
+                        used_up_bytes = used_up_bytes.saturating_add(counter.up_bytes);
+                        used_down_bytes = used_down_bytes.saturating_add(counter.down_bytes);
+                        if is_device_online(counter.last_active_at, now) {
+                            online_devices = online_devices.saturating_add(1);
+                        }
+                    }
+                }
                 let acct_sessions = active_sessions
                     .values()
                     .filter(|s| s.account_id == a.id)
                     .count();
+                let used_total = used_up_bytes.saturating_add(used_down_bytes);
+                let effective_status = if a.disabled {
+                    "disabled"
+                } else if a.expires_at.is_some_and(|exp| now >= exp) {
+                    "expired"
+                } else if a.quota_bytes.is_some_and(|q| q > 0 && used_total >= q) {
+                    "quota_exceeded"
+                } else {
+                    "active"
+                }
+                .to_owned();
                 ProxyAccountSummary {
                     id: a.id,
                     username: a.username.clone(),
                     disabled: a.disabled,
                     device_limit: a.device_limit,
                     quota_bytes: a.quota_bytes,
+                    expires_at: a.expires_at,
+                    used_up_bytes,
+                    used_down_bytes,
+                    online_devices,
+                    effective_status,
                     groups: a.groups.clone(),
                     device_count,
                     active_sessions: acct_sessions,
@@ -326,12 +358,23 @@ impl ProxyAccessDomain {
         let devices = db
             .devices
             .values()
-            .map(|d| ProxyDeviceSummary {
-                id: d.id,
-                account_id: d.account_id,
-                label: d.label.clone(),
-                active: d.active,
-                session_expires_at: active_sessions.get(&d.id).map(|s| s.expires_at),
+            .map(|d| {
+                let counter = ledger.devices.get(&d.id.to_string());
+                let used_up_bytes = counter.map_or(0, |c| c.up_bytes);
+                let used_down_bytes = counter.map_or(0, |c| c.down_bytes);
+                let last_active_at = counter.and_then(|c| c.last_active_at);
+                let online = is_device_online(last_active_at, now);
+                ProxyDeviceSummary {
+                    id: d.id,
+                    account_id: d.account_id,
+                    label: d.label.clone(),
+                    active: d.active,
+                    session_expires_at: active_sessions.get(&d.id).map(|s| s.expires_at),
+                    used_up_bytes,
+                    used_down_bytes,
+                    online,
+                    last_active_at,
+                }
             })
             .collect();
 
@@ -377,16 +420,20 @@ impl ProxyAccessDomain {
                 let password = payload["password"].as_str().unwrap_or_default();
                 let device_limit = payload["device_limit"].as_u64().unwrap_or(2) as u32;
                 let quota_bytes = payload["quota_bytes"].as_u64();
+                let expires_at = payload["expires_at"].as_u64();
                 let groups: Vec<Uuid> = match payload.get("groups") {
                     Some(v) if !v.is_null() => serde_json::from_value(v.clone())
                         .map_err(|_| DomainError::validation("invalid groups list"))?,
                     _ => Vec::new(),
                 };
                 let id = self.create_account(username, password, device_limit, quota_bytes)?;
-                if !groups.is_empty() {
+                if !groups.is_empty() || expires_at.is_some() {
                     let mut db = self.load()?;
                     if let Some(acct) = db.accounts.get_mut(&id) {
-                        acct.groups = groups;
+                        if !groups.is_empty() {
+                            acct.groups = groups;
+                        }
+                        acct.expires_at = expires_at;
                     }
                     self.save(&db)?;
                 }
@@ -428,6 +475,7 @@ impl ProxyAccessDomain {
                             disabled: false,
                             device_limit: item.device_limit.max(1),
                             quota_bytes: None,
+                            expires_at: item.expires_at,
                             groups: Vec::new(),
                         },
                     );
@@ -454,6 +502,11 @@ impl ProxyAccessDomain {
                 }
                 if payload.get("quota_bytes").is_some() {
                     acct.quota_bytes = payload["quota_bytes"].as_u64();
+                }
+                if payload["clear_expires_at"].as_bool() == Some(true) {
+                    acct.expires_at = None;
+                } else if payload.get("expires_at").is_some() {
+                    acct.expires_at = payload["expires_at"].as_u64();
                 }
                 if let Some(groups_val) = payload.get("groups")
                     && !groups_val.is_null()
@@ -520,6 +573,24 @@ impl ProxyAccessDomain {
                 }
                 self.save(&db)?;
             }
+            "reset_account_traffic" => {
+                let id: Uuid = serde_json::from_value(payload["id"].clone())
+                    .map_err(|_| DomainError::validation("invalid account id"))?;
+                let db = self.load()?;
+                if !db.accounts.contains_key(&id) {
+                    return Err(DomainError::new(
+                        ErrorCode::NotFound,
+                        "proxy-access account not found",
+                    ));
+                }
+                let device_ids: Vec<String> = db
+                    .devices
+                    .values()
+                    .filter(|d| d.account_id == id)
+                    .map(|d| d.id.to_string())
+                    .collect();
+                reset_traffic_stats(&self.store.state_dir, None, None, Some(&device_ids))?;
+            }
             other => {
                 return Err(DomainError::validation(format!(
                     "unsupported proxy-access action `{other}`"
@@ -579,14 +650,10 @@ struct ProxyAccessRenderer {
     store: ReleaseStore,
 }
 
-impl RenderContributor for ProxyAccessRenderer {
-    fn id(&self) -> &'static str {
-        "dom.proxy_access"
-    }
-
-    fn contribute_xray(
+impl ProxyAccessRenderer {
+    fn contribute_xray_with_version(
         &self,
-        _ctx: &RenderContext<'_>,
+        template_version: &str,
         xray_json: &mut Value,
     ) -> Result<(), DomainError> {
         let dom = ProxyAccessDomain::new(self.store.clone(), None);
@@ -596,6 +663,16 @@ impl RenderContributor for ProxyAccessRenderer {
         if !db.enabled {
             return Ok(());
         }
+        let now = now_secs();
+        let ledger = load_traffic_ledger(&self.store.state_dir);
+        let mut account_used_bytes: BTreeMap<Uuid, u64> = BTreeMap::new();
+        for dev in db.devices.values() {
+            if let Some(counter) = ledger.devices.get(&dev.id.to_string()) {
+                let total = counter.up_bytes.saturating_add(counter.down_bytes);
+                let acc = account_used_bytes.entry(dev.account_id).or_default();
+                *acc = acc.saturating_add(total);
+            }
+        }
         let active_devices: Vec<(&ProxyDevice, &ProxyAccount)> = db
             .devices
             .values()
@@ -603,7 +680,21 @@ impl RenderContributor for ProxyAccessRenderer {
             .filter_map(|d| {
                 db.accounts
                     .get(&d.account_id)
-                    .filter(|a| !a.disabled)
+                    .filter(|a| {
+                        if a.disabled {
+                            return false;
+                        }
+                        if a.expires_at.is_some_and(|exp| now >= exp) {
+                            return false;
+                        }
+                        if let Some(q) = a.quota_bytes
+                            && q > 0
+                            && account_used_bytes.get(&a.id).copied().unwrap_or(0) >= q
+                        {
+                            return false;
+                        }
+                        true
+                    })
                     .map(|a| (d, a))
             })
             .collect();
@@ -613,6 +704,7 @@ impl RenderContributor for ProxyAccessRenderer {
         let Some(inbounds) = xray_json["inbounds"].as_array_mut() else {
             return Ok(());
         };
+        let is_v6 = template_version == "6";
         for inbound in inbounds {
             if inbound["protocol"].as_str() != Some("vless") {
                 continue;
@@ -620,10 +712,18 @@ impl RenderContributor for ProxyAccessRenderer {
             if let Some(clients) = inbound["settings"]["clients"].as_array_mut() {
                 let template_flow = clients.first().and_then(|c| c.get("flow").cloned());
                 for (dev, acct) in &active_devices {
-                    let mut entry = json!({
-                        "id": dev.transit_uuid.to_string(),
-                        "email": format!("{}#{}", acct.username, dev.id.simple()),
-                    });
+                    let mut entry = if is_v6 {
+                        json!({
+                            "id": dev.transit_uuid.to_string(),
+                            "email": format!("device:{}", dev.id),
+                            "level": 0,
+                        })
+                    } else {
+                        json!({
+                            "id": dev.transit_uuid.to_string(),
+                            "email": format!("{}#{}", acct.username, dev.id.simple()),
+                        })
+                    };
                     if let Some(flow) = &template_flow {
                         entry["flow"] = flow.clone();
                     }
@@ -632,6 +732,20 @@ impl RenderContributor for ProxyAccessRenderer {
             }
         }
         Ok(())
+    }
+}
+
+impl RenderContributor for ProxyAccessRenderer {
+    fn id(&self) -> &'static str {
+        "dom.proxy_access"
+    }
+
+    fn contribute_xray(
+        &self,
+        ctx: &RenderContext<'_>,
+        xray_json: &mut Value,
+    ) -> Result<(), DomainError> {
+        self.contribute_xray_with_version(ctx.template_version, xray_json)
     }
 }
 
@@ -981,5 +1095,94 @@ mod tests {
             .unwrap();
         assert_eq!(batch.created_count, Some(1));
         assert!(batch.state.accounts.iter().any(|a| a.id == acct_id));
+    }
+
+    #[test]
+    fn quota_and_expiry_exclude_xray_clients_and_v6_attaches_device_email_and_level() {
+        use nodectl_http::auth::xray_stats::{XrayStatsDelta, accumulate_traffic_delta_at};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let dom = ProxyAccessDomain::new(store.clone(), None);
+        dom.execute_action("enable", &json!({})).unwrap();
+
+        let active_id = dom
+            .execute_action(
+                "create_account",
+                &json!({ "username": "active_u", "password": "password123", "quota_bytes": 1000 }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+        let active_dev = dom.register_device(active_id, "phone").unwrap();
+
+        let expired_id = dom
+            .execute_action(
+                "create_account",
+                &json!({ "username": "expired_u", "password": "password123", "expires_at": 1 }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+        let _expired_dev = dom.register_device(expired_id, "laptop").unwrap();
+
+        let over_id = dom
+            .execute_action(
+                "create_account",
+                &json!({ "username": "over_u", "password": "password123", "quota_bytes": 500 }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+        let over_dev = dom.register_device(over_id, "tablet").unwrap();
+
+        // Seed traffic ledger: active_dev uses 100B (under 1000B), over_dev uses 600B (over 500B)
+        let mut delta = XrayStatsDelta::default();
+        delta.devices.insert(active_dev.to_string(), (40, 60, true));
+        delta.devices.insert(over_dev.to_string(), (300, 300, true));
+        accumulate_traffic_delta_at(&store.state_dir, &delta, now_secs()).unwrap();
+
+        // Snapshot reflects effective_status and online_devices
+        let snap = dom.snapshot().unwrap();
+        let find_acct = |u: &str| snap.accounts.iter().find(|a| a.username == u).unwrap();
+        assert_eq!(find_acct("active_u").effective_status, "active");
+        assert_eq!(find_acct("active_u").used_up_bytes, 40);
+        assert_eq!(find_acct("active_u").used_down_bytes, 60);
+        assert_eq!(find_acct("active_u").online_devices, 1);
+        assert_eq!(find_acct("expired_u").effective_status, "expired");
+        assert_eq!(find_acct("over_u").effective_status, "quota_exceeded");
+
+        // Render v6 Xray clients: ONLY active_dev is injected, with email="device:<uuid>" and level=0
+        let renderer = ProxyAccessRenderer {
+            store: store.clone(),
+        };
+        let mut xray = json!({
+            "inbounds": [
+                { "protocol": "vless", "settings": { "clients": [] } }
+            ]
+        });
+        renderer
+            .contribute_xray_with_version("6", &mut xray)
+            .unwrap();
+        let clients = xray["inbounds"][0]["settings"]["clients"]
+            .as_array()
+            .unwrap();
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0]["email"], format!("device:{active_dev}"));
+        assert_eq!(clients[0]["level"], 0);
+
+        // Reset account traffic clears quota_exceeded back to active
+        dom.execute_action("reset_account_traffic", &json!({ "id": over_id }))
+            .unwrap();
+        let snap2 = dom.snapshot().unwrap();
+        assert_eq!(
+            snap2
+                .accounts
+                .iter()
+                .find(|a| a.username == "over_u")
+                .unwrap()
+                .effective_status,
+            "active"
+        );
     }
 }
