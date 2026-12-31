@@ -5,14 +5,17 @@ import {
   DkActionMenu,
   DkAsyncBoundary,
   DkBadge,
+  DkBanner,
   DkBatchTaskBar,
   DkButton,
   DkConfirmDangerDialog,
   DkDataTable,
+  DkDialog,
   DkField,
   DkIcon,
   DkIconButton,
   DkPopover,
+  DkSegmentedControl,
   DkSelect,
   DkSettingGroup,
   DkStickyActionBar,
@@ -22,6 +25,7 @@ import {
   DkWorkPage,
   useToast,
   type DkBatchTaskSummary,
+  type DkSegmentOption,
   type DkSelectOption,
   type DkTableColumn,
 } from '~/ui'
@@ -90,6 +94,19 @@ const statusFilter = ref('')
 const selectedRowIds = ref<string[]>([])
 const batchDeleteOpen = ref(false)
 const batchTask = ref<DkBatchTaskSummary | null>(null)
+
+// JSON import/export state
+type InboundImportMode = 'create_new_auto_port' | 'overwrite_by_id'
+const importModalOpen = ref(false)
+const importJsonText = ref('')
+const importMode = ref<InboundImportMode>('create_new_auto_port')
+const importingInbounds = ref(false)
+const importFileInputRef = ref<HTMLInputElement | null>(null)
+
+const importModeOptions = computed<DkSegmentOption[]>(() => [
+  { value: 'create_new_auto_port', label: t('access.inbounds.importModeCreateAutoPort') },
+  { value: 'overwrite_by_id', label: t('access.inbounds.importModeOverwriteById') },
+])
 
 interface MountedHostEntry {
   id: string
@@ -707,6 +724,203 @@ function securityLabel(sec: Security): string {
   if (sec === 'tls') return t('access.hosts.securityTls')
   return t('access.hosts.securityNone')
 }
+
+const RESERVED_DEDICATED_PORTS = new Set([22, 80, 443, 9080, 9443])
+
+function slugifyId(raw: string): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9-_]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 36)
+  return cleaned || 'inbound'
+}
+
+function allocateUniqueInboundId(base: string, usedIds: Set<string>): string {
+  const slug = slugifyId(base)
+  if (!usedIds.has(slug)) {
+    usedIds.add(slug)
+    return slug
+  }
+  let idx = 2
+  while (idx < 10_000) {
+    const candidate = `${slug}-${idx}`
+    if (!usedIds.has(candidate)) {
+      usedIds.add(candidate)
+      return candidate
+    }
+    idx += 1
+  }
+  const fallback = `${slug}-${Date.now().toString(36)}`
+  usedIds.add(fallback)
+  return fallback
+}
+
+function exportInboundsJson(entries: ReadonlyArray<{ id: string; inbound: Inbound }>) {
+  if (entries.length === 0) return
+  const doc = {
+    version: 1,
+    inbounds: entries.map(({ id, inbound }) => ({
+      id,
+      ...inbound,
+    })),
+  }
+  const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `nodectl-inbounds-${stamp}.json`
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  toast.success(t('access.inbounds.exportJsonToast', { count: entries.length }))
+}
+
+function onExportAllInboundsJson() {
+  exportInboundsJson(parentRows.value.map(row => ({ id: row.id, inbound: row.inbound })))
+}
+
+function onExportSelectedInboundsJson() {
+  exportInboundsJson(selectedParentRows.value.map(row => ({ id: row.id, inbound: row.inbound })))
+}
+
+function openImportInboundsModal() {
+  importJsonText.value = ''
+  importMode.value = 'create_new_auto_port'
+  importModalOpen.value = true
+}
+
+function onImportFileSelected(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file) return
+  const reader = new FileReader()
+  reader.addEventListener('load', () => {
+    if (typeof reader.result === 'string') {
+      importJsonText.value = reader.result
+    }
+  })
+  reader.readAsText(file)
+  if (input) input.value = ''
+}
+
+interface ParsedInboundImportPlan {
+  entries: Array<{ id: string; inbound: Inbound }>
+  adjustedPortCount: number
+  error: string | null
+}
+
+const parsedImportPlan = computed<ParsedInboundImportPlan>(() => {
+  const raw = importJsonText.value.trim()
+  if (!raw) return { entries: [], adjustedPortCount: 0, error: null }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return { entries: [], adjustedPortCount: 0, error: t('access.inbounds.importInvalidJson') }
+  }
+
+  let list: unknown
+  if (Array.isArray(parsed)) {
+    list = parsed
+  } else if (parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).inbounds)) {
+    list = (parsed as Record<string, unknown>).inbounds
+  } else {
+    return { entries: [], adjustedPortCount: 0, error: t('access.inbounds.importInvalidJson') }
+  }
+
+  if (!Array.isArray(list) || list.length === 0) {
+    return { entries: [], adjustedPortCount: 0, error: t('access.inbounds.importEmptyError') }
+  }
+
+  const existingInbounds = overview.value?.catalogue.inbounds ?? {}
+  const usedIds = new Set<string>(Object.keys(existingInbounds))
+  const usedPorts = new Set<number>(RESERVED_DEDICATED_PORTS)
+  for (const ib of Object.values(existingInbounds)) {
+    if (ib.port > 0) usedPorts.add(ib.port)
+  }
+
+  const entries: Array<{ id: string; inbound: Inbound }> = []
+  let adjustedPortCount = 0
+
+  for (let i = 0; i < list.length; i += 1) {
+    const rawItem = list[i]
+    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+      return { entries: [], adjustedPortCount: 0, error: t('access.inbounds.importItemInvalid', { index: i + 1 }) }
+    }
+    const record = rawItem as Record<string, unknown>
+    let rawId = typeof record.id === 'string' ? record.id.trim() : ''
+    let inboundObj: Record<string, unknown>
+    if (record.inbound && typeof record.inbound === 'object' && !Array.isArray(record.inbound)) {
+      inboundObj = { ...(record.inbound as Record<string, unknown>) }
+    } else {
+      const { id: _strippedId, ...rest } = record
+      inboundObj = rest
+    }
+
+    const remark = typeof inboundObj.remark === 'string' ? inboundObj.remark.trim() : ''
+    const protocol = typeof inboundObj.protocol === 'string' ? inboundObj.protocol.trim() : ''
+    if (!remark || !protocol) {
+      return { entries: [], adjustedPortCount: 0, error: t('access.inbounds.importItemInvalid', { index: i + 1 }) }
+    }
+
+    const inbound = inboundObj as unknown as Inbound
+    let targetId: string
+
+    if (importMode.value === 'overwrite_by_id') {
+      targetId = rawId || allocateUniqueInboundId(remark, usedIds)
+      usedIds.add(targetId)
+      entries.push({ id: targetId, inbound })
+    } else {
+      const baseName = rawId ? `${rawId}-import` : remark
+      targetId = allocateUniqueInboundId(baseName, usedIds)
+      const cloned: Inbound = {
+        ...inbound,
+        tag: null,
+        uds_socket: null,
+      }
+      const listener = cloned.listener ?? 'dedicated'
+      if (listener === 'dedicated' && typeof cloned.port === 'number' && cloned.port > 0) {
+        let nextPort = cloned.port
+        if (usedPorts.has(nextPort)) {
+          while (usedPorts.has(nextPort) && nextPort < 65535) {
+            nextPort += 1
+          }
+          if (usedPorts.has(nextPort) || nextPort > 65535) {
+            return { entries: [], adjustedPortCount: 0, error: t('access.inbounds.importPortExhausted') }
+          }
+          cloned.port = nextPort
+          adjustedPortCount += 1
+        }
+        usedPorts.add(cloned.port)
+      }
+      entries.push({ id: targetId, inbound: cloned })
+    }
+  }
+
+  return { entries, adjustedPortCount, error: null }
+})
+
+async function onSubmitImportInbounds() {
+  if (!overview.value || parsedImportPlan.value.entries.length === 0 || parsedImportPlan.value.error) return
+  importingInbounds.value = true
+  try {
+    const edits: CatalogueEdit[] = parsedImportPlan.value.entries.map(({ id, inbound }) => ({
+      kind: 'inbound',
+      id,
+      value: inbound,
+    }))
+    await commitEdits(edits, { baseRevision: overview.value.revision })
+    const count = edits.length
+    importModalOpen.value = false
+    importJsonText.value = ''
+    toast.success(t('access.inbounds.importSuccessToast', { count }))
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    importingInbounds.value = false
+  }
+}
 </script>
 
 <template>
@@ -714,6 +928,22 @@ function securityLabel(sec: Security): string {
     <template #actions>
       <DkButton variant="filled" icon="plus" @click="openCreate">
         {{ t('access.inbounds.addManagedAction') }}
+      </DkButton>
+      <DkButton
+        variant="tonal"
+        icon="upload"
+        :disabled="busy || !overview"
+        @click="openImportInboundsModal"
+      >
+        {{ t('access.inbounds.importJsonAction') }}
+      </DkButton>
+      <DkButton
+        variant="tonal"
+        icon="download"
+        :disabled="busy || parentRows.length === 0"
+        @click="onExportAllInboundsJson"
+      >
+        {{ t('access.inbounds.exportJsonAction') }}
       </DkButton>
       <DkButton
         variant="tonal"
@@ -993,6 +1223,15 @@ function securityLabel(sec: Security): string {
           <DkButton
             variant="tonal"
             size="sm"
+            icon="download"
+            :disabled="busy"
+            @click="onExportSelectedInboundsJson"
+          >
+            {{ t('access.inbounds.exportJsonAction') }}
+          </DkButton>
+          <DkButton
+            variant="tonal"
+            size="sm"
             icon="check"
             :disabled="busy"
             @click="onBatchSetEnabled(true)"
@@ -1052,6 +1291,86 @@ function securityLabel(sec: Security): string {
       :host-ids="shareHostIds"
       @update:open="v => { shareOpen = v }"
     />
+
+    <DkDialog
+      :open="importModalOpen"
+      :title="t('access.inbounds.importModalTitle')"
+      size="lg"
+      @update:open="v => { importModalOpen = v }"
+    >
+      <div class="nc-import-dialog">
+        <div class="nc-import-toolbar">
+          <input
+            ref="importFileInputRef"
+            type="file"
+            accept=".json,application/json"
+            class="nc-hidden-file"
+            @change="onImportFileSelected"
+          >
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="upload"
+            :disabled="importingInbounds"
+            @click="importFileInputRef?.click()"
+          >
+            {{ t('access.inbounds.importLoadFileAction') }}
+          </DkButton>
+          <div class="nc-import-badges">
+            <DkBadge
+              v-if="parsedImportPlan.entries.length > 0 && !parsedImportPlan.error"
+              tone="success"
+              size="sm"
+            >
+              {{ t('access.inbounds.importParsedCount', { count: parsedImportPlan.entries.length }) }}
+            </DkBadge>
+            <DkBadge
+              v-if="parsedImportPlan.adjustedPortCount > 0 && !parsedImportPlan.error"
+              tone="info"
+              size="sm"
+            >
+              {{ t('access.inbounds.importPortsAdjustedBadge', { count: parsedImportPlan.adjustedPortCount }) }}
+            </DkBadge>
+          </div>
+        </div>
+
+        <DkSegmentedControl
+          :model-value="importMode"
+          :label="t('access.inbounds.importModeLabel')"
+          :options="importModeOptions"
+          @update:model-value="v => { importMode = v as InboundImportMode }"
+        />
+
+        <DkBanner
+          v-if="parsedImportPlan.error"
+          tone="danger"
+          :title="parsedImportPlan.error"
+        />
+
+        <DkField
+          v-model="importJsonText"
+          type="textarea"
+          :rows="10"
+          :label="t('access.inbounds.importJsonLabel')"
+          :placeholder="t('access.inbounds.importJsonPlaceholder')"
+          :supporting-text="t('access.inbounds.importJsonHint')"
+        />
+      </div>
+      <template #footer>
+        <DkButton variant="text" :disabled="importingInbounds" @click="importModalOpen = false">
+          {{ t('access.common.cancel') }}
+        </DkButton>
+        <DkButton
+          variant="filled"
+          icon="upload"
+          :loading="importingInbounds"
+          :disabled="parsedImportPlan.entries.length === 0 || Boolean(parsedImportPlan.error)"
+          @click="onSubmitImportInbounds"
+        >
+          {{ t('access.inbounds.importSubmitAction', { count: parsedImportPlan.entries.length }) }}
+        </DkButton>
+      </template>
+    </DkDialog>
 
     <DkConfirmDangerDialog
       :open="Boolean(deleteTarget)"
@@ -1241,5 +1560,26 @@ function securityLabel(sec: Security): string {
   justify-content: flex-end;
   gap: 2px;
   flex-shrink: 0;
+}
+.nc-import-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.nc-import-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nc-import-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.nc-hidden-file {
+  display: none;
 }
 </style>

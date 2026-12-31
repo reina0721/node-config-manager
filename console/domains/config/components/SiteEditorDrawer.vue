@@ -55,7 +55,7 @@ interface LocationDraft {
   cache_control: string
   attachment_filename: string
   max_ranges: string
-  disable_gzip: boolean
+  legacy_disable_gzip: boolean
   // loopback-proxy
   upstream_port: string
   protocol: LoopbackProxyProtocol
@@ -123,7 +123,7 @@ function locationToDraft(loc: EdgeLocation): LocationDraft {
     cache_control: '',
     attachment_filename: '',
     max_ranges: '',
-    disable_gzip: false,
+    legacy_disable_gzip: false,
     upstream_port: '8080',
     protocol: 'http',
     profile: 'standard',
@@ -154,7 +154,7 @@ function locationToDraft(loc: EdgeLocation): LocationDraft {
     base.cache_control = loc.backend.cache_control ?? ''
     base.attachment_filename = loc.backend.attachment_filename ?? ''
     base.max_ranges = loc.backend.max_ranges != null ? String(loc.backend.max_ranges) : ''
-    base.disable_gzip = Boolean(loc.backend.disable_gzip)
+    base.legacy_disable_gzip = Boolean(loc.backend.disable_gzip)
   } else if (loc.backend.kind === 'loopback-proxy') {
     base.upstream_port = String(loc.backend.upstream_port)
     base.protocol = loc.backend.protocol ?? 'http'
@@ -189,7 +189,7 @@ function createDefaultLocationDraft(): LocationDraft {
     cache_control: '',
     attachment_filename: '',
     max_ranges: '',
-    disable_gzip: false,
+    legacy_disable_gzip: false,
     upstream_port: '8080',
     protocol: 'http',
     profile: 'standard',
@@ -468,7 +468,7 @@ function buildSitePayload(): EdgeSite | null {
         cache_control: loc.cache_control.trim() || null,
         attachment_filename: loc.attachment_filename.trim() || null,
         max_ranges: maxRangesNum,
-        disable_gzip: loc.disable_gzip,
+        disable_gzip: loc.gzip_override === 'default' ? loc.legacy_disable_gzip : false,
       }
     } else if (loc.backendKind === 'loopback-proxy') {
       const port = Number(loc.upstream_port.trim())
@@ -831,10 +831,6 @@ function backendSummary(loc: LocationDraft): string {
                   <label class="nc-inline-switch">
                     <DkSwitch v-model="loc.spa_fallback" :aria-label="t('config.nginx.drawer.spaFallbackLabel')" />
                     <span>{{ t('config.nginx.drawer.spaFallbackLabel') }}</span>
-                  </label>
-                  <label class="nc-inline-switch">
-                    <DkSwitch v-model="loc.disable_gzip" :aria-label="t('config.nginx.drawer.disableGzipLabel')" />
-                    <span>{{ t('config.nginx.drawer.disableGzipLabel') }}</span>
                   </label>
                 </div>
               </template>

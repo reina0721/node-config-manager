@@ -233,6 +233,10 @@ async function toggleSiteEnabled(site: EdgeSite, nextEnabled: boolean) {
   await runCommitEdits([{ kind: 'toggle-site', id: site.id, enabled: nextEnabled }])
 }
 
+async function toggleWebServicesEnabled(nextEnabled: boolean) {
+  await runCommitEdits([{ kind: 'set-web-services-enabled', enabled: nextEnabled }])
+}
+
 async function confirmDeleteSite() {
   if (!deleteTarget.value) return
   const ok = await runCommitEdits([{ kind: 'delete-site', id: deleteTarget.value.id }])
@@ -442,6 +446,14 @@ function refreshAll() {
 <template>
   <DkWorkPage wide :title="t('config.nginx.title')" :description="t('config.nginx.description')">
     <template #actions>
+      <div v-if="overview" class="nc-header-toggle">
+        <DkSwitch
+          :model-value="overview.web_services_enabled"
+          :disabled="committing"
+          :label="t('config.nginx.webServicesToggleLabel')"
+          @update:model-value="v => toggleWebServicesEnabled(Boolean(v))"
+        />
+      </div>
       <DkButton
         variant="tonal"
         size="sm"
@@ -872,6 +884,15 @@ function refreshAll() {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.nc-header-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: var(--dk-radius-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--dk-surface-card);
 }
 
 .nc-kpi-strip {
