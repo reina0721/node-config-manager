@@ -407,7 +407,7 @@ pub fn json_to_yaml(val: &Value) -> String {
 /// Maximum schedule period cap before Hamilton Largest-Remainder apportionment.
 pub const SWRR_MAX_PERIOD: u64 = 256;
 
-/// One protocol bucket in 2D weighted scheduling (`protocol_weight` × per-entry `(canonical_id, fp_weight)`).
+/// One protocol bucket in 2D weighted scheduling (`protocol_weight` 鑴?per-entry `(canonical_id, fp_weight)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwrrBucket {
     pub protocol_weight: u32,
@@ -949,6 +949,7 @@ mod tests {
             reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
             reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
             reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
             vless: encrypted.then(|| EncryptionSecrets {
                 xhttp: pair(1),
                 ws: pair(2),

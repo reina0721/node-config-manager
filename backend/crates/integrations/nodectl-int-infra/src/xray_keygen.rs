@@ -53,7 +53,10 @@ impl KeyGeneratorPort for XrayKeyGenerator {
         std::path::Path::new(&config.runtime.xray_binary).is_file()
     }
 
-    fn generate_vless_encryption(&self, config: &Config) -> Result<EncryptionSecrets, DomainError> {
+    fn generate_vless_encryption_pair(
+        &self,
+        config: &Config,
+    ) -> Result<EncryptionPair, DomainError> {
         let expected = versions_lock().version("xray")?;
         let version_out = self
             .runner
@@ -69,17 +72,17 @@ impl KeyGeneratorPort for XrayKeyGenerator {
             ));
         }
 
-        let next_pair = || -> Result<EncryptionPair, DomainError> {
-            let out = self
-                .runner
-                .run(&CommandSpec::new(&config.runtime.xray_binary, ["vlessenc"]))?;
-            Self::parse_mlkem_pair(&String::from_utf8_lossy(&out.stdout))
-        };
+        let out = self
+            .runner
+            .run(&CommandSpec::new(&config.runtime.xray_binary, ["vlessenc"]))?;
+        Self::parse_mlkem_pair(&String::from_utf8_lossy(&out.stdout))
+    }
 
+    fn generate_vless_encryption(&self, config: &Config) -> Result<EncryptionSecrets, DomainError> {
         Ok(EncryptionSecrets {
-            xhttp: next_pair()?,
-            ws: next_pair()?,
-            reality: next_pair()?,
+            xhttp: self.generate_vless_encryption_pair(config)?,
+            ws: self.generate_vless_encryption_pair(config)?,
+            reality: self.generate_vless_encryption_pair(config)?,
         })
     }
 }

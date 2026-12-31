@@ -14,14 +14,13 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nodectl_contracts::{
     Config, DomainDescriptor, DomainModule, LifecycleContributor, RenderContributor, Secrets,
     catalogue::{
-        Listener, Protocol, Transport, derive_inbound_password, derive_inbound_ss2022_key,
-        derive_inbound_uuid,
+        Listener, Protocol, Transport, derive_inbound_password, derive_inbound_secret_bytes,
+        derive_inbound_ss2022_key, derive_inbound_uuid,
     },
-    ports::ProxyClientLookupPort,
+    ports::{KeyGeneratorPort, ProxyClientLookupPort},
     spi::{NginxFragments, RenderContext},
 };
 use nodectl_kernel::DomainError;
-use ring::hmac;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, sync::Arc};
 use uuid::Uuid;
@@ -29,22 +28,32 @@ use uuid::Uuid;
 #[derive(Clone, Default)]
 pub struct CatalogueDomain {
     pub clients: Option<Arc<dyn ProxyClientLookupPort>>,
+    pub key_generator: Option<Arc<dyn KeyGeneratorPort>>,
 }
 
 impl CatalogueDomain {
     pub fn new() -> Self {
-        Self { clients: None }
+        Self {
+            clients: None,
+            key_generator: None,
+        }
     }
 
     pub fn with_clients(clients: Option<Arc<dyn ProxyClientLookupPort>>) -> Self {
-        Self { clients }
+        Self {
+            clients,
+            key_generator: None,
+        }
+    }
+
+    pub fn with_key_generator(mut self, key_generator: Option<Arc<dyn KeyGeneratorPort>>) -> Self {
+        self.key_generator = key_generator;
+        self
     }
 
     /// Derive deterministic per-inbound secret material without persisting duplicate secrets.
     pub fn derive_listener_secret(secrets: &Secrets, inbound_id: Uuid, purpose: &str) -> Vec<u8> {
-        let key = hmac::Key::new(hmac::HMAC_SHA256, secrets.reality_private_key.as_bytes());
-        let msg = format!("nodectl-catalogue:{purpose}:{inbound_id}");
-        hmac::sign(&key, msg.as_bytes()).as_ref().to_vec()
+        derive_inbound_secret_bytes(secrets, inbound_id, purpose).to_vec()
     }
 
     /// Derive deterministic WireGuard / AmneziaWG x25519 keypair from master secret + inbound ID.
@@ -395,6 +404,7 @@ mod tests {
             reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
             reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
             reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),

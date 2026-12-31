@@ -108,6 +108,14 @@ pub trait KeyGeneratorPort: Send + Sync {
     }
 
     fn generate_vless_encryption(&self, config: &Config) -> Result<EncryptionSecrets, DomainError>;
+
+    /// Generate a single ML-KEM-768 VLESS encryption/decryption pair (for 1-click inbound keygen).
+    fn generate_vless_encryption_pair(
+        &self,
+        config: &Config,
+    ) -> Result<crate::config::EncryptionPair, DomainError> {
+        self.generate_vless_encryption(config).map(|s| s.xhttp)
+    }
 }
 
 /// Narrow cross-leaf port decoupling `dom-share` from `dom-proxy-access` enrollment internals.

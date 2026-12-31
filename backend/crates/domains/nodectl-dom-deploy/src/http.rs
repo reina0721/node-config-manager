@@ -2375,6 +2375,7 @@ mod tests {
             reality_uuid: Uuid::new_v4().to_string(),
             reality_private_key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".into(),
             reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),

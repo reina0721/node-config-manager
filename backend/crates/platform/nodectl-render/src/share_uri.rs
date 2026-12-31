@@ -707,6 +707,7 @@ mod tests {
             reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
             reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
             reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),

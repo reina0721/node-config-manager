@@ -145,16 +145,20 @@ impl LifecycleContributor for CnWarpDomain {
         }
         let assets_ready = Path::new(RUNTIME_ASSETS_DIR).join("geoip.dat").is_file()
             && Path::new(RUNTIME_ASSETS_DIR).join("geosite.dat").is_file();
-        let summary = if assets_ready {
-            "CN WARP fail-closed routing and geodata assets ready".into()
+        let (check_id, summary) = if assets_ready {
+            (
+                "cn_warp_ready",
+                "CN WARP fail-closed routing and geodata assets ready",
+            )
         } else {
-            "CN WARP policy configured fail-closed".into()
+            (
+                "cn_warp_configured",
+                "CN WARP policy configured fail-closed",
+            )
         };
-        Ok(vec![HealthCheck {
-            component: "cn-warp".into(),
-            ok: true,
-            summary,
-        }])
+        Ok(vec![
+            HealthCheck::new("cn-warp", true, summary).with_check_id(check_id),
+        ])
     }
 }
 
@@ -297,6 +301,7 @@ mod tests {
             reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
             reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
             reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),

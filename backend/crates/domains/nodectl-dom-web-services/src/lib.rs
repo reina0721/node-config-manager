@@ -263,16 +263,20 @@ impl LifecycleContributor for WebServicesDomain {
             return Ok(Vec::new());
         }
         let published = Path::new(PUBLIC_ROOT).join("current/index.html").is_file();
-        let summary = if published {
-            "Network Lab camouflage site, LibreSpeed, and OpenList published".into()
+        let (check_id, summary) = if published {
+            (
+                "web_services_published",
+                "Network Lab camouflage site, LibreSpeed, and OpenList published",
+            )
         } else {
-            "LibreSpeed and OpenList loopback units configured".into()
+            (
+                "web_services_configured",
+                "LibreSpeed and OpenList loopback units configured",
+            )
         };
-        Ok(vec![HealthCheck {
-            component: "web-services".into(),
-            ok: true,
-            summary,
-        }])
+        Ok(vec![
+            HealthCheck::new("web-services", true, summary).with_check_id(check_id),
+        ])
     }
 }
 
@@ -402,6 +406,7 @@ mod tests {
             reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
             reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
             reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),
