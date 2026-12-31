@@ -54,3 +54,10 @@ pub struct BackupRestoreRequest {
     pub snapshot: String,
     pub confirm: String,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct CredentialsRotateResponse {
+    pub rotated: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+}
