@@ -203,8 +203,15 @@ impl RenderContributor for CatalogueDomain {
                     node["listen"] = json!(format!("/tmp/nodectl-ib-{}.sock,0660", id.simple()));
                 }
                 Listener::Dedicated => {
-                    node["listen"] = json!("0.0.0.0");
-                    node["port"] = json!(ib.port);
+                    if ib.port == 0
+                        && let Some(sock) = ib.uds_socket.as_deref().filter(|s| !s.is_empty())
+                    {
+                        node["listen"] = json!(format!("{sock},0660"));
+                    } else {
+                        let listen_addr = ib.listen.as_deref().unwrap_or("0.0.0.0");
+                        node["listen"] = json!(listen_addr);
+                        node["port"] = json!(ib.port);
+                    }
                 }
                 Listener::Fallback | Listener::Namespace => {}
             }

@@ -637,9 +637,9 @@ pub fn render_host_outbound_with_identity(
 ) -> Result<Value, DomainError> {
     use nodectl_contracts::catalogue::{
         Catalogue, HysteriaCongestion, Protocol, Security, Transport, VlessFlow, XhttpMode,
-        resolve_inbound_client_uuid, resolve_inbound_password, resolve_inbound_reality_keys,
-        resolve_inbound_ss_method, resolve_inbound_ss2022_key, resolve_inbound_vless_pair,
-        resolve_inbound_wg_private_key,
+        parse_host_address_entry, resolve_host_effective_sni, resolve_inbound_client_uuid,
+        resolve_inbound_password, resolve_inbound_reality_keys, resolve_inbound_ss_method,
+        resolve_inbound_ss2022_key, resolve_inbound_vless_pair, resolve_inbound_wg_private_key,
     };
 
     let target = Catalogue::resolve_inbound_target(c, &host.inbound)
@@ -650,13 +650,15 @@ pub fn render_host_outbound_with_identity(
         .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
 
     if target.protocol == Protocol::Wireguard {
+        let fallback_port = host.fallback_port(c, &target, Security::None);
+        let (addr_host, addr_port) = parse_host_address_entry(address, fallback_port)?;
         let server_priv = resolve_inbound_wg_private_key(s, target_uid);
         let server_pub = wg_public_key_from_private(&server_priv)?;
         let (client_priv, _) = derive_wg_client_keypair(s, &target.id)?;
         let ps = target.protocol_settings.as_ref();
         let addresses =
             derive_wg_client_addresses(ps.map(|p| p.wg_addresses.as_slice()).unwrap_or(&[]));
-        let endpoint = crate::share_uri::format_uri_authority(address, host.port);
+        let endpoint = crate::share_uri::format_uri_authority(&addr_host, addr_port);
         let mut peer = json!({
             "publicKey": server_pub,
             "endpoint": endpoint,
@@ -686,10 +688,12 @@ pub fn render_host_outbound_with_identity(
     }
 
     let eff_sec = host.resolve_security(&target)?;
-    let eff_sni = if host.sni.is_empty() {
-        target.default_sni.as_str()
+    let fallback_port = host.fallback_port(c, &target, eff_sec);
+    let (addr_host, addr_port) = parse_host_address_entry(address, fallback_port)?;
+    let eff_sni = if eff_sec == Security::None {
+        ""
     } else {
-        host.sni.as_str()
+        resolve_host_effective_sni(c, host, &target, &addr_host)
     };
     let eff_fp = if host.fingerprint.is_empty() {
         "chrome"
@@ -726,8 +730,11 @@ pub fn render_host_outbound_with_identity(
     let mut stream = json!({ "network": network, "security": sec_str });
     match target.stack.transport {
         Transport::Ws => {
-            stream["wsSettings"] =
-                json!({ "path": eff_path, "headers": { "Host": eff_host_header } });
+            let mut ws_obj = json!({ "path": eff_path });
+            if !eff_host_header.is_empty() {
+                ws_obj["headers"] = json!({ "Host": eff_host_header });
+            }
+            stream["wsSettings"] = ws_obj;
         }
         Transport::Xhttp => {
             let mode = match host
@@ -740,7 +747,10 @@ pub fn render_host_outbound_with_identity(
                 XhttpMode::StreamUp => "stream-up",
                 XhttpMode::StreamOne => "stream-one",
             };
-            let mut xhttp_obj = json!({ "path": eff_path, "mode": mode, "host": eff_host_header });
+            let mut xhttp_obj = json!({ "path": eff_path, "mode": mode });
+            if !eff_host_header.is_empty() {
+                xhttp_obj["host"] = json!(eff_host_header);
+            }
             if let Some(extra_raw) = &host.xhttp_extra
                 && let Ok(extra_val @ Value::Object(_)) = serde_json::from_str::<Value>(extra_raw)
             {
@@ -749,10 +759,44 @@ pub fn render_host_outbound_with_identity(
             stream["xhttpSettings"] = xhttp_obj;
         }
         Transport::Grpc => {
-            stream["grpcSettings"] = json!({ "serviceName": eff_path.trim_matches('/') });
+            let svc_name = if !host.path.is_empty() {
+                host.path.trim_matches('/')
+            } else {
+                target
+                    .transport_settings
+                    .as_ref()
+                    .and_then(|ts| ts.grpc_service_name.as_deref())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| target.path.trim_matches('/'))
+            };
+            let mut grpc_obj = json!({ "serviceName": svc_name });
+            let authority = if !host.host_header.is_empty() {
+                Some(host.host_header.as_str())
+            } else {
+                target
+                    .transport_settings
+                    .as_ref()
+                    .and_then(|ts| ts.grpc_authority.as_deref())
+                    .filter(|v| !v.is_empty())
+            };
+            if let Some(auth) = authority {
+                grpc_obj["authority"] = json!(auth);
+            }
+            if let Some(mm) = target
+                .transport_settings
+                .as_ref()
+                .and_then(|ts| ts.grpc_multi_mode)
+            {
+                grpc_obj["multiMode"] = json!(mm);
+            }
+            stream["grpcSettings"] = grpc_obj;
         }
         Transport::Httpupgrade => {
-            stream["httpupgradeSettings"] = json!({ "path": eff_path, "host": eff_host_header });
+            let mut hu_obj = json!({ "path": eff_path });
+            if !eff_host_header.is_empty() {
+                hu_obj["host"] = json!(eff_host_header);
+            }
+            stream["httpupgradeSettings"] = hu_obj;
         }
         Transport::Mkcp => {
             let mut kcp_obj = serde_json::Map::new();
@@ -843,10 +887,13 @@ pub fn render_host_outbound_with_identity(
     if eff_sec == Security::Tls {
         let alpn: Vec<&str> = if !host.alpn.is_empty() {
             host.alpn.iter().map(String::as_str).collect()
-        } else if network == "ws" {
-            vec!["http/1.1"]
         } else {
-            vec!["h2", "http/1.1"]
+            match target.stack.transport {
+                Transport::Ws | Transport::Httpupgrade => vec!["http/1.1"],
+                Transport::Grpc => vec!["h2"],
+                Transport::Hysteria => vec!["h3"],
+                _ => vec!["h2", "http/1.1"],
+            }
         };
         let mut tls_obj = json!({
             "serverName": eff_sni,
@@ -892,8 +939,8 @@ pub fn render_host_outbound_with_identity(
                 _ => resolve_inbound_client_uuid(s, target_uid),
             };
             let mut st = json!({
-                "address": address,
-                "port": host.port,
+                "address": addr_host,
+                "port": addr_port,
                 "id": uuid,
                 "encryption": "none"
             });
@@ -902,10 +949,14 @@ pub fn render_host_outbound_with_identity(
             } else {
                 None
             };
+            let supports_vision = target.stack.transport == Transport::Raw
+                && matches!(eff_sec, Security::Tls | Security::Reality);
             if let Some(pair) = vless_pair {
                 st["encryption"] = json!(pair.encryption);
-                st["flow"] = json!("xtls-rprx-vision-udp443");
-            } else if target.flow == Some(VlessFlow::Vision) {
+                if supports_vision {
+                    st["flow"] = json!("xtls-rprx-vision-udp443");
+                }
+            } else if supports_vision && target.flow == Some(VlessFlow::Vision) {
                 st["flow"] = json!("xtls-rprx-vision-udp443");
             }
             ("vless", st)
@@ -913,24 +964,24 @@ pub fn render_host_outbound_with_identity(
         Protocol::Vmess => (
             "vmess",
             json!({
-                "address": address,
-                "port": host.port,
+                "address": addr_host,
+                "port": addr_port,
                 "id": resolve_inbound_client_uuid(s, target_uid)
             }),
         ),
         Protocol::Trojan => (
             "trojan",
             json!({
-                "address": address,
-                "port": host.port,
+                "address": addr_host,
+                "port": addr_port,
                 "password": resolve_inbound_password(s, target_uid)
             }),
         ),
         Protocol::Shadowsocks => (
             "shadowsocks",
             json!({
-                "address": address,
-                "port": host.port,
+                "address": addr_host,
+                "port": addr_port,
                 "method": resolve_inbound_ss_method(s, target_uid, target.protocol),
                 "password": resolve_inbound_password(s, target_uid)
             }),
@@ -938,8 +989,8 @@ pub fn render_host_outbound_with_identity(
         Protocol::Shadowsocks2022 => (
             "shadowsocks",
             json!({
-                "address": address,
-                "port": host.port,
+                "address": addr_host,
+                "port": addr_port,
                 "method": resolve_inbound_ss_method(s, target_uid, target.protocol),
                 "password": resolve_inbound_ss2022_key(s, target_uid)
             }),
@@ -947,8 +998,8 @@ pub fn render_host_outbound_with_identity(
         Protocol::Hysteria2 => (
             "hysteria",
             json!({
-                "address": address,
-                "port": host.port
+                "address": addr_host,
+                "port": addr_port
             }),
         ),
         _ => {
@@ -983,13 +1034,22 @@ pub fn format_host_remark(
     let Some(tpl) = host.remark_template.as_deref().filter(|s| !s.is_empty()) else {
         return base_remark.to_owned();
     };
-    let eff_sni = if host.sni.is_empty() {
-        target.default_sni.as_str()
-    } else {
-        host.sni.as_str()
-    };
+    let eff_sec = host
+        .resolve_security(target)
+        .unwrap_or(target.stack.security);
+    let fallback_port = host.fallback_port(c, target, eff_sec);
+    // allow-fallback: display remark template formatting preserves raw address string on unvalidated inputs
+    let (addr_host, addr_port) =
+        nodectl_contracts::catalogue::parse_host_address_entry(address, fallback_port)
+            .unwrap_or_else(|_| (address.to_owned(), host.port));
+    let eff_sni =
+        nodectl_contracts::catalogue::resolve_host_effective_sni(c, host, target, &addr_host);
     let eff_host = if host.host_header.is_empty() {
-        if eff_sni.is_empty() { address } else { eff_sni }
+        if eff_sni.is_empty() {
+            addr_host.as_str()
+        } else {
+            eff_sni
+        }
     } else {
         host.host_header.as_str()
     };
@@ -1002,14 +1062,14 @@ pub fn format_host_remark(
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_else(|| format!("{:?}", target.protocol).to_ascii_lowercase());
-    let port_str = host.port.to_string();
+    let port_str = addr_port.to_string();
     let user_str = username.unwrap_or("default");
 
     tpl.replace("{REMARK}", base_remark)
         .replace("{PROTOCOL}", &protocol_str)
         .replace("{NODE}", node_name)
         .replace("{HOST}", eff_host)
-        .replace("{ADDRESS}", address)
+        .replace("{ADDRESS}", &addr_host)
         .replace("{PORT}", &port_str)
         .replace("{USERNAME}", user_str)
 }
@@ -1095,57 +1155,48 @@ pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
             }
         }
 
-        // Direct Host fallback for standalone enabled inbounds with zero attached hosts
-        // (only when at least one explicit host exists, preserving empty materialized catalogues).
-        if !m.hosts.is_empty() {
-            for (ib_id, ib) in &m.inbounds {
-                if !ib.is_effective_enabled(now_unix) {
-                    continue;
-                }
-                let id_str = ib_id.to_string();
-                if attached_inbounds.contains(&id_str) {
-                    continue;
-                }
-                let Some(target) = Catalogue::resolve_inbound_target(c, &id_str) else {
-                    continue;
+        // Direct Host fallback for standalone enabled inbounds with zero attached hosts.
+        for (ib_id, ib) in &m.inbounds {
+            if !ib.is_effective_enabled(now_unix) {
+                continue;
+            }
+            let id_str = ib_id.to_string();
+            if attached_inbounds.contains(&id_str) {
+                continue;
+            }
+            let Some(target) = Catalogue::resolve_inbound_target(c, &id_str) else {
+                continue;
+            };
+            if !target.is_effective_enabled(now_unix)
+                || !protocol_supports_xray_host_export(target.protocol)
+            {
+                continue;
+            }
+            let Some(direct_host) = crate::share_uri::synthesize_direct_host(c, &target) else {
+                continue;
+            };
+            if let Some(addr) = direct_host.addresses.first() {
+                let base =
+                    format_host_remark(c, &direct_host, &target, addr, &direct_host.remark, None);
+                let display_name = if seen_names.insert(base.clone()) {
+                    base
+                } else {
+                    let disambig = format!("{base}-{}", &ib_id.simple().to_string()[..6]);
+                    seen_names.insert(disambig.clone());
+                    disambig
                 };
-                if !target.is_effective_enabled(now_unix)
-                    || !protocol_supports_xray_host_export(target.protocol)
-                {
-                    continue;
-                }
-                let Some(direct_host) = crate::share_uri::synthesize_direct_host(c, &target) else {
-                    continue;
+                let fp = if direct_host.fingerprint.is_empty() {
+                    "chrome"
+                } else {
+                    direct_host.fingerprint.as_str()
                 };
-                if let Some(addr) = direct_host.addresses.first() {
-                    let base = format_host_remark(
-                        c,
-                        &direct_host,
-                        &target,
-                        addr,
-                        &direct_host.remark,
-                        None,
-                    );
-                    let display_name = if seen_names.insert(base.clone()) {
-                        base
-                    } else {
-                        let disambig = format!("{base}-{}", &ib_id.simple().to_string()[..6]);
-                        seen_names.insert(disambig.clone());
-                        disambig
-                    };
-                    let fp = if direct_host.fingerprint.is_empty() {
-                        "chrome"
-                    } else {
-                        direct_host.fingerprint.as_str()
-                    };
-                    list.push(json!({
-                        "name": display_name,
-                        "transport": direct_host.inbound,
-                        "fingerprint": fp,
-                        "weight": direct_host.weight,
-                        "outbound": render_host_outbound(c, s, &direct_host, addr, &display_name)?
-                    }));
-                }
+                list.push(json!({
+                    "name": display_name,
+                    "transport": direct_host.inbound,
+                    "fingerprint": fp,
+                    "weight": direct_host.weight,
+                    "outbound": render_host_outbound(c, s, &direct_host, addr, &display_name)?
+                }));
             }
         }
 
@@ -2060,9 +2111,9 @@ mod tests {
             grpc_ib["streamSettings"]["tlsSettings"]["minVersion"],
             "1.3"
         );
-        assert_eq!(
-            grpc_ib["settings"]["clients"][0]["flow"],
-            "xtls-rprx-vision"
+        assert!(
+            grpc_ib["settings"]["clients"][0].get("flow").is_none(),
+            "xtls-rprx-vision must be gated strictly to Raw + (Tls|Reality), never gRPC"
         );
         // Dual-stack IPv6 clone emitted automatically
         let grpc_v6 = inbounds

@@ -324,7 +324,9 @@ pub fn compile_xray_inbounds_at(
                     .as_ref()
                     .map(|p| p.decryption.as_str())
                     .unwrap_or("none");
-                if vless_pair.is_some() || ib.flow == Some(VlessFlow::Vision) {
+                let supports_vision = stack.transport == Transport::Raw
+                    && matches!(stack.security, Security::Tls | Security::Reality);
+                if supports_vision && (vless_pair.is_some() || ib.flow == Some(VlessFlow::Vision)) {
                     client["flow"] = json!("xtls-rprx-vision");
                 }
                 let mut st = json!({
@@ -999,6 +1001,8 @@ pub fn compile_xray_inbounds_at(
             }
             stream["security"] = json!("reality");
             stream["realitySettings"] = real_obj;
+        } else {
+            stream["security"] = json!("none");
         }
 
         let compiled_sockopt = ts
@@ -1040,23 +1044,32 @@ pub fn compile_xray_inbounds_at(
             node["streamSettings"] = stream;
         }
 
+        let dedicated_uds = stack.listener == Listener::Dedicated
+            && ib.port == 0
+            && ib.uds_socket.as_deref().is_some_and(|s| !s.is_empty());
+
         match stack.listener {
             Listener::SharedHttps => {
                 let sock = effective_uds_socket(&id_simple, ib);
                 node["listen"] = json!(format!("{sock},0660"));
             }
             Listener::Dedicated => {
-                let listen_addr = if let Some(explicit) = ib.listen.as_deref() {
-                    explicit.to_owned()
-                } else if ib.protocol == Protocol::Tunnel
-                    && let Some(t) = &ib.tunnel
-                {
-                    t.listen.to_string()
+                if dedicated_uds {
+                    let sock = ib.uds_socket.as_deref().unwrap_or_default();
+                    node["listen"] = json!(format!("{sock},0660"));
                 } else {
-                    "0.0.0.0".to_owned()
-                };
-                node["listen"] = json!(listen_addr);
-                node["port"] = json!(ib.port);
+                    let listen_addr = if let Some(explicit) = ib.listen.as_deref() {
+                        explicit.to_owned()
+                    } else if ib.protocol == Protocol::Tunnel
+                        && let Some(t) = &ib.tunnel
+                    {
+                        t.listen.to_string()
+                    } else {
+                        "0.0.0.0".to_owned()
+                    };
+                    node["listen"] = json!(listen_addr);
+                    node["port"] = json!(ib.port);
+                }
             }
             Listener::Fallback => {
                 let sock = fallback_uds_socket(&id_simple);
@@ -1091,8 +1104,10 @@ pub fn compile_xray_inbounds_at(
 
         let explicit_listen =
             ib.listen.is_some() || (ib.protocol == Protocol::Tunnel && ib.tunnel.is_some());
-        let needs_v6_clone =
-            stack.listener == Listener::Dedicated && !explicit_listen && !c.node.ipv6.is_empty();
+        let needs_v6_clone = stack.listener == Listener::Dedicated
+            && !dedicated_uds
+            && !explicit_listen
+            && !c.node.ipv6.is_empty();
 
         if needs_v6_clone {
             let mut v6_node = node.clone();
@@ -1162,6 +1177,10 @@ pub fn compile_nginx_transports_at(c: &Config, now_unix: u64) -> Vec<String> {
                 "        location = {} {{\n            proxy_http_version 1.1;\n            proxy_set_header Upgrade $http_upgrade;\n            proxy_set_header Connection \"upgrade\";\n            proxy_set_header Host $host;\n            proxy_set_header X-Real-IP $remote_addr;\n            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n            proxy_set_header X-Forwarded-Proto $scheme;\n            proxy_read_timeout 1h;\n            proxy_send_timeout 1h;\n            proxy_buffering off;\n            proxy_request_buffering off;\n            proxy_pass http://unix:{}:;\n        }}",
                 ib.path, sock
             ),
+            Transport::Grpc => format!(
+                "        location ^~ {} {{\n            client_max_body_size 0;\n            client_body_timeout 1h;\n            grpc_read_timeout 1h;\n            grpc_send_timeout 1h;\n            grpc_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n            grpc_set_header X-Real-IP $remote_addr;\n            grpc_pass grpc://unix:{};\n        }}",
+                ib.path, sock
+            ),
             _ => continue,
         };
         blocks.push(block);
@@ -1201,10 +1220,18 @@ pub fn compile_effective_listeners_and_uds_at(
                 uds.push(effective_uds_socket(&id_simple, ib));
             }
             Listener::Dedicated => {
-                if stack.uses_udp_socket() {
-                    udp.insert(ib.port);
+                if ib.port == 0
+                    && let Some(sock) = ib.uds_socket.as_deref().filter(|s| !s.is_empty())
+                {
+                    uds.push(sock.to_owned());
                 } else {
-                    tcp.insert(ib.port);
+                    let (uses_tcp, uses_udp) = ib.uses_tcp_udp(stack);
+                    if uses_tcp {
+                        tcp.insert(ib.port);
+                    }
+                    if uses_udp {
+                        udp.insert(ib.port);
+                    }
                 }
             }
             Listener::Fallback | Listener::Namespace => {}

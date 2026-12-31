@@ -10,8 +10,8 @@ use nodectl_contracts::{
     Config, Secrets,
     catalogue::{
         Catalogue, Format, Host, Protocol, Security, SubSortMode, Transport,
-        adapt_legacy_v1_to_catalogue, derive_ss2022_user_key, resolve_inbound_ss_method,
-        resolve_inbound_ss2022_key, resolve_inbound_wg_private_key,
+        adapt_legacy_v1_to_catalogue, derive_ss2022_user_key, parse_host_address_entry,
+        resolve_inbound_ss_method, resolve_inbound_ss2022_key, resolve_inbound_wg_private_key,
     },
     ports::SubscriptionClientView,
 };
@@ -70,15 +70,18 @@ fn vless_endpoint(o: &Value) -> (&Value, &Value, &Value, &Value, &Value) {
     }
 }
 
-fn mihomo_transport(node: &mut Value, stream: &Value, is_reality: bool) {
+fn mihomo_transport(node: &mut Value, stream: &Value, security: &str) {
+    let is_tls = security == "tls";
     match stream["network"].as_str() {
         Some("ws") => {
-            node["alpn"] = json!(["http/1.1"]);
+            if is_tls {
+                node["alpn"] = json!(["http/1.1"]);
+            }
             node["ws-opts"] = stream["wsSettings"].clone();
         }
         Some("xhttp") => {
-            // REALITY handshakes must not declare explicit ALPN on Mihomo.
-            if !is_reality {
+            // REALITY handshakes and plaintext transports must not declare explicit ALPN on Mihomo.
+            if is_tls {
                 node["alpn"] = json!(["h2", "http/1.1"]);
             }
             node["xhttp-opts"] = stream["xhttpSettings"].clone();
@@ -88,7 +91,7 @@ fn mihomo_transport(node: &mut Value, stream: &Value, is_reality: bool) {
         }
         Some("grpc") => {
             node["network"] = json!("grpc");
-            if !is_reality {
+            if is_tls {
                 node["alpn"] = json!(["h2"]);
             }
             node["grpc-opts"] = json!({
@@ -97,12 +100,17 @@ fn mihomo_transport(node: &mut Value, stream: &Value, is_reality: bool) {
         }
         Some("httpupgrade") => {
             node["network"] = json!("ws");
-            node["alpn"] = json!(["http/1.1"]);
+            if is_tls {
+                node["alpn"] = json!(["http/1.1"]);
+            }
             node["ws-opts"] = json!({
                 "path": stream["httpupgradeSettings"]["path"],
                 "v2ray-http-upgrade": true
             });
-            if let Some(host) = stream["httpupgradeSettings"]["host"].as_str() {
+            if let Some(host) = stream["httpupgradeSettings"]["host"]
+                .as_str()
+                .filter(|h| !h.is_empty())
+            {
                 node["ws-opts"]["headers"]["Host"] = json!(host);
             }
         }
@@ -116,12 +124,9 @@ pub fn mihomo_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
         return mihomo_managed_node(name, o, host);
     }
     let (address, port, uuid, encryption, flow) = vless_endpoint(o);
-    let real = stream["security"] == "reality";
-    let tls = if real {
-        &stream["realitySettings"]
-    } else {
-        &stream["tlsSettings"]
-    };
+    let sec = stream["security"].as_str().unwrap_or("none");
+    let is_reality = sec == "reality";
+    let is_tls = sec == "tls";
     let mut node = json!({
         "name": name,
         "type": "vless",
@@ -130,22 +135,29 @@ pub fn mihomo_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
         "uuid": uuid,
         "udp": true,
         "packet-encoding": "xudp",
-        "tls": true,
-        "servername": tls["serverName"],
-        "client-fingerprint": tls["fingerprint"],
-        "skip-cert-verify": false,
+        "tls": is_tls || is_reality,
         "network": stream["network"]
     });
-    mihomo_transport(&mut node, stream, real);
-    if real {
-        // Modern Xray-core REALITY requires X25519MLKEM768 key shares; Mihomo strips
-        // the hybrid share unless `support-x25519mlkem768: true` is explicitly set.
-        node["reality-opts"] = json!({
-            "public-key": tls["password"],
-            "short-id": tls["shortId"],
-            "support-x25519mlkem768": true
-        });
+    if is_tls || is_reality {
+        let tls = if is_reality {
+            &stream["realitySettings"]
+        } else {
+            &stream["tlsSettings"]
+        };
+        node["servername"] = tls["serverName"].clone();
+        node["client-fingerprint"] = tls["fingerprint"].clone();
+        node["skip-cert-verify"] = json!(false);
+        if is_reality {
+            // Modern Xray-core REALITY requires X25519MLKEM768 key shares; Mihomo strips
+            // the hybrid share unless `support-x25519mlkem768: true` is explicitly set.
+            node["reality-opts"] = json!({
+                "public-key": tls["password"],
+                "short-id": tls["shortId"],
+                "support-x25519mlkem768": true
+            });
+        }
     }
+    mihomo_transport(&mut node, stream, sec);
     if encryption
         .as_str()
         .is_some_and(|v| !v.is_empty() && v != "none")
@@ -159,13 +171,10 @@ pub fn mihomo_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
     if let Some(host) = host {
         node["udp"] = json!(host.mihomo_udp);
         node["ip-version"] = json!(host.mihomo_ip_version);
-        if !host.alpn.is_empty() && !real {
+        if is_tls && !host.alpn.is_empty() {
             node["alpn"] = json!(host.alpn);
         }
-        if !real
-            && stream["security"] == "tls"
-            && let Some(pcs) = &host.pinned_peer_cert_sha256
-        {
+        if is_tls && let Some(pcs) = &host.pinned_peer_cert_sha256 {
             node["fingerprint"] = json!(pcs.to_ascii_lowercase());
         }
     }
@@ -176,36 +185,65 @@ fn mihomo_managed_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
     let protocol = o["protocol"].as_str().unwrap_or("vless");
     let settings = &o["settings"];
     let stream = &o["streamSettings"];
-    let tls = stream["security"] == "tls";
+    let sec = stream["security"].as_str().unwrap_or("none");
+    let is_tls = sec == "tls";
+    let is_reality = sec == "reality";
     let mut node = match protocol {
-        "vmess" => json!({
-            "type": "vmess",
-            "uuid": settings["id"],
-            "alterId": 0,
-            "cipher": "auto",
-            "tls": tls,
-            "servername": stream["tlsSettings"]["serverName"],
-            "client-fingerprint": stream["tlsSettings"]["fingerprint"],
-            "network": if stream["network"] == "raw" { "tcp" } else { stream["network"].as_str().unwrap_or("tcp") }
-        }),
-        "trojan" => json!({
-            "type": "trojan",
-            "password": settings["password"],
-            "sni": stream["tlsSettings"]["serverName"],
-            "client-fingerprint": stream["tlsSettings"]["fingerprint"]
-        }),
+        "vmess" => {
+            let mut n = json!({
+                "type": "vmess",
+                "uuid": settings["id"],
+                "alterId": 0,
+                "cipher": "auto",
+                "tls": is_tls,
+                "network": if stream["network"] == "raw" { "tcp" } else { stream["network"].as_str().unwrap_or("tcp") }
+            });
+            if is_tls {
+                n["servername"] = stream["tlsSettings"]["serverName"].clone();
+                n["client-fingerprint"] = stream["tlsSettings"]["fingerprint"].clone();
+            }
+            n
+        }
+        "trojan" => {
+            let mut n = json!({
+                "type": "trojan",
+                "password": settings["password"],
+                "network": if stream["network"] == "raw" { "tcp" } else { stream["network"].as_str().unwrap_or("tcp") }
+            });
+            if is_tls {
+                n["sni"] = stream["tlsSettings"]["serverName"].clone();
+                n["client-fingerprint"] = stream["tlsSettings"]["fingerprint"].clone();
+            } else if is_reality {
+                let real = &stream["realitySettings"];
+                n["sni"] = real["serverName"].clone();
+                n["client-fingerprint"] = real["fingerprint"].clone();
+                n["reality-opts"] = json!({
+                    "public-key": real["password"],
+                    "short-id": real["shortId"],
+                    "support-x25519mlkem768": true
+                });
+            } else {
+                n["tls"] = json!(false);
+            }
+            n
+        }
         "shadowsocks" => json!({
             "type": "ss",
             "cipher": settings["method"],
             "password": settings["password"]
         }),
-        "socks" | "http" => json!({
-            "type": if protocol == "socks" { "socks5" } else { "http" },
-            "tls": tls,
-            "sni": stream["tlsSettings"]["serverName"],
-            "username": settings["user"],
-            "password": settings["pass"]
-        }),
+        "socks" | "http" => {
+            let mut n = json!({
+                "type": if protocol == "socks" { "socks5" } else { "http" },
+                "tls": is_tls,
+                "username": settings["user"],
+                "password": settings["pass"]
+            });
+            if is_tls {
+                n["sni"] = stream["tlsSettings"]["serverName"].clone();
+            }
+            n
+        }
         "tuic" => json!({
             "type": "tuic",
             "uuid": settings["uuid"],
@@ -261,13 +299,13 @@ fn mihomo_managed_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
     node["server"] = settings["address"].clone();
     node["port"] = settings["port"].clone();
     node["udp"] = json!(protocol != "http" && host.is_none_or(|h| h.mihomo_udp));
-    mihomo_transport(&mut node, stream, false);
+    mihomo_transport(&mut node, stream, sec);
     if let Some(host) = host {
         node["ip-version"] = json!(host.mihomo_ip_version);
-        if !host.alpn.is_empty() {
+        if is_tls && !host.alpn.is_empty() {
             node["alpn"] = json!(host.alpn);
         }
-        if tls && let Some(pcs) = &host.pinned_peer_cert_sha256 {
+        if is_tls && let Some(pcs) = &host.pinned_peer_cert_sha256 {
             node["fingerprint"] = json!(pcs.to_ascii_lowercase());
         }
     }
@@ -278,7 +316,11 @@ fn expand_explicit_mihomo_hosts(
     c: &Config,
     s: &Secrets,
 ) -> Result<Vec<(String, Value, u32)>, DomainError> {
-    let Some(m) = c.management.as_ref().filter(|m| !m.hosts.is_empty()) else {
+    let Some(m) = c
+        .management
+        .as_ref()
+        .filter(|m| m.materialized_builtins || !m.hosts.is_empty())
+    else {
         return Ok(Vec::new());
     };
     let mut enabled: Vec<_> = m
@@ -320,6 +362,12 @@ fn expand_explicit_mihomo_hosts(
             continue;
         }
         let multi = host.addresses.len() > 1;
+        let addr_count = host.addresses.len().max(1) as u32;
+        let per_addr_weight = if host.weight == 0 {
+            0
+        } else {
+            (host.weight / addr_count).max(1)
+        };
         for (idx, addr) in host.addresses.iter().enumerate() {
             let raw_base = if multi {
                 format!("{}-{}", host.remark, idx + 1)
@@ -347,7 +395,7 @@ fn expand_explicit_mihomo_hosts(
             if let Some(mux) = host.mux_enabled {
                 proxy["smux"] = json!({ "enabled": mux });
             }
-            out.push((display_name, proxy, host.weight));
+            out.push((display_name, proxy, per_addr_weight));
         }
     }
 
@@ -1108,7 +1156,12 @@ fn expand_client_outbounds(
                 outbound["settings"]["method"] =
                     json!(resolve_inbound_ss_method(s, uid, target.protocol));
             }
-            let weight = host.weight;
+            let addr_count = host.addresses.len().max(1) as u32;
+            let weight = if host.weight == 0 {
+                0
+            } else {
+                (host.weight / addr_count).max(1)
+            };
             out.push((display_name, outbound, host.clone(), weight));
         }
     }
@@ -1532,7 +1585,9 @@ pub fn render_wireguard_client_conf(
         .filter(|v| !v.is_empty())
         .unwrap_or("1.1.1.1");
     let mtu = ps.and_then(|p| p.wg_mtu).unwrap_or(1420);
-    let endpoint = format_uri_authority(address, host.port);
+    let fallback_port = host.fallback_port(c, &target, Security::None);
+    let (addr_host, addr_port) = parse_host_address_entry(address, fallback_port)?;
+    let endpoint = format_uri_authority(&addr_host, addr_port);
 
     let mut conf = format!(
         "[Interface]\nPrivateKey = {client_priv}\nAddress = {addr_line}\nDNS = {dns}\nMTU = {mtu}\n\n[Peer]\nPublicKey = {server_pub}\n"
@@ -2210,8 +2265,17 @@ mod tests {
                 .all(|p| p["name"] != "ws")
         );
 
-        // Clearing all hosts on a materialized catalogue must emit empty lists (no v1 resurrection)
+        // Clearing all hosts on a materialized catalogue synthesizes Direct Host fallbacks for
+        // surviving enabled inbounds (omitting disabled `ws` and never resurrecting v1 defaults).
         cfg.management.as_mut().unwrap().hosts.clear();
+        let fallback_profiles = render_profiles(&cfg, &secrets).unwrap();
+        let fb_arr = fallback_profiles["profiles"].as_array().unwrap();
+        assert_eq!(fb_arr.len(), 2, "only enabled xhttp + reality direct hosts");
+        assert!(fb_arr.iter().all(|p| p["name"] != "ws"));
+        assert_eq!(mihomo_nodes(&cfg, &secrets).unwrap().len(), 2);
+
+        // Clearing all inbounds too emits completely empty lists (no v1 resurrection).
+        cfg.management.as_mut().unwrap().inbounds.clear();
         let empty_profiles = render_profiles(&cfg, &secrets).unwrap();
         assert!(empty_profiles["profiles"].as_array().unwrap().is_empty());
         assert!(mihomo_nodes(&cfg, &secrets).unwrap().is_empty());
@@ -2740,5 +2804,444 @@ mod tests {
         assert!(conf.contains("MTU = 1380"));
         assert!(conf.contains("Endpoint = 203.0.113.10:51820"));
         let _ = Catalogue::default();
+    }
+
+    #[test]
+    fn wave1_orthogonal_vless_ws_cdn_multiport_plaintext_trojan_uds_and_grpc_exporters() {
+        use crate::{
+            inbound_compile::{
+                compile_effective_listeners_and_uds, compile_nginx_transports,
+                compile_xray_inbounds,
+            },
+            share_uri::{ShareClientIdentity, compile_host_share_links},
+        };
+        use nodectl_contracts::catalogue::{
+            Catalogue, Format, Host, HostSecurity, Inbound, InboundProtocolSettings,
+            InboundTransportSettings, IpVersion, Listener, Protocol, Security,
+            Transport as CatTransport, VlessFlow, seed_host_uuid, seed_inbound_uuid,
+        };
+        use std::collections::BTreeSet;
+
+        let (mut cfg, secrets) = sample_config(false);
+        cfg.node.ipv6 = "2001:db8::10".into();
+
+        let vless_ws_id = seed_inbound_uuid("wave1-vless-ws");
+        let trojan_ws_id = seed_inbound_uuid("wave1-trojan-ws");
+        let trojan_grpc_id = seed_inbound_uuid("wave1-trojan-grpc");
+        let uds_id = seed_inbound_uuid("wave1-uds");
+        let shared_grpc_id = seed_inbound_uuid("wave1-shared-grpc");
+        let mixed_udp_id = seed_inbound_uuid("wave1-mixed-udp");
+
+        let base_ib = |remark: &str,
+                       protocol: Protocol,
+                       transport: CatTransport,
+                       security: Security,
+                       listener: Listener,
+                       port: u16,
+                       path: &str| Inbound {
+            remark: remark.into(),
+            protocol,
+            path: path.into(),
+            port,
+            enabled: true,
+            transport: Some(transport),
+            security: Some(security),
+            listener: Some(listener),
+            xhttp_mode: None,
+            flow: None,
+            vless_encryption: None,
+            fallback_parent: None,
+            expires: None,
+            tunnel: None,
+            tun: None,
+            sniffing: None,
+            tag: Some(remark.into()),
+            uds_socket: None,
+            reality_server_names: None,
+            reality_target: None,
+            xver: None,
+            listen: None,
+            sniffing_override: None,
+            route_only: None,
+            stream_extra: None,
+            sniffing_metadata_only: None,
+            sniffing_domains_excluded: Vec::new(),
+            sniffing_ips_excluded: Vec::new(),
+            protocol_settings: None,
+            transport_settings: None,
+            security_settings: None,
+        };
+
+        let mut cat = Catalogue {
+            materialized_builtins: true,
+            ..Default::default()
+        };
+
+        // 1. vless + ws + none + dedicated (port 2082), even if flow=Vision is set it must be gated out
+        let mut vless_ws_ib = base_ib(
+            "vless-ws-plain",
+            Protocol::Vless,
+            CatTransport::Ws,
+            Security::None,
+            Listener::Dedicated,
+            2082,
+            "/ws",
+        );
+        vless_ws_ib.flow = Some(VlessFlow::Vision);
+        cat.inbounds.insert(vless_ws_id, vless_ws_ib);
+
+        // 2. trojan + ws + none + dedicated (port 2083)
+        cat.inbounds.insert(
+            trojan_ws_id,
+            base_ib(
+                "trojan-ws-plain",
+                Protocol::Trojan,
+                CatTransport::Ws,
+                Security::None,
+                Listener::Dedicated,
+                2083,
+                "/trws",
+            ),
+        );
+
+        // 3. trojan + grpc + tls + dedicated (port 2084) with grpc_service_name + authority
+        let mut trojan_grpc_ib = base_ib(
+            "trojan-grpc-tls",
+            Protocol::Trojan,
+            CatTransport::Grpc,
+            Security::Tls,
+            Listener::Dedicated,
+            2084,
+            "",
+        );
+        trojan_grpc_ib.transport_settings = Some(InboundTransportSettings {
+            grpc_service_name: Some("custom.GrpcSvc".into()),
+            grpc_authority: Some("grpc.example.com".into()),
+            grpc_multi_mode: Some(true),
+            ..Default::default()
+        });
+        cat.inbounds.insert(trojan_grpc_id, trojan_grpc_ib);
+
+        // 4. Dedicated UDS (port = 0)
+        let mut uds_ib = base_ib(
+            "vless-ws-uds",
+            Protocol::Vless,
+            CatTransport::Ws,
+            Security::None,
+            Listener::Dedicated,
+            0,
+            "/uds",
+        );
+        uds_ib.uds_socket = Some("/run/xray/in.sock".into());
+        cat.inbounds.insert(uds_id, uds_ib);
+
+        // 5. SharedHttps gRPC
+        cat.inbounds.insert(
+            shared_grpc_id,
+            base_ib(
+                "vless-shared-grpc",
+                Protocol::Vless,
+                CatTransport::Grpc,
+                Security::None,
+                Listener::SharedHttps,
+                0,
+                "/mygrpc",
+            ),
+        );
+
+        // 6. Mixed with mixed_udp = true
+        let mut mixed_ib = base_ib(
+            "mixed-udp",
+            Protocol::Mixed,
+            CatTransport::Raw,
+            Security::None,
+            Listener::Dedicated,
+            10808,
+            "",
+        );
+        mixed_ib.protocol_settings = Some(InboundProtocolSettings {
+            mixed_udp: Some(true),
+            ..Default::default()
+        });
+        cat.inbounds.insert(mixed_udp_id, mixed_ib);
+
+        let all_formats = BTreeSet::from([Format::Xray, Format::Mihomo]);
+        let make_host = |remark: &str,
+                         inbound_str: String,
+                         addresses: Vec<&str>,
+                         port: u16,
+                         security: HostSecurity,
+                         weight: u32| Host {
+            remark: remark.into(),
+            description: String::new(),
+            node: "local".into(),
+            inbound: inbound_str,
+            addresses: addresses.into_iter().map(str::to_owned).collect(),
+            port,
+            tags: vec![],
+            enabled: true,
+            sni: String::new(),
+            alpn: vec![],
+            host_header: String::new(),
+            path: String::new(),
+            fingerprint: String::new(),
+            order: 10,
+            mihomo_ip_version: IpVersion::Dual,
+            mihomo_udp: true,
+            formats: all_formats.clone(),
+            security,
+            weight,
+            xhttp_mode: None,
+            reality_spider_x: None,
+            reality_public_key: None,
+            reality_short_id: None,
+            pinned_peer_cert_sha256: None,
+            mux_enabled: None,
+            hidden: false,
+            remark_template: None,
+            xhttp_extra: None,
+            ech_config_list: None,
+        };
+
+        // Host A: CF CDN multi-address :port + TLS override over plaintext vless+ws
+        let host_cf = make_host(
+            "cf-ws",
+            vless_ws_id.to_string(),
+            vec![
+                "cdn.example.com:8080",
+                "104.16.1.1:443",
+                "[2606:4700::1]:8443",
+            ],
+            0,
+            HostSecurity::Tls,
+            9,
+        );
+        // Host B: plaintext vless+ws (security = same)
+        let host_plain_vless = make_host(
+            "plain-vless-ws",
+            vless_ws_id.to_string(),
+            vec!["203.0.113.10"],
+            0,
+            HostSecurity::Same,
+            1,
+        );
+        // Host C: plaintext trojan+ws (security = same)
+        let host_plain_trojan = make_host(
+            "plain-trojan-ws",
+            trojan_ws_id.to_string(),
+            vec!["203.0.113.10"],
+            0,
+            HostSecurity::Same,
+            1,
+        );
+        // Host D: TLS trojan+grpc
+        let host_grpc_trojan = make_host(
+            "tls-trojan-grpc",
+            trojan_grpc_id.to_string(),
+            vec!["grpc.example.com"],
+            0,
+            HostSecurity::Same,
+            1,
+        );
+
+        cat.hosts
+            .insert(seed_host_uuid("wave1-cf"), host_cf.clone());
+        cat.hosts.insert(
+            seed_host_uuid("wave1-plain-vless"),
+            host_plain_vless.clone(),
+        );
+        cat.hosts.insert(
+            seed_host_uuid("wave1-plain-trojan"),
+            host_plain_trojan.clone(),
+        );
+        cat.hosts.insert(
+            seed_host_uuid("wave1-grpc-trojan"),
+            host_grpc_trojan.clone(),
+        );
+        cfg.management = Some(cat);
+
+        // Verify Xray inbound compilation
+        let inbounds = compile_xray_inbounds(&cfg, &secrets, true).unwrap();
+        let vws = inbounds
+            .iter()
+            .find(|i| i["tag"] == "vless-ws-plain")
+            .unwrap();
+        assert_eq!(vws["streamSettings"]["security"], "none");
+        assert_eq!(vws["streamSettings"]["network"], "ws");
+        assert!(vws["settings"]["clients"][0].get("flow").is_none());
+
+        let uds = inbounds
+            .iter()
+            .find(|i| i["tag"] == "vless-ws-uds")
+            .unwrap();
+        assert_eq!(uds["listen"], "/run/xray/in.sock,0660");
+        assert!(uds.get("port").is_none());
+        assert!(
+            inbounds.iter().all(|i| i["tag"] != "vless-ws-uds-ipv6"),
+            "Dedicated UDS inbound must not spawn an IPv6 clone"
+        );
+
+        // Verify Nginx SharedHttps gRPC
+        let nginx_blocks = compile_nginx_transports(&cfg);
+        assert!(
+            nginx_blocks
+                .iter()
+                .any(|b| b.contains("location ^~ /mygrpc") && b.contains("grpc_pass grpc://unix:")),
+            "SharedHttps gRPC must emit grpc_pass grpc://unix:..."
+        );
+
+        // Verify effective listeners + UDS (no port 0, UDS registered, Mixed UDP registered)
+        let (tcp_ports, udp_ports, uds_socks) = compile_effective_listeners_and_uds(&cfg);
+        assert!(!tcp_ports.contains(&0));
+        assert!(uds_socks.contains(&"/run/xray/in.sock".to_owned()));
+        assert!(udp_ports.contains(&10808));
+
+        // Verify CF multi-address :port across Xray, Mihomo, Sing-box, Share URI
+        let cf_links = compile_host_share_links(
+            &cfg,
+            &secrets,
+            &host_cf,
+            &ShareClientIdentity::NodeDefault,
+            false,
+        )
+        .unwrap();
+        assert_eq!(cf_links.len(), 3);
+        assert_eq!(
+            (cf_links[0].address.as_str(), cf_links[0].port),
+            ("cdn.example.com", 8080)
+        );
+        assert_eq!(
+            (cf_links[1].address.as_str(), cf_links[1].port),
+            ("104.16.1.1", 443)
+        );
+        assert_eq!(
+            (cf_links[2].address.as_str(), cf_links[2].port),
+            ("2606:4700::1", 8443)
+        );
+        assert!(cf_links[0].uri.contains("@cdn.example.com:8080?"));
+        assert!(cf_links[1].uri.contains("@104.16.1.1:443?"));
+        assert!(cf_links[2].uri.contains("@[2606:4700::1]:8443?"));
+        assert!(cf_links[0].uri.contains("security=tls"));
+        assert!(cf_links[0].uri.contains("sni=cdn.example.com"));
+
+        // Verify Xray outbound + Mihomo + Sing-box for CF multi-address
+        let xray_profiles = render_profiles(&cfg, &secrets).unwrap();
+        let profs = xray_profiles["profiles"].as_array().unwrap();
+        let cf1 = profs.iter().find(|p| p["name"] == "cf-ws-1").unwrap();
+        assert_eq!(cf1["outbound"]["settings"]["address"], "cdn.example.com");
+        assert_eq!(cf1["outbound"]["settings"]["port"], 8080);
+        assert_eq!(cf1["outbound"]["streamSettings"]["security"], "tls");
+        assert_eq!(
+            cf1["outbound"]["streamSettings"]["tlsSettings"]["alpn"],
+            json!(["http/1.1"])
+        );
+        let cf3 = profs.iter().find(|p| p["name"] == "cf-ws-3").unwrap();
+        assert_eq!(cf3["outbound"]["settings"]["address"], "2606:4700::1");
+        assert_eq!(cf3["outbound"]["settings"]["port"], 8443);
+
+        // Plaintext VLESS WS: Xray omits empty Host, Mihomo has tls=false & no alpn/servername/fp
+        let plain_v = profs
+            .iter()
+            .find(|p| p["name"] == "plain-vless-ws")
+            .unwrap();
+        assert_eq!(plain_v["outbound"]["settings"]["port"], 2082);
+        assert_eq!(plain_v["outbound"]["streamSettings"]["security"], "none");
+        assert!(
+            plain_v["outbound"]["streamSettings"]["wsSettings"]
+                .get("headers")
+                .is_none()
+        );
+
+        let mihomo = mihomo_weighted_doc(&cfg, &secrets, None).unwrap();
+        let m_proxies = mihomo["proxies"].as_array().unwrap();
+        let m_plain_v = m_proxies
+            .iter()
+            .find(|p| p["name"] == "plain-vless-ws")
+            .unwrap();
+        assert_eq!(m_plain_v["tls"], false);
+        assert!(m_plain_v.get("alpn").is_none());
+        assert!(m_plain_v.get("servername").is_none());
+        assert!(m_plain_v.get("client-fingerprint").is_none());
+        assert!(m_plain_v.get("skip-cert-verify").is_none());
+
+        // Plaintext Trojan WS: Share URI has security=none (NOT tls!) and Mihomo has tls=false
+        let tr_plain_links = compile_host_share_links(
+            &cfg,
+            &secrets,
+            &host_plain_trojan,
+            &ShareClientIdentity::NodeDefault,
+            false,
+        )
+        .unwrap();
+        assert!(tr_plain_links[0].uri.contains("security=none"));
+        assert!(tr_plain_links[0].uri.contains("type=ws"));
+        assert!(tr_plain_links[0].uri.contains("path=%2Ftrws"));
+        let m_plain_tr = m_proxies
+            .iter()
+            .find(|p| p["name"] == "plain-trojan-ws")
+            .unwrap();
+        assert_eq!(m_plain_tr["tls"], false);
+        assert!(m_plain_tr.get("sni").is_none());
+        assert!(m_plain_tr.get("alpn").is_none());
+
+        // TLS Trojan gRPC: serviceName + authority + h2 ALPN
+        let tr_grpc_links = compile_host_share_links(
+            &cfg,
+            &secrets,
+            &host_grpc_trojan,
+            &ShareClientIdentity::NodeDefault,
+            false,
+        )
+        .unwrap();
+        assert!(tr_grpc_links[0].uri.contains("serviceName=custom.GrpcSvc"));
+        assert!(tr_grpc_links[0].uri.contains("authority=grpc.example.com"));
+        let tr_grpc_prof = profs
+            .iter()
+            .find(|p| p["name"] == "tls-trojan-grpc")
+            .unwrap();
+        assert_eq!(
+            tr_grpc_prof["outbound"]["streamSettings"]["grpcSettings"]["serviceName"],
+            "custom.GrpcSvc"
+        );
+        assert_eq!(
+            tr_grpc_prof["outbound"]["streamSettings"]["grpcSettings"]["authority"],
+            "grpc.example.com"
+        );
+        assert_eq!(
+            tr_grpc_prof["outbound"]["streamSettings"]["grpcSettings"]["multiMode"],
+            true
+        );
+        assert_eq!(
+            tr_grpc_prof["outbound"]["streamSettings"]["tlsSettings"]["alpn"],
+            json!(["h2"])
+        );
+
+        // SWRR weight split: cf-ws has weight=9 across 3 addresses -> 3 each (total 9), NOT 27
+        let shares = compute_swrr_shares(&cfg, &secrets).unwrap();
+        let cf1_slots = shares.iter().find(|(n, ..)| n == "cf-ws-1").unwrap().1;
+        let plain_slots = shares
+            .iter()
+            .find(|(n, ..)| n == "plain-vless-ws")
+            .unwrap()
+            .1;
+        assert_eq!(
+            cf1_slots,
+            plain_slots * 3,
+            "multi-address host weight=9 split across 3 addresses must give 3x weight=1, not 9x"
+        );
+
+        // Sing-box config inherits per-address port and omits tls on plaintext
+        let sb = singbox_config_doc(&cfg, &secrets).unwrap();
+        let sb_out = sb["outbounds"].as_array().unwrap();
+        let sb_cf1 = sb_out.iter().find(|o| o["tag"] == "cf-ws-1").unwrap();
+        assert_eq!(sb_cf1["server"], "cdn.example.com");
+        assert_eq!(sb_cf1["server_port"], 8080);
+        assert_eq!(sb_cf1["tls"]["enabled"], true);
+        let sb_plain = sb_out
+            .iter()
+            .find(|o| o["tag"] == "plain-vless-ws")
+            .unwrap();
+        assert_eq!(sb_plain["server_port"], 2082);
+        assert!(sb_plain.get("tls").is_none());
     }
 }

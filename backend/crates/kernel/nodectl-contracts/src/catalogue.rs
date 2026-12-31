@@ -334,93 +334,6 @@ const XHTTP_REALITY: Stack = Stack {
     security: Security::Reality,
     listener: Listener::Dedicated,
 };
-const RAW_REALITY: Stack = Stack {
-    transport: Transport::Raw,
-    ..XHTTP_REALITY
-};
-const RAW_TLS: Stack = Stack {
-    security: Security::Tls,
-    ..RAW_REALITY
-};
-const RAW_NONE: Stack = Stack {
-    security: Security::None,
-    ..RAW_TLS
-};
-const FALLBACK_TLS: Stack = Stack {
-    listener: Listener::Fallback,
-    ..RAW_TLS
-};
-const GRPC_TLS: Stack = Stack {
-    transport: Transport::Grpc,
-    ..RAW_TLS
-};
-const GRPC_REALITY: Stack = Stack {
-    transport: Transport::Grpc,
-    security: Security::Reality,
-    listener: Listener::Dedicated,
-};
-const UPGRADE_TLS: Stack = Stack {
-    transport: Transport::Httpupgrade,
-    ..RAW_TLS
-};
-const MKCP: Stack = Stack {
-    transport: Transport::Mkcp,
-    security: Security::None,
-    ..RAW_TLS
-};
-const VLESS_STACKS: &[Stack] = &[
-    SHARED_XHTTP,
-    SHARED_WS,
-    XHTTP_REALITY,
-    RAW_TLS,
-    RAW_REALITY,
-    GRPC_TLS,
-    GRPC_REALITY,
-    UPGRADE_TLS,
-    MKCP,
-];
-const STREAM_STACKS: &[Stack] = &[RAW_TLS, SHARED_WS, GRPC_TLS, UPGRADE_TLS, MKCP];
-const SS_STACKS: &[Stack] = &[Stack {
-    security: Security::None,
-    ..RAW_TLS
-}];
-const WIREGUARD_STACKS: &[Stack] = &[Stack {
-    transport: Transport::Wireguard,
-    security: Security::None,
-    ..RAW_TLS
-}];
-const AMNEZIA_STACKS: &[Stack] = &[Stack {
-    transport: Transport::Amneziawg,
-    security: Security::None,
-    ..RAW_TLS
-}];
-const MTPROTO_STACKS: &[Stack] = &[Stack {
-    transport: Transport::Mtproto,
-    security: Security::None,
-    ..RAW_TLS
-}];
-const TUIC_STACKS: &[Stack] = &[Stack {
-    transport: Transport::Tuic,
-    ..RAW_TLS
-}];
-const MASQUE_STACKS: &[Stack] = &[Stack {
-    transport: Transport::Masque,
-    ..RAW_TLS
-}];
-const TUN_STACKS: &[Stack] = &[Stack {
-    transport: Transport::Tun,
-    security: Security::None,
-    listener: Listener::Namespace,
-}];
-const TUNNEL_STACKS: &[Stack] = &[Stack {
-    transport: Transport::Tunnel,
-    security: Security::None,
-    ..RAW_TLS
-}];
-const HYSTERIA_STACKS: &[Stack] = &[Stack {
-    transport: Transport::Hysteria,
-    ..RAW_TLS
-}];
 
 impl Stack {
     pub fn http_path(self) -> bool {
@@ -447,6 +360,78 @@ impl Stack {
     }
 }
 
+/// Orthogonal allowed security modes for `(protocol, transport)`.
+pub fn allowed_securities(protocol: Protocol, transport: Transport) -> &'static [Security] {
+    match (protocol, transport) {
+        (
+            Protocol::Vless | Protocol::Trojan,
+            Transport::Raw | Transport::Xhttp | Transport::Grpc,
+        ) => &[Security::None, Security::Tls, Security::Reality],
+        (Protocol::Vless | Protocol::Trojan, Transport::Ws | Transport::Httpupgrade) => {
+            &[Security::None, Security::Tls]
+        }
+        (
+            Protocol::Vmess,
+            Transport::Raw
+            | Transport::Ws
+            | Transport::Xhttp
+            | Transport::Grpc
+            | Transport::Httpupgrade,
+        ) => &[Security::None, Security::Tls],
+        (Protocol::Vless | Protocol::Vmess | Protocol::Trojan, Transport::Mkcp) => {
+            &[Security::None]
+        }
+        (Protocol::Http | Protocol::Mixed, Transport::Raw) => &[Security::None, Security::Tls],
+        (Protocol::Hysteria2, Transport::Hysteria)
+        | (Protocol::Tuic, Transport::Tuic)
+        | (Protocol::Masque, Transport::Masque) => &[Security::Tls],
+        (Protocol::Shadowsocks | Protocol::Shadowsocks2022, Transport::Raw)
+        | (Protocol::Wireguard, Transport::Wireguard)
+        | (Protocol::Amneziawg, Transport::Amneziawg)
+        | (Protocol::Mtproto, Transport::Mtproto)
+        | (Protocol::Tunnel, Transport::Tunnel)
+        | (Protocol::Tun, Transport::Tun) => &[Security::None],
+        _ => &[],
+    }
+}
+
+/// Orthogonal allowed listener modes for `(protocol, transport, security)`.
+pub fn allowed_listeners(
+    protocol: Protocol,
+    transport: Transport,
+    security: Security,
+) -> &'static [Listener] {
+    if !protocol.allowed_transports().contains(&transport)
+        || !allowed_securities(protocol, transport).contains(&security)
+    {
+        return &[];
+    }
+    match protocol {
+        Protocol::Tun => &[Listener::Namespace],
+        Protocol::Vless | Protocol::Vmess | Protocol::Trojan => match transport {
+            Transport::Mkcp => &[Listener::Dedicated],
+            Transport::Ws | Transport::Httpupgrade => match security {
+                Security::None | Security::Tls => &[
+                    Listener::Dedicated,
+                    Listener::SharedHttps,
+                    Listener::Fallback,
+                ],
+                Security::Reality => &[Listener::Dedicated],
+            },
+            Transport::Xhttp | Transport::Grpc => match security {
+                Security::None | Security::Tls => &[Listener::Dedicated, Listener::SharedHttps],
+                Security::Reality => &[Listener::Dedicated],
+            },
+            Transport::Raw => match security {
+                Security::None | Security::Tls => &[Listener::Dedicated, Listener::Fallback],
+                Security::Reality => &[Listener::Dedicated],
+            },
+            _ => &[],
+        },
+        _ => &[Listener::Dedicated],
+    }
+}
+
 impl Protocol {
     pub const MANAGED: [Self; 15] = [
         Self::Vless,
@@ -466,23 +451,51 @@ impl Protocol {
         Self::Tun,
     ];
 
-    pub fn stacks(self) -> &'static [Stack] {
+    pub const fn allowed_transports(self) -> &'static [Transport] {
         match self {
-            Self::Vless => VLESS_STACKS,
-            Self::Vmess => STREAM_STACKS,
-            Self::Trojan => &[RAW_TLS, GRPC_TLS, FALLBACK_TLS],
-            Self::Http | Self::Mixed => &[RAW_NONE, RAW_TLS],
-            Self::Shadowsocks | Self::Shadowsocks2022 => SS_STACKS,
-            Self::Hysteria2 => HYSTERIA_STACKS,
-            Self::Wireguard => WIREGUARD_STACKS,
-            Self::Tuic => TUIC_STACKS,
-            Self::Masque => MASQUE_STACKS,
-            Self::Tunnel => TUNNEL_STACKS,
-            Self::Amneziawg => AMNEZIA_STACKS,
-            Self::Mtproto => MTPROTO_STACKS,
-            Self::Tun => TUN_STACKS,
-            _ => &[],
+            Self::Vless | Self::Vmess | Self::Trojan => &[
+                Transport::Raw,
+                Transport::Ws,
+                Transport::Xhttp,
+                Transport::Grpc,
+                Transport::Httpupgrade,
+                Transport::Mkcp,
+            ],
+            Self::Http | Self::Mixed | Self::Shadowsocks | Self::Shadowsocks2022 => {
+                &[Transport::Raw]
+            }
+            Self::Hysteria2 => &[Transport::Hysteria],
+            Self::Tuic => &[Transport::Tuic],
+            Self::Masque => &[Transport::Masque],
+            Self::Wireguard => &[Transport::Wireguard],
+            Self::Amneziawg => &[Transport::Amneziawg],
+            Self::Mtproto => &[Transport::Mtproto],
+            Self::Tunnel => &[Transport::Tunnel],
+            Self::Tun => &[Transport::Tun],
+            Self::Xhttp | Self::Ws | Self::Reality => &[],
         }
+    }
+
+    pub fn is_valid_stack(self, stack: Stack) -> bool {
+        self.allowed_transports().contains(&stack.transport)
+            && allowed_securities(self, stack.transport).contains(&stack.security)
+            && allowed_listeners(self, stack.transport, stack.security).contains(&stack.listener)
+    }
+
+    pub fn stacks(self) -> Vec<Stack> {
+        let mut out = Vec::new();
+        for &transport in self.allowed_transports() {
+            for &security in allowed_securities(self, transport) {
+                for &listener in allowed_listeners(self, transport, security) {
+                    out.push(Stack {
+                        transport,
+                        security,
+                        listener,
+                    });
+                }
+            }
+        }
+        out
     }
 
     pub fn legacy(self) -> Option<Stack> {
@@ -642,7 +655,7 @@ pub fn inbound_capabilities() -> Value {
     json!({
         "cn_warp_defaults": crate::config::CnWarp::default_managed(false),
         "combinations": Protocol::MANAGED.into_iter().flat_map(|protocol| {
-            protocol.stacks().iter().map(move |stack| json!({
+            protocol.stacks().into_iter().map(move |stack| json!({
                 "protocol": protocol,
                 "transport": stack.transport,
                 "security": stack.security,
@@ -1154,9 +1167,41 @@ impl Inbound {
                     security,
                     listener,
                 };
-                self.protocol.stacks().contains(&stack).then_some(stack)
+                self.protocol.is_valid_stack(stack).then_some(stack)
             }
             _ => None,
+        }
+    }
+
+    /// Returns `(uses_tcp, uses_udp)` for a `Dedicated` (non-UDS) inbound.
+    pub fn uses_tcp_udp(&self, stack: Stack) -> (bool, bool) {
+        match self.protocol {
+            Protocol::Shadowsocks | Protocol::Shadowsocks2022 => {
+                match self.protocol_settings.as_ref().and_then(|p| p.ss_network) {
+                    Some(TunnelNetwork::Tcp) => (true, false),
+                    Some(TunnelNetwork::Udp) => (false, true),
+                    Some(TunnelNetwork::Both) | None => (true, true),
+                }
+            }
+            Protocol::Tunnel => match self.tunnel.as_ref().map(|t| t.network) {
+                Some(TunnelNetwork::Tcp) => (true, false),
+                Some(TunnelNetwork::Udp) => (false, true),
+                Some(TunnelNetwork::Both) | None => (true, true),
+            },
+            Protocol::Mixed => (
+                true,
+                self.protocol_settings
+                    .as_ref()
+                    .and_then(|p| p.mixed_udp)
+                    .unwrap_or(false),
+            ),
+            _ => {
+                if stack.uses_udp_socket() {
+                    (false, true)
+                } else {
+                    (true, false)
+                }
+            }
         }
     }
 
@@ -1253,10 +1298,67 @@ impl HostSecurity {
         if matches!(stack.transport, Transport::Tunnel | Transport::Tun) {
             return Vec::new();
         }
+        if matches!(
+            stack.transport,
+            Transport::Hysteria | Transport::Tuic | Transport::Masque
+        ) {
+            return vec![Self::Same, Self::Tls];
+        }
+        if matches!(
+            stack.transport,
+            Transport::Raw
+                | Transport::Ws
+                | Transport::Xhttp
+                | Transport::Grpc
+                | Transport::Httpupgrade
+        ) {
+            return match stack.security {
+                Security::None | Security::Tls => vec![Self::Same, Self::Tls, Self::None],
+                Security::Reality => {
+                    if matches!(
+                        stack.transport,
+                        Transport::Raw | Transport::Xhttp | Transport::Grpc
+                    ) {
+                        vec![Self::Same, Self::Reality]
+                    } else {
+                        vec![Self::Same]
+                    }
+                }
+            };
+        }
+        vec![Self::Same, Self::None]
+    }
+
+    pub fn allowed_for_protocol_stack(protocol: Protocol, stack: Stack) -> Vec<Self> {
+        if matches!(protocol, Protocol::Tunnel | Protocol::Tun)
+            || matches!(stack.transport, Transport::Tunnel | Transport::Tun)
+        {
+            return Vec::new();
+        }
+        if matches!(
+            protocol,
+            Protocol::Shadowsocks
+                | Protocol::Shadowsocks2022
+                | Protocol::Wireguard
+                | Protocol::Amneziawg
+                | Protocol::Mtproto
+        ) || stack.transport == Transport::Mkcp
+        {
+            return vec![Self::Same, Self::None];
+        }
+        if matches!(
+            protocol,
+            Protocol::Hysteria2 | Protocol::Tuic | Protocol::Masque
+        ) {
+            return vec![Self::Same, Self::Tls];
+        }
         match stack.security {
-            Security::Tls => vec![Self::Same, Self::Tls],
+            Security::None | Security::Tls => vec![Self::Same, Self::Tls, Self::None],
             Security::Reality => {
                 if matches!(
+                    protocol,
+                    Protocol::Vless | Protocol::Trojan | Protocol::Reality
+                ) && matches!(
                     stack.transport,
                     Transport::Raw | Transport::Xhttp | Transport::Grpc
                 ) {
@@ -1265,17 +1367,125 @@ impl HostSecurity {
                     vec![Self::Same]
                 }
             }
-            Security::None => {
-                let mut out = vec![Self::Same, Self::None];
-                if matches!(
-                    stack.transport,
-                    Transport::Xhttp | Transport::Ws | Transport::Grpc | Transport::Httpupgrade
-                ) {
-                    out.push(Self::Tls);
-                }
-                out
-            }
         }
+    }
+}
+
+/// Parse a `Host.addresses` entry supporting optional `:port` and `[ipv6]:port` forms:
+/// - `domain.com` -> `("domain.com", fallback_port)`
+/// - `domain.com:8080` -> `("domain.com", 8080)`
+/// - `104.16.1.1:443` -> `("104.16.1.1", 443)`
+/// - `[2606:4700::1]:8443` -> `("2606:4700::1", 8443)`
+/// - `2606:4700::1` -> `("2606:4700::1", fallback_port)`
+pub fn parse_host_address_entry(
+    entry: &str,
+    fallback_port: u16,
+) -> Result<(String, u16), DomainError> {
+    if entry.is_empty()
+        || entry.len() > 265
+        || entry
+            .chars()
+            .any(|ch| ch.is_ascii_whitespace() || ch.is_control())
+    {
+        return Err(DomainError::validation("invalid host address"));
+    }
+
+    let valid_unicast_ip = |ip: IpAddr| {
+        !ip.is_unspecified() && !ip.is_multicast() && ip != IpAddr::V4(Ipv4Addr::BROADCAST)
+    };
+
+    let (host, port) = if let Some(rest) = entry.strip_prefix('[') {
+        let (ip_str, after) = rest
+            .split_once(']')
+            .ok_or_else(|| DomainError::validation("invalid bracketed ipv6 host address"))?;
+        let v6: std::net::Ipv6Addr = ip_str
+            .parse()
+            .map_err(|_| DomainError::validation("invalid ipv6 host address"))?;
+        if !valid_unicast_ip(IpAddr::V6(v6)) {
+            return Err(DomainError::validation("invalid host address"));
+        }
+        let port = if after.is_empty() {
+            fallback_port
+        } else if let Some(port_str) = after.strip_prefix(':') {
+            let p: u16 = port_str
+                .parse()
+                .map_err(|_| DomainError::validation("invalid host address port"))?;
+            if p == 0 {
+                return Err(DomainError::validation("host address port must be nonzero"));
+            }
+            p
+        } else {
+            return Err(DomainError::validation(
+                "invalid bracketed ipv6 host address",
+            ));
+        };
+        (ip_str.to_owned(), port)
+    } else if entry.matches(':').count() > 1 {
+        let v6: std::net::Ipv6Addr = entry
+            .parse()
+            .map_err(|_| DomainError::validation("invalid ipv6 host address"))?;
+        if !valid_unicast_ip(IpAddr::V6(v6)) {
+            return Err(DomainError::validation("invalid host address"));
+        }
+        (entry.to_owned(), fallback_port)
+    } else if let Some((host_part, port_part)) = entry.split_once(':') {
+        let p: u16 = port_part
+            .parse()
+            .map_err(|_| DomainError::validation("invalid host address port"))?;
+        if p == 0 || host_part.is_empty() {
+            return Err(DomainError::validation("invalid host address"));
+        }
+        let normalized = if let Ok(ip) = host_part.parse::<IpAddr>() {
+            if !valid_unicast_ip(ip) {
+                return Err(DomainError::validation("invalid host address"));
+            }
+            host_part.to_owned()
+        } else {
+            let lower = host_part.to_ascii_lowercase();
+            if !config::domain(&lower) {
+                return Err(DomainError::validation("invalid host address"));
+            }
+            lower
+        };
+        (normalized, p)
+    } else {
+        let normalized = if let Ok(ip) = entry.parse::<IpAddr>() {
+            if !valid_unicast_ip(ip) {
+                return Err(DomainError::validation("invalid host address"));
+            }
+            entry.to_owned()
+        } else {
+            let lower = entry.to_ascii_lowercase();
+            if !config::domain(&lower) {
+                return Err(DomainError::validation("invalid host address"));
+            }
+            lower
+        };
+        (normalized, fallback_port)
+    };
+
+    if port == 0 {
+        return Err(DomainError::validation("host address port must be nonzero"));
+    }
+    Ok((host, port))
+}
+
+/// Resolve the effective SNI for a `(Host, target, addr_host)` projection:
+/// `host.sni` -> `target.default_sni` -> `addr_host` (when DNS domain) -> `c.node.domain`.
+pub fn resolve_host_effective_sni<'a>(
+    c: &'a Config,
+    host: &'a Host,
+    target: &'a InboundTargetSpec,
+    addr_host: &'a str,
+) -> &'a str {
+    if !host.sni.is_empty() {
+        host.sni.as_str()
+    } else if !target.default_sni.is_empty() {
+        target.default_sni.as_str()
+    } else if !addr_host.is_empty() && addr_host.parse::<IpAddr>().is_err() {
+        addr_host
+    } else {
+        c.node.domain.as_str()
     }
 }
 
@@ -1423,27 +1633,33 @@ impl Host {
                 "host target protocol does not support client hosts",
             ));
         }
-        match (self.security, target.stack.security) {
-            (HostSecurity::Same, sec) => Ok(sec),
-            (HostSecurity::Tls, Security::Tls) => Ok(Security::Tls),
-            (HostSecurity::Tls, Security::None)
-                if matches!(
-                    target.stack.transport,
-                    Transport::Xhttp | Transport::Ws | Transport::Grpc | Transport::Httpupgrade
-                ) =>
-            {
-                Ok(Security::Tls)
+        let allowed = HostSecurity::allowed_for_protocol_stack(target.protocol, target.stack);
+        if !allowed.contains(&self.security) {
+            return Err(DomainError::validation("invalid_host_security_override"));
+        }
+        Ok(match self.security {
+            HostSecurity::Same => target.stack.security,
+            HostSecurity::Tls => Security::Tls,
+            HostSecurity::Reality => Security::Reality,
+            HostSecurity::None => Security::None,
+        })
+    }
+
+    /// Resolve the fallback port when an address entry omits `:port`.
+    /// `host.port == 0` inherits `target.port` (or `c.ports.https` / `443` when `SharedHttps` or `eff_sec == Tls` and `target.port == 0`).
+    pub fn fallback_port(&self, c: &Config, target: &InboundTargetSpec, eff_sec: Security) -> u16 {
+        if self.port > 0 {
+            self.port
+        } else if target.port > 0 {
+            target.port
+        } else if target.stack.listener == Listener::SharedHttps || eff_sec == Security::Tls {
+            if c.ports.https > 0 {
+                c.ports.https
+            } else {
+                443
             }
-            (HostSecurity::Reality, Security::Reality)
-                if matches!(
-                    target.stack.transport,
-                    Transport::Raw | Transport::Xhttp | Transport::Grpc
-                ) =>
-            {
-                Ok(Security::Reality)
-            }
-            (HostSecurity::None, Security::None) => Ok(Security::None),
-            _ => Err(DomainError::validation("invalid_host_security_override")),
+        } else {
+            0
         }
     }
 }
@@ -2770,6 +2986,46 @@ pub fn seed_default_hosts(config: &mut Config, overwrite: bool) -> SeedDefaultHo
     }
 }
 
+fn is_clean_http_path(path: &str) -> bool {
+    path.starts_with('/')
+        && path.len() <= 256
+        && !path
+            .chars()
+            .any(|ch| ch.is_ascii_whitespace() || ch == '#' || ch.is_control())
+}
+
+fn is_clean_grpc_service_path(path: &str) -> bool {
+    path.len() <= 128
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'_' | b'-'))
+}
+
+fn normalize_listen_ip(listen: Option<&str>) -> Option<IpAddr> {
+    let raw = listen?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let ip: IpAddr = raw.parse().ok()?;
+    if ip.is_unspecified() { None } else { Some(ip) }
+}
+
+fn register_bind(
+    table: &mut BTreeMap<u16, Vec<Option<IpAddr>>>,
+    listen: Option<IpAddr>,
+    port: u16,
+) -> bool {
+    let entry = table.entry(port).or_default();
+    if entry
+        .iter()
+        .any(|existing| existing.is_none() || listen.is_none() || *existing == listen)
+    {
+        return false;
+    }
+    entry.push(listen);
+    true
+}
+
 pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
     let Some(m) = &c.management else {
         return Ok(());
@@ -2778,18 +3034,19 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
         return Err(DomainError::validation("catalogue item limit exceeded"));
     }
     let reserved = &c.effective_policy().reserved_ports;
-    let mut tcp_ports = if m.materialized_builtins {
-        BTreeSet::from([c.ports.http, c.ports.https])
-    } else {
-        BTreeSet::from([c.ports.http, c.ports.https, c.ports.reality])
-    };
-    if let Some(web) = &c.web_services {
-        tcp_ports.insert(web.librespeed_port);
-        tcp_ports.insert(web.openlist_port);
+    let mut tcp_ports: BTreeMap<u16, Vec<Option<IpAddr>>> = BTreeMap::new();
+    let _ = register_bind(&mut tcp_ports, None, c.ports.http);
+    let _ = register_bind(&mut tcp_ports, None, c.ports.https);
+    if !m.materialized_builtins {
+        let _ = register_bind(&mut tcp_ports, None, c.ports.reality);
     }
-    let mut udp_ports = BTreeSet::new();
+    if let Some(web) = &c.web_services {
+        let _ = register_bind(&mut tcp_ports, None, web.librespeed_port);
+        let _ = register_bind(&mut tcp_ports, None, web.openlist_port);
+    }
+    let mut udp_ports: BTreeMap<u16, Vec<Option<IpAddr>>> = BTreeMap::new();
     if c.tls.http3 {
-        udp_ports.insert(c.ports.https);
+        let _ = register_bind(&mut udp_ports, None, c.ports.https);
     }
     let mut paths: Vec<String> = if m.materialized_builtins {
         Vec::new()
@@ -2849,9 +3106,9 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
             return Err(DomainError::validation("duplicate or reserved inbound tag"));
         }
         if let Some(sock) = &inbound.uds_socket {
-            if stack.listener != Listener::SharedHttps {
+            if !matches!(stack.listener, Listener::SharedHttps | Listener::Dedicated) {
                 return Err(DomainError::validation(
-                    "uds_socket is only valid on shared-https listener",
+                    "uds_socket is only valid on shared-https or dedicated listener",
                 ));
             }
             let safe_prefix = sock.starts_with("/tmp/")
@@ -2976,17 +3233,31 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
         if let Some(tun) = &inbound.tun {
             tun.validate()?;
         }
+        let dedicated_uds = stack.listener == Listener::Dedicated
+            && inbound.uds_socket.as_deref().is_some_and(|s| !s.is_empty());
         if stack.listener == Listener::Dedicated {
-            if inbound.port == 0 {
-                return Err(DomainError::validation(
-                    "dedicated listener requires nonzero port",
-                ));
-            }
-            if reserved.contains(&inbound.port) {
-                return Err(DomainError::policy(
-                    ErrorCode::ReservedPort,
-                    "inbound port collides with reserved host port",
-                ));
+            if dedicated_uds {
+                if inbound.port != 0 {
+                    return Err(DomainError::validation(
+                        "dedicated listener with uds_socket requires port 0",
+                    ));
+                }
+                let sock = inbound.uds_socket.clone().unwrap_or_default();
+                if !uds_sockets.insert(sock) {
+                    return Err(DomainError::validation("duplicate inbound uds_socket"));
+                }
+            } else {
+                if inbound.port == 0 {
+                    return Err(DomainError::validation(
+                        "dedicated listener requires nonzero port",
+                    ));
+                }
+                if reserved.contains(&inbound.port) {
+                    return Err(DomainError::policy(
+                        ErrorCode::ReservedPort,
+                        "inbound port collides with reserved host port",
+                    ));
+                }
             }
         }
         if stack.listener == Listener::Fallback {
@@ -2995,17 +3266,28 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
                 .and_then(|pid| m.inbounds.get(&pid))
                 .and_then(Inbound::checked_stack)
                 .is_some_and(|ps| {
-                    ps.listener == Listener::Dedicated && ps.security == Security::Tls
+                    ps.listener == Listener::Dedicated
+                        && matches!(ps.security, Security::Tls | Security::Reality)
                 });
             if !parent_valid {
                 return Err(DomainError::validation(
-                    "fallback inbound requires an existing dedicated TLS parent inbound",
+                    "fallback inbound requires an existing dedicated TLS or REALITY parent inbound",
                 ));
             }
         }
         if stack.listener == Listener::SharedHttps {
-            if !config::route(&inbound.path, stack.transport == Transport::Xhttp) {
+            if !is_clean_http_path(&inbound.path) || inbound.path == "/" {
                 return Err(DomainError::validation("invalid shared-https inbound path"));
+            }
+            const RESERVED_SHARED_PREFIXES: &[&str] =
+                &["/nc/", "/nodes/", "/admin/", "/.well-known/"];
+            if RESERVED_SHARED_PREFIXES
+                .iter()
+                .any(|prefix| config::overlap(prefix, &inbound.path))
+            {
+                return Err(DomainError::validation(
+                    "shared-https inbound path collides with reserved system prefix",
+                ));
             }
             if paths.iter().any(|p| config::overlap(p, &inbound.path)) {
                 return Err(DomainError::validation(
@@ -3020,12 +3302,36 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
             if !uds_sockets.insert(eff_sock) {
                 return Err(DomainError::validation("duplicate inbound uds_socket"));
             }
-        } else if stack.listener == Listener::Dedicated {
-            if !stack.uses_udp_socket() && !tcp_ports.insert(inbound.port) {
-                return Err(DomainError::validation("duplicate TCP inbound port"));
+        } else {
+            if !inbound.path.is_empty() {
+                let path_ok = if stack.transport == Transport::Grpc {
+                    is_clean_grpc_service_path(&inbound.path)
+                } else {
+                    is_clean_http_path(&inbound.path)
+                };
+                if !path_ok {
+                    return Err(DomainError::validation("invalid inbound path"));
+                }
             }
-            if stack.uses_udp_socket() && !udp_ports.insert(inbound.port) {
-                return Err(DomainError::validation("duplicate UDP inbound port"));
+            if stack.listener == Listener::Dedicated && !dedicated_uds {
+                let listen_ip = if let Some(explicit) = inbound.listen.as_deref() {
+                    normalize_listen_ip(Some(explicit))
+                } else if inbound.protocol == Protocol::Tunnel {
+                    inbound
+                        .tunnel
+                        .as_ref()
+                        .map(|t| t.listen)
+                        .filter(|ip| !ip.is_unspecified())
+                } else {
+                    None
+                };
+                let (uses_tcp, uses_udp) = inbound.uses_tcp_udp(stack);
+                if uses_tcp && !register_bind(&mut tcp_ports, listen_ip, inbound.port) {
+                    return Err(DomainError::validation("duplicate TCP inbound port"));
+                }
+                if uses_udp && !register_bind(&mut udp_ports, listen_ip, inbound.port) {
+                    return Err(DomainError::validation("duplicate UDP inbound port"));
+                }
             }
         }
     }
@@ -3058,21 +3364,14 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
             ));
         }
         let eff_sec = host.resolve_security(&target)?;
-        if host.port == 0 {
-            return Err(DomainError::validation("host port must be nonzero"));
-        }
-        if host.addresses.is_empty()
-            || host.addresses.len() > 16
-            || !host.addresses.iter().all(|addr| {
-                config::domain(addr)
-                    || addr.parse::<IpAddr>().is_ok_and(|ip| {
-                        !ip.is_unspecified()
-                            && !ip.is_multicast()
-                            && ip != IpAddr::V4(Ipv4Addr::BROADCAST)
-                    })
-            })
-        {
+        let fallback_port = host.fallback_port(c, &target, eff_sec);
+        if host.addresses.is_empty() || host.addresses.len() > 16 {
             return Err(DomainError::validation("invalid host address"));
+        }
+        let mut parsed_hosts = Vec::with_capacity(host.addresses.len());
+        for addr in &host.addresses {
+            let (addr_host, _addr_port) = parse_host_address_entry(addr, fallback_port)?;
+            parsed_hosts.push(addr_host);
         }
         if host.weight > 10_000 {
             return Err(DomainError::validation("host weight exceeds maximum 10000"));
@@ -3097,7 +3396,10 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
             if !config::domain(&host.sni) {
                 return Err(DomainError::validation("invalid host sni"));
             }
-        } else if target.default_sni.is_empty() {
+        } else if target.default_sni.is_empty()
+            && !parsed_hosts.iter().any(|h| h.parse::<IpAddr>().is_err())
+            && c.node.domain.trim().is_empty()
+        {
             return Err(DomainError::validation("tls/reality host requires sni"));
         }
 
@@ -4166,14 +4468,14 @@ mod tests {
         let reality = Catalogue::resolve_inbound_target(&cfg, "reality").unwrap();
         let mut host = materialize_default_hosts(&cfg)[0].2.clone();
 
-        // TLS inbound accepts Same & Tls, rejects Reality & None
+        // TLS stream inbound accepts Same, Tls, and None (reverse-proxy/plain override), rejects Reality
         host.security = HostSecurity::Same;
         assert_eq!(host.resolve_security(&xhttp).unwrap(), Security::Tls);
         host.security = HostSecurity::Tls;
         assert_eq!(host.resolve_security(&xhttp).unwrap(), Security::Tls);
-        host.security = HostSecurity::Reality;
-        assert!(host.resolve_security(&xhttp).is_err());
         host.security = HostSecurity::None;
+        assert_eq!(host.resolve_security(&xhttp).unwrap(), Security::None);
+        host.security = HostSecurity::Reality;
         assert!(host.resolve_security(&xhttp).is_err());
 
         // REALITY inbound accepts Same & Reality, rejects Tls & None
@@ -4291,7 +4593,7 @@ mod tests {
     #[test]
     fn p1_4_shadowsocks_raw_plaintext_rejects_host_security_tls() {
         let ss_stack = Protocol::Shadowsocks.stacks()[0];
-        let allowed = HostSecurity::allowed_for_stack(ss_stack);
+        let allowed = HostSecurity::allowed_for_protocol_stack(Protocol::Shadowsocks, ss_stack);
         assert!(
             !allowed.contains(&HostSecurity::Tls),
             "plaintext raw Shadowsocks must not allow HostSecurity::Tls"
@@ -6000,5 +6302,296 @@ mod tests {
                 Some(&[Security::None, Security::Tls][..])
             );
         }
+    }
+
+    #[test]
+    fn wave1_orthogonal_stacks_negative_controls_and_relaxed_validation() {
+        // Positive orthogonal combinations
+        for (proto, transport, security, listener) in [
+            (
+                Protocol::Vless,
+                Transport::Ws,
+                Security::None,
+                Listener::Dedicated,
+            ),
+            (
+                Protocol::Vless,
+                Transport::Ws,
+                Security::Tls,
+                Listener::Dedicated,
+            ),
+            (
+                Protocol::Vmess,
+                Transport::Ws,
+                Security::None,
+                Listener::Dedicated,
+            ),
+            (
+                Protocol::Trojan,
+                Transport::Ws,
+                Security::None,
+                Listener::Dedicated,
+            ),
+            (
+                Protocol::Vless,
+                Transport::Xhttp,
+                Security::None,
+                Listener::Dedicated,
+            ),
+            (
+                Protocol::Vless,
+                Transport::Raw,
+                Security::None,
+                Listener::Dedicated,
+            ),
+            (
+                Protocol::Vless,
+                Transport::Grpc,
+                Security::None,
+                Listener::SharedHttps,
+            ),
+            (
+                Protocol::Vless,
+                Transport::Grpc,
+                Security::Tls,
+                Listener::SharedHttps,
+            ),
+            (
+                Protocol::Trojan,
+                Transport::Httpupgrade,
+                Security::None,
+                Listener::Fallback,
+            ),
+        ] {
+            let stack = Stack {
+                transport,
+                security,
+                listener,
+            };
+            assert!(
+                proto.is_valid_stack(stack),
+                "{proto:?} must accept {stack:?}"
+            );
+            assert!(
+                proto.stacks().contains(&stack),
+                "{proto:?}.stacks() must include {stack:?}"
+            );
+        }
+
+        // Negative controls: REALITY over ws/httpupgrade/mkcp, Hysteria2 + None
+        for (proto, transport, security, listener) in [
+            (
+                Protocol::Vless,
+                Transport::Ws,
+                Security::Reality,
+                Listener::Dedicated,
+            ),
+            (
+                Protocol::Vless,
+                Transport::Httpupgrade,
+                Security::Reality,
+                Listener::Dedicated,
+            ),
+            (
+                Protocol::Vless,
+                Transport::Mkcp,
+                Security::Reality,
+                Listener::Dedicated,
+            ),
+            (
+                Protocol::Vmess,
+                Transport::Raw,
+                Security::Reality,
+                Listener::Dedicated,
+            ),
+            (
+                Protocol::Hysteria2,
+                Transport::Hysteria,
+                Security::None,
+                Listener::Dedicated,
+            ),
+        ] {
+            let stack = Stack {
+                transport,
+                security,
+                listener,
+            };
+            assert!(
+                !proto.is_valid_stack(stack),
+                "{proto:?} must reject {stack:?}"
+            );
+        }
+
+        // First listener for VLESS/VMess/Trojan is Dedicated and first security is None
+        let matrix = protocol_capability_matrix();
+        let vless_entry = matrix
+            .iter()
+            .find(|e| e.protocol == Protocol::Vless)
+            .unwrap();
+        assert_eq!(vless_entry.listeners[0], Listener::Dedicated);
+        assert_eq!(
+            vless_entry
+                .securities_by_transport
+                .get("ws")
+                .map(Vec::as_slice),
+            Some(&[Security::None, Security::Tls][..])
+        );
+
+        // Multi-address :port parser
+        assert_eq!(
+            parse_host_address_entry("cdn.example.com", 443).unwrap(),
+            ("cdn.example.com".into(), 443)
+        );
+        assert_eq!(
+            parse_host_address_entry("CDN.Example.com:8080", 443).unwrap(),
+            ("cdn.example.com".into(), 8080)
+        );
+        assert_eq!(
+            parse_host_address_entry("104.16.1.1:443", 8080).unwrap(),
+            ("104.16.1.1".into(), 443)
+        );
+        assert_eq!(
+            parse_host_address_entry("[2606:4700::1]:8443", 443).unwrap(),
+            ("2606:4700::1".into(), 8443)
+        );
+        assert_eq!(
+            parse_host_address_entry("2606:4700::1", 443).unwrap(),
+            ("2606:4700::1".into(), 443)
+        );
+        assert!(parse_host_address_entry("cdn.example.com", 0).is_err());
+        assert!(parse_host_address_entry("cdn.example.com:0", 443).is_err());
+
+        // Distinct listen IPs on same port allowed; wildcard conflicts; clean paths allowed; Dedicated UDS allowed
+        let mut cfg = sample_cfg();
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+        let id3 = Uuid::new_v4();
+        let id_grpc = Uuid::new_v4();
+        let make_ws =
+            |remark: &str, port: u16, listen: Option<&str>, path: &str, uds: Option<&str>| {
+                Inbound {
+                    remark: remark.into(),
+                    protocol: Protocol::Vless,
+                    path: path.into(),
+                    port,
+                    enabled: true,
+                    transport: Some(Transport::Ws),
+                    security: Some(Security::None),
+                    listener: Some(Listener::Dedicated),
+                    xhttp_mode: None,
+                    flow: None,
+                    vless_encryption: None,
+                    fallback_parent: None,
+                    expires: None,
+                    tunnel: None,
+                    tun: None,
+                    sniffing: None,
+                    tag: None,
+                    uds_socket: uds.map(str::to_owned),
+                    reality_server_names: None,
+                    reality_target: None,
+                    xver: None,
+                    listen: listen.map(str::to_owned),
+                    sniffing_override: None,
+                    route_only: None,
+                    stream_extra: None,
+                    sniffing_metadata_only: None,
+                    sniffing_domains_excluded: Vec::new(),
+                    sniffing_ips_excluded: Vec::new(),
+                    protocol_settings: None,
+                    transport_settings: None,
+                    security_settings: None,
+                }
+            };
+        let cat = cfg.management.as_mut().unwrap();
+        cat.inbounds
+            .insert(id1, make_ws("ws-ip1", 2082, Some("10.0.0.1"), "/ws", None));
+        cat.inbounds
+            .insert(id2, make_ws("ws-ip2", 2082, Some("10.0.0.2"), "/", None));
+        cat.inbounds.insert(
+            id3,
+            make_ws("ws-uds", 0, None, "/ws", Some("/run/xray/in.sock")),
+        );
+        cat.inbounds.insert(
+            id_grpc,
+            Inbound {
+                transport: Some(Transport::Grpc),
+                security: Some(Security::None),
+                listener: Some(Listener::SharedHttps),
+                path: "/mygrpc".into(),
+                port: 0,
+                uds_socket: None,
+                ..make_ws("shared-grpc", 0, None, "/mygrpc", None)
+            },
+        );
+        // Host with port=0, multi-address :port, security=Tls over plaintext inbound, empty sni (inferred from DNS address / node.domain)
+        let host_id = Uuid::new_v4();
+        cat.hosts.insert(
+            host_id,
+            Host {
+                remark: "cf-ws".into(),
+                description: String::new(),
+                node: LOCAL_NODE_ID.into(),
+                inbound: id1.to_string(),
+                addresses: vec![
+                    "cdn.example.com:8080".into(),
+                    "104.16.1.1:443".into(),
+                    "[2606:4700::1]:8443".into(),
+                ],
+                port: 0,
+                tags: vec![],
+                enabled: true,
+                sni: String::new(),
+                alpn: vec![],
+                host_header: String::new(),
+                path: String::new(),
+                fingerprint: String::new(),
+                order: 10,
+                mihomo_ip_version: IpVersion::Dual,
+                mihomo_udp: true,
+                formats: default_host_formats(),
+                security: HostSecurity::Tls,
+                weight: 10,
+                xhttp_mode: None,
+                reality_spider_x: None,
+                reality_public_key: None,
+                reality_short_id: None,
+                pinned_peer_cert_sha256: None,
+                mux_enabled: None,
+                hidden: false,
+                remark_template: None,
+                xhttp_extra: None,
+                ech_config_list: None,
+            },
+        );
+        validate_catalogue(&cfg).expect("distinct IPs, clean paths, Dedicated UDS, SharedHttps gRPC, and multi-port Host must validate");
+
+        // Reserved SharedHttps prefix must still be rejected
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&id_grpc)
+            .unwrap()
+            .path = "/nc/evil".into();
+        assert!(validate_catalogue(&cfg).is_err());
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&id_grpc)
+            .unwrap()
+            .path = "/mygrpc".into();
+
+        // Wildcard listen on same port must conflict with specific IP
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&id2)
+            .unwrap()
+            .listen = None;
+        assert!(validate_catalogue(&cfg).is_err());
     }
 }

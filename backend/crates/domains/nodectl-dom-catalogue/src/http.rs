@@ -413,7 +413,7 @@ fn build_capabilities() -> CatalogueCapabilitiesResponse {
         .flat_map(|protocol| {
             protocol
                 .stacks()
-                .iter()
+                .into_iter()
                 .map(move |stack| InboundStackCapability {
                     protocol,
                     transport: stack.transport,
@@ -438,7 +438,9 @@ fn build_capabilities() -> CatalogueCapabilitiesResponse {
                         Transport::Mtproto => vec!["telegram".into()],
                         _ => vec!["xray".into(), "mihomo".into()],
                     },
-                    allowed_host_securities: HostSecurity::allowed_for_stack(*stack),
+                    allowed_host_securities: HostSecurity::allowed_for_protocol_stack(
+                        protocol, stack,
+                    ),
                     supports_share_uri: matches!(
                         protocol,
                         Protocol::Vless

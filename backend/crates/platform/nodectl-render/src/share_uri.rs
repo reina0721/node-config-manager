@@ -8,9 +8,10 @@ use nodectl_contracts::{
     catalogue::{
         Catalogue, Format, Host, HostSecurity, InboundTargetSpec, IpVersion, Listener,
         MkcpHeaderType, Protocol, Security, SubSortMode, Transport, VlessFlow, XhttpMode,
-        adapt_legacy_v1_to_catalogue, derive_ss2022_user_key, resolve_inbound_client_uuid,
-        resolve_inbound_password, resolve_inbound_reality_keys, resolve_inbound_ss_method,
-        resolve_inbound_ss2022_key, resolve_inbound_vless_pair,
+        adapt_legacy_v1_to_catalogue, derive_ss2022_user_key, parse_host_address_entry,
+        resolve_host_effective_sni, resolve_inbound_client_uuid, resolve_inbound_password,
+        resolve_inbound_reality_keys, resolve_inbound_ss_method, resolve_inbound_ss2022_key,
+        resolve_inbound_vless_pair,
     },
     ports::SubscriptionClientView,
 };
@@ -287,10 +288,12 @@ pub fn compile_share_uri(
         ));
     }
     let eff_sec = host.resolve_security(&target)?;
-    let eff_sni = if host.sni.is_empty() {
-        target.default_sni.as_str()
+    let fallback_port = host.fallback_port(c, &target, eff_sec);
+    let (addr_host, addr_port) = parse_host_address_entry(address, fallback_port)?;
+    let eff_sni = if eff_sec == Security::None {
+        ""
     } else {
-        host.sni.as_str()
+        resolve_host_effective_sni(c, host, &target, &addr_host)
     };
     let eff_fp = if host.fingerprint.is_empty() {
         "chrome"
@@ -307,8 +310,28 @@ pub fn compile_share_uri(
     } else {
         host.host_header.as_str()
     };
+    let grpc_svc = if !host.path.is_empty() {
+        host.path.trim_matches('/')
+    } else {
+        target
+            .transport_settings
+            .as_ref()
+            .and_then(|ts| ts.grpc_service_name.as_deref())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| target.path.trim_matches('/'))
+    };
+    let grpc_authority = if !host.host_header.is_empty() {
+        host.host_header.as_str()
+    } else {
+        target
+            .transport_settings
+            .as_ref()
+            .and_then(|ts| ts.grpc_authority.as_deref())
+            .filter(|v| !v.is_empty())
+            .unwrap_or(eff_sni)
+    };
 
-    let authority = format_uri_authority(address, host.port);
+    let authority = format_uri_authority(&addr_host, addr_port);
     let fragment = utf8_percent_encode(display_remark, FRAGMENT_SET).to_string();
 
     let (scheme, uri) = match target.protocol {
@@ -469,17 +492,16 @@ pub fn compile_share_uri(
                     }
                 }
                 Transport::Grpc => {
-                    let svc = eff_path.trim_matches('/');
-                    if !svc.is_empty() {
+                    if !grpc_svc.is_empty() {
                         params.push((
                             "serviceName".into(),
-                            utf8_percent_encode(svc, URI_COMPONENT_SET).to_string(),
+                            utf8_percent_encode(grpc_svc, URI_COMPONENT_SET).to_string(),
                         ));
                     }
-                    if !eff_host_header.is_empty() {
+                    if !grpc_authority.is_empty() {
                         params.push((
                             "authority".into(),
-                            utf8_percent_encode(eff_host_header, URI_COMPONENT_SET).to_string(),
+                            utf8_percent_encode(grpc_authority, URI_COMPONENT_SET).to_string(),
                         ));
                     }
                 }
@@ -529,20 +551,27 @@ pub fn compile_share_uri(
                     .and_then(|ts| ts.kcp_seed.as_deref())
                     .filter(|v| !v.is_empty())
                     .unwrap_or("")
+            } else if target.stack.transport == Transport::Grpc {
+                grpc_svc
             } else {
                 eff_path
+            };
+            let vmess_host = if target.stack.transport == Transport::Grpc {
+                grpc_authority
+            } else {
+                eff_host_header
             };
             let payload = VmessV2Payload {
                 v: "2",
                 ps: display_remark,
-                add: address,
-                port: host.port.to_string(),
+                add: &addr_host,
+                port: addr_port.to_string(),
                 id: &uuid,
                 aid: "0",
                 scy: "auto",
                 net: net_type,
                 header_type: kcp_header,
-                host: eff_host_header,
+                host: vmess_host,
                 path: vmess_path,
                 tls: if eff_sec == Security::Tls { "tls" } else { "" },
                 sni: if eff_sec == Security::Tls {
@@ -566,38 +595,103 @@ pub fn compile_share_uri(
             )
         }
         Protocol::Trojan => {
+            let target_uid = target
+                .id
+                .parse()
+                .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
             let password = resolve_password(&target, s, identity)?;
             let encoded_pw = utf8_percent_encode(&password, USERINFO_SET);
-            let mut params: Vec<(String, String)> = vec![
-                ("security".into(), "tls".into()),
-                (
-                    "sni".into(),
-                    utf8_percent_encode(eff_sni, URI_COMPONENT_SET).to_string(),
-                ),
-                (
+            let sec_str = match eff_sec {
+                Security::None => "none",
+                Security::Tls => "tls",
+                Security::Reality => "reality",
+            };
+            let mut params: Vec<(String, String)> = vec![("security".into(), sec_str.into())];
+            if eff_sec != Security::None {
+                if !eff_sni.is_empty() {
+                    params.push((
+                        "sni".into(),
+                        utf8_percent_encode(eff_sni, URI_COMPONENT_SET).to_string(),
+                    ));
+                }
+                params.push((
                     "fp".into(),
                     utf8_percent_encode(eff_fp, URI_COMPONENT_SET).to_string(),
-                ),
-            ];
-            if !host.alpn.is_empty() {
-                params.push((
-                    "alpn".into(),
-                    utf8_percent_encode(&host.alpn.join(","), URI_COMPONENT_SET).to_string(),
                 ));
             }
-            if let Some(pcs) = &host.pinned_peer_cert_sha256 {
-                params.push(("pcs".into(), pcs.to_ascii_lowercase()));
+            if eff_sec == Security::Tls {
+                if !host.alpn.is_empty() {
+                    params.push((
+                        "alpn".into(),
+                        utf8_percent_encode(&host.alpn.join(","), URI_COMPONENT_SET).to_string(),
+                    ));
+                }
+                if let Some(pcs) = &host.pinned_peer_cert_sha256 {
+                    params.push(("pcs".into(), pcs.to_ascii_lowercase()));
+                }
+                if let Some(ech) = &host.ech_config_list {
+                    params.push((
+                        "ech".into(),
+                        utf8_percent_encode(ech, URI_COMPONENT_SET).to_string(),
+                    ));
+                }
             }
-            if let Some(ech) = &host.ech_config_list {
+            if eff_sec == Security::Reality {
+                let (priv_key, default_sid) = resolve_inbound_reality_keys(s, target_uid);
+                let pbk = match &host.reality_public_key {
+                    Some(override_pbk) => override_pbk.clone(),
+                    None => nodectl_contracts::config::public_key_from_private(&priv_key)?,
+                };
                 params.push((
-                    "ech".into(),
-                    utf8_percent_encode(ech, URI_COMPONENT_SET).to_string(),
+                    "pbk".into(),
+                    utf8_percent_encode(&pbk, URI_COMPONENT_SET).to_string(),
                 ));
+                let sid = host
+                    .reality_short_id
+                    .as_deref()
+                    .unwrap_or(default_sid.as_str());
+                if !sid.is_empty() {
+                    params.push((
+                        "sid".into(),
+                        utf8_percent_encode(sid, URI_COMPONENT_SET).to_string(),
+                    ));
+                }
+                if let Some(spx) = &host.reality_spider_x {
+                    params.push((
+                        "spx".into(),
+                        utf8_percent_encode(spx, URI_COMPONENT_SET).to_string(),
+                    ));
+                }
             }
             let net_type = transport_uri_type(target.stack.transport)?;
             params.push(("type".into(), net_type.into()));
             match target.stack.transport {
-                Transport::Ws => {
+                Transport::Xhttp => {
+                    if !eff_host_header.is_empty() {
+                        params.push((
+                            "host".into(),
+                            utf8_percent_encode(eff_host_header, URI_COMPONENT_SET).to_string(),
+                        ));
+                    }
+                    if !eff_path.is_empty() {
+                        params.push((
+                            "path".into(),
+                            utf8_percent_encode(eff_path, URI_COMPONENT_SET).to_string(),
+                        ));
+                    }
+                    let mode = host
+                        .xhttp_mode
+                        .or(target.xhttp_mode)
+                        .unwrap_or(XhttpMode::Auto);
+                    params.push(("mode".into(), xhttp_mode_str(mode).into()));
+                    if let Some(extra) = &host.xhttp_extra {
+                        params.push((
+                            "extra".into(),
+                            utf8_percent_encode(extra, URI_COMPONENT_SET).to_string(),
+                        ));
+                    }
+                }
+                Transport::Ws | Transport::Httpupgrade => {
                     if !eff_host_header.is_empty() {
                         params.push((
                             "host".into(),
@@ -612,11 +706,16 @@ pub fn compile_share_uri(
                     }
                 }
                 Transport::Grpc => {
-                    let svc = eff_path.trim_matches('/');
-                    if !svc.is_empty() {
+                    if !grpc_svc.is_empty() {
                         params.push((
                             "serviceName".into(),
-                            utf8_percent_encode(svc, URI_COMPONENT_SET).to_string(),
+                            utf8_percent_encode(grpc_svc, URI_COMPONENT_SET).to_string(),
+                        ));
+                    }
+                    if !grpc_authority.is_empty() {
+                        params.push((
+                            "authority".into(),
+                            utf8_percent_encode(grpc_authority, URI_COMPONENT_SET).to_string(),
                         ));
                     }
                 }
@@ -738,8 +837,8 @@ pub fn compile_share_uri(
         inbound: host.inbound.clone(),
         remark: display_remark.to_owned(),
         scheme,
-        address: address.to_owned(),
-        port: host.port,
+        address: addr_host,
+        port: addr_port,
         security: eff_sec,
         transport: target.stack.transport,
         uri,
