@@ -26,6 +26,7 @@ import {
   generateCatalogueKey,
   type CatalogueCapabilitiesResponse,
   type CatalogueCommitResponse,
+  type CatalogueEdit,
   type CatalogueOverviewResponse,
   type CatalogueTransport,
   type Host,
@@ -761,28 +762,32 @@ async function runSubmit(dryRun: boolean) {
   try {
     const value = buildPayload()
     const secrets = buildSecretPatch()
+
+    let edits: CatalogueEdit[]
+    let createdDefaultHost = false
+    if (canCreateDefaultHost.value && createDefaultHost.value) {
+      const newInboundId = crypto.randomUUID()
+      const defaultHost = buildDefaultHostForInbound(newInboundId, value)
+      if (defaultHost.addresses.length > 0) {
+        edits = [
+          { kind: 'inbound', id: newInboundId, value, secrets },
+          { kind: 'host', id: null, value: defaultHost },
+        ]
+        createdDefaultHost = true
+      } else {
+        edits = [{ kind: 'inbound', id: props.inboundId, value, secrets }]
+      }
+    } else {
+      edits = [{ kind: 'inbound', id: props.inboundId, value, secrets }]
+    }
+
     const res = await commitEdits(
-      [{ kind: 'inbound', id: props.inboundId, value, secrets }],
+      edits,
       { dryRun, baseRevision: props.overview.revision },
     )
     if (dryRun) {
       dryRunResult.value = res
       return
-    }
-
-    let createdDefaultHost = false
-    if (canCreateDefaultHost.value && createDefaultHost.value) {
-      const createdId = res.resources.find(r => r.kind === 'inbound' && !r.deleted)?.id
-      if (createdId) {
-        const defaultHost = buildDefaultHostForInbound(createdId, value)
-        if (defaultHost.addresses.length > 0) {
-          await commitEdits(
-            [{ kind: 'host', id: null, value: defaultHost }],
-            { dryRun: false, baseRevision: null },
-          )
-          createdDefaultHost = true
-        }
-      }
     }
 
     toast.success(
