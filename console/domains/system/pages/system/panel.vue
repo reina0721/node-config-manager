@@ -18,6 +18,7 @@ import {
   DkSelect,
   DkSettingGroup,
   DkSettingRow,
+  DkSwitch,
   DkTonalRow,
   DkWorkPage,
   useToast,
@@ -404,12 +405,31 @@ function archHostStateLabel(state?: string | null): string {
 }
 
 // Global Subscription Settings (config.distribution)
+const subEnabled = ref(false)
 const subProfileTitle = ref('')
 const subUpdateIntervalHours = ref('')
 const subDefaultFormat = ref<'' | SubDefaultFormat>('')
 const subPublicBaseUrl = ref('')
 const subSupportUrl = ref('')
 const savingSub = ref(false)
+
+function formatSubscriptionAccess(raw: unknown): string {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const rec = raw as Record<string, unknown>
+    const enabled = Boolean(rec.enabled)
+    const endpoint = typeof rec.endpoint === 'string' && rec.endpoint ? rec.endpoint : '/nodes/'
+    const format = typeof rec.default_format === 'string' && rec.default_format ? rec.default_format : ''
+    const baseUrl = typeof rec.public_base_url === 'string' && rec.public_base_url ? rec.public_base_url : ''
+    const target = baseUrl ? `${baseUrl.replace(/\/$/, '')}${endpoint}` : endpoint
+    if (!enabled) {
+      return `${t('system.common.disabled')} (${target})`
+    }
+    return format ? `${target} · ${format}` : target
+  }
+  return query.data.value?.subscription_enabled
+    ? t('system.common.enabled')
+    : t('system.common.disabled')
+}
 
 const subDefaultFormatOptions = computed<DkSelectOption[]>(() => [
   { value: '', label: t('system.panel.subFormatUnset') },
@@ -422,6 +442,7 @@ const subDefaultFormatOptions = computed<DkSelectOption[]>(() => [
 ])
 
 function hydrateDistributionDraft(dist?: Distribution | null) {
+  subEnabled.value = Boolean(dist?.enabled)
   subProfileTitle.value = dist?.profile_title ?? ''
   subUpdateIntervalHours.value = dist?.update_interval_hours != null ? String(dist.update_interval_hours) : ''
   subDefaultFormat.value = dist?.default_format ?? ''
@@ -430,10 +451,10 @@ function hydrateDistributionDraft(dist?: Distribution | null) {
 }
 
 watch(
-  () => configQuery.data.value?.config.distribution,
-  (dist) => {
-    if (!dist || savingSub.value) return
-    hydrateDistributionDraft(dist)
+  () => configQuery.data.value,
+  (val) => {
+    if (!val || savingSub.value) return
+    hydrateDistributionDraft(val.config.distribution ?? null)
   },
   { immediate: true },
 )
@@ -456,7 +477,7 @@ async function onSaveSubscriptionSettings() {
   savingSub.value = true
   try {
     const nextDistribution: Distribution = {
-      enabled: baseCfg.distribution?.enabled ?? false,
+      enabled: subEnabled.value,
       profile_title: subProfileTitle.value.trim() || null,
       update_interval_hours: parsedInterval,
       default_format: subDefaultFormat.value || null,
@@ -558,6 +579,17 @@ function refreshAll() {
             { key: 'lifetime', label: t('system.panel.sessionLifetime'), value: formatDurationSeconds(query.data.value.session_lifetime), mono: true },
             { key: 'idle', label: t('system.panel.idleTimeout'), value: formatDurationSeconds(query.data.value.session_idle_timeout), mono: true },
             { key: 'browser', label: t('system.panel.browserTtl'), value: formatDurationSeconds(query.data.value.browser_ttl), mono: true },
+            {
+              key: 'browser_access',
+              label: t('system.panel.browserAccess'),
+              value: query.data.value.browser_access ? t('system.common.enabled') : t('system.common.disabled'),
+            },
+            {
+              key: 'subscription_access',
+              label: t('system.panel.subscriptionAccess'),
+              value: formatSubscriptionAccess(query.data.value.subscription_access),
+              mono: true,
+            },
           ]"
         />
       </DkSettingGroup>
@@ -568,10 +600,19 @@ function refreshAll() {
         :description="t('system.panel.subSettingsDesc')"
       >
         <template #badge>
-          <DkBadge :tone="configQuery.data.value?.config.distribution?.enabled ? 'success' : 'neutral'" size="sm">
-            {{ configQuery.data.value?.config.distribution?.enabled ? t('system.common.enabled') : t('system.common.disabled') }}
+          <DkBadge :tone="subEnabled ? 'success' : 'neutral'" size="sm">
+            {{ subEnabled ? t('system.common.enabled') : t('system.common.disabled') }}
           </DkBadge>
         </template>
+        <DkSettingRow
+          :title="t('system.panel.subEnabledLabel')"
+          :description="t('system.panel.subEnabledDesc')"
+        >
+          <DkSwitch
+            v-model="subEnabled"
+            :aria-label="t('system.panel.subEnabledLabel')"
+          />
+        </DkSettingRow>
         <DkSettingRow
           :title="t('system.panel.subProfileTitleLabel')"
           :description="t('system.panel.subProfileTitleDesc')"

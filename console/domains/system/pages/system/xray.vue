@@ -24,6 +24,7 @@ import {
   DkSwitch,
   DkTabs,
   DkText,
+  DkTonalRow,
   DkWorkPage,
   useToast,
   type DkSelectOption,
@@ -33,36 +34,69 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   applyXrayConfig,
+  fetchCatalogueOverviewForSystem,
   fetchNodeConfigForXray,
   fetchXraySnapshot,
   previewXrayConfig,
   runDiagnosticAction,
   type SafeAdminActionResult,
+  type Upstream,
   type XrayDnsConfig,
   type XrayDnsQueryStrategy,
   type XrayDnsServer,
   type XrayDomainMatcher,
   type XrayDomainStrategy,
+  type XrayFakeDnsConfig,
+  type XrayFakeDnsPool,
+  type XrayLogConfig,
   type XrayLogLevel,
+  type XrayMaskAddress,
+  type XrayObservatoryConfig,
+  type XrayPolicyConfig,
   type XrayRuntimeConfig,
 } from '../../api/systemApi.ts'
 
-type XrayWorkbenchTab = 'basic' | 'dns' | 'json'
-type XraySlice = 'complete' | 'inbounds' | 'outbounds' | 'routing' | 'dns'
+type XrayWorkbenchTab = 'basic' | 'dns' | 'balancers' | 'json'
+type XraySlice =
+  | 'complete'
+  | 'inbounds'
+  | 'outbounds'
+  | 'routing'
+  | 'dns'
+  | 'fakedns'
+  | 'observatory'
+  | 'policy'
+
+type MaskAddressOption = 'none' | XrayMaskAddress
 
 interface DnsServerDraft {
   id: string
   address: string
   port: string
+  timeout_ms: string
   domainsText: string
   expectIpsText: string
+  unexpectedIpsText: string
   skip_fallback: boolean
+  final_query: boolean
 }
 
 interface HostEntryDraft {
   id: string
   domain: string
   target: string
+}
+
+interface FakeDnsPoolDraft {
+  id: string
+  ip_pool: string
+  pool_size: string
+}
+
+interface BalancerPoolItem {
+  id: string
+  upstream: Upstream
+  memberLabels: string[]
 }
 
 const { t } = useConsoleI18n()
@@ -76,12 +110,31 @@ function tXray(key: string, params?: Record<string, string | number>): string {
   return t(`infra.xray.${key}`, params)
 }
 
+function tSysXray(key: string, params?: Record<string, string | number>): string {
+  return t(`system.xray.${key}`, params)
+}
+
 function nextId(): string {
   return Math.random().toString(36).slice(2, 10)
 }
 
+function parseOptionalInt(raw: string, min = 0): number | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const num = Number(trimmed)
+  if (!Number.isInteger(num) || num < min) return null
+  return num
+}
+
+function splitList(text: string): string[] {
+  return text
+    .split(/[\s,]+/)
+    .map(v => v.trim())
+    .filter(Boolean)
+}
+
 const activeTab = useRouteQueryState<XrayWorkbenchTab>('tab', 'basic', {
-  allowed: ['basic', 'dns', 'json'],
+  allowed: ['basic', 'dns', 'balancers', 'json'],
 })
 
 const activeSlice = ref<XraySlice>('complete')
@@ -96,25 +149,84 @@ const configQuery = useScopedQuery({
   queryFn: fetchNodeConfigForXray,
 })
 
+const catalogueQuery = useScopedQuery({
+  queryKey: ['nodectl', 'catalogue-overview'],
+  queryFn: fetchCatalogueOverviewForSystem,
+})
+
 const offLock = auth.onStepUpLocked(() => {
   void xrayQuery.refetch()
 })
 onBeforeUnmount(() => offLock())
 
+const logRoot = computed(() => configQuery.data.value?.config.runtime.log_root || '/var/log')
+
+// Active balancer pools from /catalogue/overview (read-only, navigable to /traffic/egress)
+const activeBalancers = computed<BalancerPoolItem[]>(() => {
+  const upstreams = catalogueQuery.data.value?.catalogue.upstreams
+  if (!upstreams) return []
+  const items: BalancerPoolItem[] = []
+  for (const [id, upstream] of Object.entries(upstreams)) {
+    if (upstream.protocol !== 'round-robin' && upstream.protocol !== 'least-ping') {
+      continue
+    }
+    const memberLabels = (upstream.members ?? []).map(memberId => {
+      const target = upstreams[memberId]
+      return target?.name || memberId
+    })
+    items.push({ id, upstream, memberLabels })
+  }
+  return items.toSorted((a, b) => a.upstream.name.localeCompare(b.upstream.name))
+})
+
 // Editable draft state for Config.xray
+// Log section
 const logLevel = ref<XrayLogLevel>('warning')
+const logAccess = ref('')
+const logError = ref('')
+const logDnsLog = ref(false)
+const logMaskAddress = ref<MaskAddressOption>('none')
+
+// Policy section
+const policyHandshake = ref('')
+const policyConnIdle = ref('')
+const policyUplinkOnly = ref('')
+const policyDownlinkOnly = ref('')
+const policyBufferSize = ref('')
+const policyStatsInboundUplink = ref(true)
+const policyStatsInboundDownlink = ref(true)
+const policyStatsOutboundUplink = ref(true)
+const policyStatsOutboundDownlink = ref(true)
+
+// Routing defaults & global stats
 const domainStrategy = ref<XrayDomainStrategy>('IPIfNonMatch')
 const domainMatcher = ref<XrayDomainMatcher>('hybrid')
 const statsEnabled = ref(true)
 
+// DNS section
 const dnsEnabled = ref(false)
 const dnsQueryStrategy = ref<XrayDnsQueryStrategy>('UseIP')
 const dnsDisableCache = ref(false)
 const dnsDisableFallback = ref(false)
 const dnsDisableFallbackIfMatch = ref(false)
 const dnsTag = ref('')
+const dnsClientIp = ref('')
+const dnsEnableParallelQuery = ref(false)
+const dnsUseSystemHosts = ref(false)
+const dnsServeStale = ref(false)
+const dnsServeExpiredTtl = ref('')
 const dnsServers = ref<DnsServerDraft[]>([])
 const dnsHosts = ref<HostEntryDraft[]>([])
+
+// FakeDNS section
+const fakednsEnabled = ref(false)
+const fakednsPools = ref<FakeDnsPoolDraft[]>([])
+
+// Observatory section
+const observatoryProbeUrl = ref('')
+const observatoryProbeInterval = ref('')
+const observatoryEnableConcurrency = ref(false)
+
 const baselineJson = ref('')
 
 function defaultXrayConfig(raw?: XrayRuntimeConfig | null): XrayRuntimeConfig {
@@ -124,16 +236,41 @@ function defaultXrayConfig(raw?: XrayRuntimeConfig | null): XrayRuntimeConfig {
     domain_matcher: raw?.domain_matcher ?? 'hybrid',
     stats_enabled: raw?.stats_enabled ?? true,
     dns: raw?.dns ?? null,
+    log: raw?.log ?? null,
+    policy: raw?.policy ?? null,
+    fakedns: raw?.fakedns ?? null,
+    observatory: raw?.observatory ?? null,
   }
 }
 
 function hydrateDraft(raw?: XrayRuntimeConfig | null) {
   const cfg = defaultXrayConfig(raw)
-  logLevel.value = cfg.log_level
+
+  // Log
+  logLevel.value = cfg.log?.loglevel ?? cfg.log_level
+  logAccess.value = cfg.log?.access ?? ''
+  logError.value = cfg.log?.error ?? ''
+  logDnsLog.value = Boolean(cfg.log?.dns_log)
+  logMaskAddress.value = cfg.log?.mask_address ?? 'none'
+
+  // Policy
+  const pol = cfg.policy
+  policyHandshake.value = pol?.handshake != null ? String(pol.handshake) : ''
+  policyConnIdle.value = pol?.conn_idle != null ? String(pol.conn_idle) : ''
+  policyUplinkOnly.value = pol?.uplink_only != null ? String(pol.uplink_only) : ''
+  policyDownlinkOnly.value = pol?.downlink_only != null ? String(pol.downlink_only) : ''
+  policyBufferSize.value = pol?.buffer_size != null ? String(pol.buffer_size) : ''
+  policyStatsInboundUplink.value = pol?.stats_inbound_uplink ?? true
+  policyStatsInboundDownlink.value = pol?.stats_inbound_downlink ?? true
+  policyStatsOutboundUplink.value = pol?.stats_outbound_uplink ?? true
+  policyStatsOutboundDownlink.value = pol?.stats_outbound_downlink ?? true
+
+  // Routing & stats
   domainStrategy.value = cfg.domain_strategy
   domainMatcher.value = cfg.domain_matcher
   statsEnabled.value = cfg.stats_enabled
 
+  // DNS
   const dns = cfg.dns
   dnsEnabled.value = Boolean(dns?.enabled)
   dnsQueryStrategy.value = dns?.query_strategy ?? 'UseIP'
@@ -141,42 +278,111 @@ function hydrateDraft(raw?: XrayRuntimeConfig | null) {
   dnsDisableFallback.value = Boolean(dns?.disable_fallback)
   dnsDisableFallbackIfMatch.value = Boolean(dns?.disable_fallback_if_match)
   dnsTag.value = dns?.tag ?? ''
+  dnsClientIp.value = dns?.client_ip ?? ''
+  dnsEnableParallelQuery.value = Boolean(dns?.enable_parallel_query)
+  dnsUseSystemHosts.value = Boolean(dns?.use_system_hosts)
+  dnsServeStale.value = Boolean(dns?.serve_stale)
+  dnsServeExpiredTtl.value = dns?.serve_expired_ttl != null ? String(dns.serve_expired_ttl) : ''
   dnsServers.value = (dns?.servers ?? []).map(s => ({
     id: nextId(),
     address: s.address,
     port: s.port != null ? String(s.port) : '',
+    timeout_ms: s.timeout_ms != null ? String(s.timeout_ms) : '',
     domainsText: (s.domains ?? []).join(', '),
     expectIpsText: (s.expect_ips ?? []).join(', '),
+    unexpectedIpsText: (s.unexpected_ips ?? []).join(', '),
     skip_fallback: Boolean(s.skip_fallback),
+    final_query: Boolean(s.final_query),
   }))
   dnsHosts.value = Object.entries(dns?.hosts ?? {}).map(([domain, target]) => ({
     id: nextId(),
     domain,
     target,
   }))
+
+  // FakeDNS
+  const fd = cfg.fakedns
+  fakednsEnabled.value = Boolean(fd?.enabled)
+  fakednsPools.value = (fd?.pools ?? []).map(p => ({
+    id: nextId(),
+    ip_pool: p.ip_pool,
+    pool_size: String(p.pool_size),
+  }))
+
+  // Observatory
+  const obs = cfg.observatory
+  observatoryProbeUrl.value = obs?.probe_url ?? ''
+  observatoryProbeInterval.value = obs?.probe_interval ?? ''
+  observatoryEnableConcurrency.value = Boolean(obs?.enable_concurrency)
+
   baselineJson.value = JSON.stringify(buildXrayConfig())
 }
 
 function buildXrayConfig(): XrayRuntimeConfig {
+  // Log
+  const accessTrim = logAccess.value.trim()
+  const errorTrim = logError.value.trim()
+  const hasLogPayload =
+    Boolean(accessTrim)
+    || Boolean(errorTrim)
+    || logDnsLog.value
+    || logMaskAddress.value !== 'none'
+
+  const log: XrayLogConfig | null = hasLogPayload
+    ? {
+        loglevel: logLevel.value,
+        access: accessTrim || null,
+        error: errorTrim || null,
+        dns_log: logDnsLog.value,
+        mask_address: logMaskAddress.value === 'none' ? null : logMaskAddress.value,
+      }
+    : null
+
+  // Policy
+  const handshake = parseOptionalInt(policyHandshake.value, 0)
+  const conn_idle = parseOptionalInt(policyConnIdle.value, 0)
+  const uplink_only = parseOptionalInt(policyUplinkOnly.value, 0)
+  const downlink_only = parseOptionalInt(policyDownlinkOnly.value, 0)
+  const buffer_size = parseOptionalInt(policyBufferSize.value, 0)
+  const hasPolicyPayload =
+    handshake !== null
+    || conn_idle !== null
+    || uplink_only !== null
+    || downlink_only !== null
+    || buffer_size !== null
+    || !policyStatsInboundUplink.value
+    || !policyStatsInboundDownlink.value
+    || !policyStatsOutboundUplink.value
+    || !policyStatsOutboundDownlink.value
+
+  const policy: XrayPolicyConfig | null = hasPolicyPayload
+    ? {
+        handshake,
+        conn_idle,
+        uplink_only,
+        downlink_only,
+        buffer_size,
+        stats_inbound_uplink: policyStatsInboundUplink.value,
+        stats_inbound_downlink: policyStatsInboundDownlink.value,
+        stats_outbound_uplink: policyStatsOutboundUplink.value,
+        stats_outbound_downlink: policyStatsOutboundDownlink.value,
+      }
+    : null
+
+  // DNS
   const servers: XrayDnsServer[] = []
   for (const s of dnsServers.value) {
     const address = s.address.trim()
     if (!address) continue
-    const portNum = s.port.trim() ? Number(s.port.trim()) : null
-    const domains = s.domainsText
-      .split(/[\s,]+/)
-      .map(v => v.trim())
-      .filter(Boolean)
-    const expect_ips = s.expectIpsText
-      .split(/[\s,]+/)
-      .map(v => v.trim())
-      .filter(Boolean)
     servers.push({
       address,
-      port: portNum && Number.isInteger(portNum) ? portNum : null,
-      domains,
-      expect_ips,
+      port: parseOptionalInt(s.port, 1),
+      timeout_ms: parseOptionalInt(s.timeout_ms, 1),
+      domains: splitList(s.domainsText),
+      expect_ips: splitList(s.expectIpsText),
+      unexpected_ips: splitList(s.unexpectedIpsText),
       skip_fallback: s.skip_fallback,
+      final_query: s.final_query,
     })
   }
 
@@ -189,6 +395,10 @@ function buildXrayConfig(): XrayRuntimeConfig {
     }
   }
 
+  const serveExpiredTtl = parseOptionalInt(dnsServeExpiredTtl.value, 0)
+  const clientIpTrim = dnsClientIp.value.trim()
+  const tagTrim = dnsTag.value.trim()
+
   const hasDnsPayload =
     dnsEnabled.value
     || servers.length > 0
@@ -196,7 +406,12 @@ function buildXrayConfig(): XrayRuntimeConfig {
     || dnsDisableCache.value
     || dnsDisableFallback.value
     || dnsDisableFallbackIfMatch.value
-    || Boolean(dnsTag.value.trim())
+    || Boolean(tagTrim)
+    || Boolean(clientIpTrim)
+    || dnsEnableParallelQuery.value
+    || dnsUseSystemHosts.value
+    || dnsServeStale.value
+    || serveExpiredTtl !== null
 
   const dns: XrayDnsConfig | null = hasDnsPayload
     ? {
@@ -205,9 +420,46 @@ function buildXrayConfig(): XrayRuntimeConfig {
         disable_cache: dnsDisableCache.value,
         disable_fallback: dnsDisableFallback.value,
         disable_fallback_if_match: dnsDisableFallbackIfMatch.value,
-        tag: dnsTag.value.trim() || null,
+        tag: tagTrim || null,
+        client_ip: clientIpTrim || null,
+        enable_parallel_query: dnsEnableParallelQuery.value,
+        use_system_hosts: dnsUseSystemHosts.value,
+        serve_stale: dnsServeStale.value,
+        serve_expired_ttl: serveExpiredTtl,
         servers,
         hosts,
+      }
+    : null
+
+  // FakeDNS
+  const pools: XrayFakeDnsPool[] = []
+  for (const p of fakednsPools.value) {
+    const ip_pool = p.ip_pool.trim()
+    if (!ip_pool) continue
+    const pool_size = parseOptionalInt(p.pool_size, 1) ?? 65535
+    pools.push({ ip_pool, pool_size })
+  }
+  const hasFakeDnsPayload = fakednsEnabled.value || pools.length > 0
+  const fakedns: XrayFakeDnsConfig | null = hasFakeDnsPayload
+    ? {
+        enabled: fakednsEnabled.value,
+        pools,
+      }
+    : null
+
+  // Observatory
+  const probeUrlTrim = observatoryProbeUrl.value.trim()
+  const probeIntervalTrim = observatoryProbeInterval.value.trim()
+  const hasObservatoryPayload =
+    Boolean(probeUrlTrim)
+    || Boolean(probeIntervalTrim)
+    || observatoryEnableConcurrency.value
+
+  const observatory: XrayObservatoryConfig | null = hasObservatoryPayload
+    ? {
+        probe_url: probeUrlTrim || null,
+        probe_interval: probeIntervalTrim || null,
+        enable_concurrency: observatoryEnableConcurrency.value,
       }
     : null
 
@@ -217,6 +469,10 @@ function buildXrayConfig(): XrayRuntimeConfig {
     domain_matcher: domainMatcher.value,
     stats_enabled: statsEnabled.value,
     dns,
+    log,
+    policy,
+    fakedns,
+    observatory,
   }
 }
 
@@ -266,6 +522,7 @@ async function saveXrayConfig() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['nodectl', 'config'] }),
         queryClient.invalidateQueries({ queryKey: ['nodectl', 'xray'] }),
+        queryClient.invalidateQueries({ queryKey: ['nodectl', 'catalogue-overview'] }),
       ])
     }
   } catch (err) {
@@ -305,6 +562,13 @@ const logLevelOptions: DkSelectOption[] = [
   { value: 'none', label: 'none' },
 ]
 
+const maskAddressOptions = computed<DkSelectOption[]>(() => [
+  { value: 'none', label: tSysXray('maskNone') },
+  { value: 'quarter', label: tSysXray('maskQuarter') },
+  { value: 'half', label: tSysXray('maskHalf') },
+  { value: 'full', label: tSysXray('maskFull') },
+])
+
 const domainStrategyOptions: DkSelectOption[] = [
   { value: 'AsIs', label: 'AsIs' },
   { value: 'IPIfNonMatch', label: 'IPIfNonMatch' },
@@ -330,9 +594,12 @@ function addDnsServer(presetAddress = '') {
       id: nextId(),
       address: presetAddress,
       port: '',
+      timeout_ms: '',
       domainsText: '',
       expectIpsText: '',
+      unexpectedIpsText: '',
       skip_fallback: false,
+      final_query: false,
     },
   ]
 }
@@ -349,14 +616,41 @@ function removeHostEntry(id: string) {
   dnsHosts.value = dnsHosts.value.filter(h => h.id !== id)
 }
 
-// Workbench tabs
+function addFakeDnsPool() {
+  if (fakednsPools.value.length >= 8) return
+  fakednsPools.value = [
+    ...fakednsPools.value,
+    {
+      id: nextId(),
+      ip_pool: fakednsPools.value.length === 0 ? '198.18.0.0/15' : 'fc00::/18',
+      pool_size: '65535',
+    },
+  ]
+}
+
+function removeFakeDnsPool(id: string) {
+  fakednsPools.value = fakednsPools.value.filter(p => p.id !== id)
+}
+
+// Workbench tabs (4 tabs: basic, dns, balancers, json)
 const workbenchTabs = computed<DkTabItem[]>(() => [
   { id: 'basic', label: tXray('tabBasic'), icon: 'sliders' },
-  { id: 'dns', label: tXray('tabDns'), icon: 'globe', badge: dnsEnabled.value ? t('system.common.enabled') : undefined },
+  {
+    id: 'dns',
+    label: tXray('tabDns'),
+    icon: 'globe',
+    badge: dnsEnabled.value ? t('system.common.enabled') : undefined,
+  },
+  {
+    id: 'balancers',
+    label: tSysXray('tabBalancers'),
+    icon: 'scale',
+    badge: activeBalancers.value.length || undefined,
+  },
   { id: 'json', label: tXray('tabJson'), icon: 'code' },
 ])
 
-// JSON Slice Inspector (5 slices)
+// JSON Slice Inspector (8 slices)
 const rawConfig = computed<Record<string, unknown> | null>(() => {
   const cfg = xrayQuery.data.value?.configuration
   if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
@@ -381,6 +675,12 @@ const rulesCount = computed(() => {
 })
 
 const hasDnsSlice = computed(() => Boolean(rawConfig.value?.dns))
+const hasFakeDnsSlice = computed(() => {
+  const fd = rawConfig.value?.fakedns
+  return Array.isArray(fd) ? fd.length > 0 : Boolean(fd)
+})
+const hasObservatorySlice = computed(() => Boolean(rawConfig.value?.observatory))
+const hasPolicySlice = computed(() => Boolean(rawConfig.value?.policy))
 
 const sliceTabs = computed<DkTabItem[]>(() => [
   { id: 'complete', label: tXray('sliceComplete'), icon: 'code' },
@@ -388,6 +688,9 @@ const sliceTabs = computed<DkTabItem[]>(() => [
   { id: 'outbounds', label: tXray('sliceOutbounds'), icon: 'waypoints', badge: outboundsCount.value || undefined },
   { id: 'routing', label: tXray('sliceRouting'), icon: 'git-branch', badge: rulesCount.value || undefined },
   { id: 'dns', label: tXray('sliceDns'), icon: 'globe', badge: hasDnsSlice.value ? t('system.common.enabled') : undefined },
+  { id: 'fakedns', label: tSysXray('sliceFakedns'), icon: 'layers', badge: hasFakeDnsSlice.value ? t('system.common.enabled') : undefined },
+  { id: 'observatory', label: tSysXray('sliceObservatory'), icon: 'radar', badge: hasObservatorySlice.value ? t('system.common.enabled') : undefined },
+  { id: 'policy', label: tSysXray('slicePolicy'), icon: 'shield-check', badge: hasPolicySlice.value ? t('system.common.enabled') : undefined },
 ])
 
 const slicedData = computed<unknown>(() => {
@@ -397,6 +700,9 @@ const slicedData = computed<unknown>(() => {
   if (activeSlice.value === 'outbounds') return cfg.outbounds ?? []
   if (activeSlice.value === 'routing') return cfg.routing ?? {}
   if (activeSlice.value === 'dns') return cfg.dns ?? {}
+  if (activeSlice.value === 'fakedns') return cfg.fakedns ?? []
+  if (activeSlice.value === 'observatory') return cfg.observatory ?? {}
+  if (activeSlice.value === 'policy') return cfg.policy ?? {}
   return cfg
 })
 
@@ -452,6 +758,7 @@ function downloadConfig() {
 function refreshAll() {
   void xrayQuery.refetch()
   void configQuery.refetch()
+  void catalogueQuery.refetch()
 }
 </script>
 
@@ -471,7 +778,7 @@ function refreshAll() {
         variant="tonal"
         size="sm"
         icon="refresh-cw"
-        :loading="xrayQuery.isFetching.value || configQuery.isFetching.value"
+        :loading="xrayQuery.isFetching.value || configQuery.isFetching.value || catalogueQuery.isFetching.value"
         @click="refreshAll"
       >
         {{ t('system.common.refresh') }}
@@ -502,7 +809,7 @@ function refreshAll() {
           @update:model-value="v => { activeTab = v as XrayWorkbenchTab }"
         />
 
-        <!-- TAB 1: BASIC RUNTIME CONFIG -->
+        <!-- TAB 1: BASIC RUNTIME CONFIG (Log, Policy, Routing) -->
         <template v-if="activeTab === 'basic'">
           <DkSettingGroup v-if="xrayQuery.data.value" icon="cpu" :title="t('system.xray.summaryTitle')">
             <template #badge>
@@ -533,10 +840,11 @@ function refreshAll() {
             />
           </DkSettingGroup>
 
+          <!-- Log section (XrayLogConfig) -->
           <DkSettingGroup
-            icon="sliders"
-            :title="tXray('basicTitle')"
-            :description="tXray('basicDesc')"
+            icon="file-text"
+            :title="tSysXray('logSectionTitle')"
+            :description="tSysXray('logSectionDesc')"
           >
             <DkSettingRow :title="tXray('logLevelLabel')" :description="tXray('logLevelDesc')">
               <DkSelect
@@ -546,6 +854,127 @@ function refreshAll() {
               />
             </DkSettingRow>
 
+            <DkSettingRow
+              :title="tSysXray('logAccessLabel')"
+              :description="tSysXray('logAccessDesc', { logRoot })"
+            >
+              <DkField
+                v-model="logAccess"
+                :placeholder="`${logRoot}/xray/access.log`"
+                autocomplete="off"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('logErrorLabel')"
+              :description="tSysXray('logErrorDesc', { logRoot })"
+            >
+              <DkField
+                v-model="logError"
+                :placeholder="`${logRoot}/xray/error.log`"
+                autocomplete="off"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('logDnsLogLabel')"
+              :description="tSysXray('logDnsLogDesc')"
+            >
+              <DkSwitch
+                v-model="logDnsLog"
+                :aria-label="tSysXray('logDnsLogLabel')"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('logMaskAddressLabel')"
+              :description="tSysXray('logMaskAddressDesc')"
+            >
+              <DkSelect
+                :model-value="logMaskAddress"
+                :options="maskAddressOptions"
+                :aria-label="tSysXray('logMaskAddressLabel')"
+                @update:model-value="v => { logMaskAddress = v as MaskAddressOption }"
+              />
+            </DkSettingRow>
+          </DkSettingGroup>
+
+          <!-- Policy section (XrayPolicyConfig) -->
+          <DkSettingGroup
+            icon="shield-check"
+            :title="tSysXray('policySectionTitle')"
+            :description="tSysXray('policySectionDesc')"
+          >
+            <DkSettingRow
+              :title="tSysXray('policyHandshakeLabel')"
+              :description="tSysXray('policyHandshakeDesc')"
+            >
+              <DkField v-model="policyHandshake" type="number" placeholder="4" />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('policyConnIdleLabel')"
+              :description="tSysXray('policyConnIdleDesc')"
+            >
+              <DkField v-model="policyConnIdle" type="number" placeholder="300" />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('policyUplinkOnlyLabel')"
+              :description="tSysXray('policyUplinkOnlyDesc')"
+            >
+              <DkField v-model="policyUplinkOnly" type="number" placeholder="2" />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('policyDownlinkOnlyLabel')"
+              :description="tSysXray('policyDownlinkOnlyDesc')"
+            >
+              <DkField v-model="policyDownlinkOnly" type="number" placeholder="5" />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('policyBufferSizeLabel')"
+              :description="tSysXray('policyBufferSizeDesc')"
+            >
+              <DkField v-model="policyBufferSize" type="number" placeholder="4" />
+            </DkSettingRow>
+
+            <DkSettingRow :title="tSysXray('policyStatsInboundUplink')">
+              <DkSwitch
+                v-model="policyStatsInboundUplink"
+                :aria-label="tSysXray('policyStatsInboundUplink')"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow :title="tSysXray('policyStatsInboundDownlink')">
+              <DkSwitch
+                v-model="policyStatsInboundDownlink"
+                :aria-label="tSysXray('policyStatsInboundDownlink')"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow :title="tSysXray('policyStatsOutboundUplink')">
+              <DkSwitch
+                v-model="policyStatsOutboundUplink"
+                :aria-label="tSysXray('policyStatsOutboundUplink')"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow :title="tSysXray('policyStatsOutboundDownlink')">
+              <DkSwitch
+                v-model="policyStatsOutboundDownlink"
+                :aria-label="tSysXray('policyStatsOutboundDownlink')"
+              />
+            </DkSettingRow>
+          </DkSettingGroup>
+
+          <!-- Routing defaults & Global Stats -->
+          <DkSettingGroup
+            icon="sliders"
+            :title="tSysXray('routingSectionTitle')"
+            :description="tSysXray('routingSectionDesc')"
+          >
             <DkSettingRow :title="tXray('domainStrategyLabel')" :description="tXray('domainStrategyDesc')">
               <DkSelect
                 v-model="domainStrategy"
@@ -571,7 +1000,7 @@ function refreshAll() {
           </DkSettingGroup>
         </template>
 
-        <!-- TAB 2: XRAY DNS CONFIG -->
+        <!-- TAB 2: XRAY DNS + FAKEDNS CONFIG -->
         <template v-else-if="activeTab === 'dns'">
           <DkSettingGroup
             icon="globe"
@@ -614,6 +1043,58 @@ function refreshAll() {
               />
             </DkSettingRow>
 
+            <DkSettingRow
+              :title="tSysXray('dnsParallelQueryLabel')"
+              :description="tSysXray('dnsParallelQueryDesc')"
+            >
+              <DkSwitch
+                v-model="dnsEnableParallelQuery"
+                :aria-label="tSysXray('dnsParallelQueryLabel')"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('dnsUseSystemHostsLabel')"
+              :description="tSysXray('dnsUseSystemHostsDesc')"
+            >
+              <DkSwitch
+                v-model="dnsUseSystemHosts"
+                :aria-label="tSysXray('dnsUseSystemHostsLabel')"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('dnsServeStaleLabel')"
+              :description="tSysXray('dnsServeStaleDesc')"
+            >
+              <DkSwitch
+                v-model="dnsServeStale"
+                :aria-label="tSysXray('dnsServeStaleLabel')"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('dnsServeExpiredTtlLabel')"
+              :description="tSysXray('dnsServeExpiredTtlDesc')"
+            >
+              <DkField
+                v-model="dnsServeExpiredTtl"
+                type="number"
+                placeholder="86400"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('dnsClientIpLabel')"
+              :description="tSysXray('dnsClientIpDesc')"
+            >
+              <DkField
+                v-model="dnsClientIp"
+                placeholder="1.1.1.1"
+                autocomplete="off"
+              />
+            </DkSettingRow>
+
             <DkSettingRow :title="tXray('dnsTagLabel')" :description="tXray('dnsTagDesc')">
               <DkField
                 v-model="dnsTag"
@@ -639,6 +1120,9 @@ function refreshAll() {
                 <DkButton variant="text" size="sm" @click="addDnsServer('https://9.9.9.9/dns-query')">
                   + Quad9 DoH
                 </DkButton>
+                <DkButton variant="text" size="sm" @click="addDnsServer('https://dns.adguard-dns.com/dns-query')">
+                  + AdGuard DoH
+                </DkButton>
                 <DkButton variant="tonal" size="sm" icon="plus" @click="addDnsServer('')">
                   {{ tXray('addDnsServer') }}
                 </DkButton>
@@ -659,8 +1143,15 @@ function refreshAll() {
                   />
                   <DkField
                     v-model="srv.port"
+                    type="number"
                     :label="tXray('dnsPortLabel')"
                     placeholder="53"
+                  />
+                  <DkField
+                    v-model="srv.timeout_ms"
+                    type="number"
+                    :label="tSysXray('dnsTimeoutMsLabel')"
+                    placeholder="4000"
                   />
                   <DkField
                     v-model="srv.domainsText"
@@ -672,12 +1163,23 @@ function refreshAll() {
                     :label="tXray('dnsExpectIpsLabel')"
                     placeholder="geoip:cn"
                   />
+                  <DkField
+                    v-model="srv.unexpectedIpsText"
+                    :label="tSysXray('dnsUnexpectedIpsLabel')"
+                    placeholder="geoip:private"
+                  />
                 </div>
                 <div class="nc-dns-card__foot">
-                  <label class="nc-inline-switch">
-                    <DkSwitch v-model="srv.skip_fallback" :aria-label="tXray('dnsSkipFallbackLabel')" />
-                    <span>{{ tXray('dnsSkipFallbackLabel') }}</span>
-                  </label>
+                  <div class="nc-dns-switches">
+                    <label class="nc-inline-switch">
+                      <DkSwitch v-model="srv.skip_fallback" :aria-label="tXray('dnsSkipFallbackLabel')" />
+                      <span>{{ tXray('dnsSkipFallbackLabel') }}</span>
+                    </label>
+                    <label class="nc-inline-switch">
+                      <DkSwitch v-model="srv.final_query" :aria-label="tSysXray('dnsFinalQueryLabel')" />
+                      <span>{{ tSysXray('dnsFinalQueryLabel') }}</span>
+                    </label>
+                  </div>
                   <DkIconButton
                     icon="trash-2"
                     size="sm"
@@ -723,9 +1225,169 @@ function refreshAll() {
               </div>
             </div>
           </DkSettingGroup>
+
+          <!-- FakeDNS section (XrayFakeDnsConfig) -->
+          <DkSettingGroup
+            icon="layers"
+            :title="tSysXray('fakednsTitle')"
+            :description="tSysXray('fakednsDesc')"
+          >
+            <template #badge>
+              <DkBadge :tone="fakednsEnabled ? 'success' : 'neutral'" size="sm">
+                {{ fakednsEnabled ? t('system.common.enabled') : t('system.common.disabled') }}
+              </DkBadge>
+            </template>
+            <template #actions>
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="plus"
+                :disabled="fakednsPools.length >= 8"
+                @click="addFakeDnsPool"
+              >
+                {{ tSysXray('fakednsAddPool') }}
+              </DkButton>
+            </template>
+
+            <DkSettingRow
+              :title="tSysXray('fakednsEnabledLabel')"
+              :description="tSysXray('fakednsEnabledDesc')"
+            >
+              <DkSwitch
+                v-model="fakednsEnabled"
+                :aria-label="tSysXray('fakednsEnabledLabel')"
+              />
+            </DkSettingRow>
+
+            <div v-if="fakednsPools.length === 0" class="nc-empty-box">
+              <DkText variant="body" tone="muted">{{ tSysXray('fakednsEmpty') }}</DkText>
+            </div>
+
+            <div v-else class="nc-host-list">
+              <div v-for="pool in fakednsPools" :key="pool.id" class="nc-host-row">
+                <DkField
+                  v-model="pool.ip_pool"
+                  :label="tSysXray('fakednsIpPoolLabel')"
+                  placeholder="198.18.0.0/15"
+                />
+                <DkField
+                  v-model="pool.pool_size"
+                  type="number"
+                  :label="tSysXray('fakednsPoolSizeLabel')"
+                  placeholder="65535"
+                />
+                <DkIconButton
+                  icon="trash-2"
+                  size="sm"
+                  :label="tXray('removeEntry')"
+                  @click="removeFakeDnsPool(pool.id)"
+                />
+              </div>
+            </div>
+          </DkSettingGroup>
         </template>
 
-        <!-- TAB 3: ADVANCED JSON SLICE INSPECTOR -->
+        <!-- TAB 3: BALANCERS & OBSERVATORY -->
+        <template v-else-if="activeTab === 'balancers'">
+          <DkSettingGroup
+            icon="radar"
+            :title="tSysXray('observatoryTitle')"
+            :description="tSysXray('observatoryDesc')"
+          >
+            <DkSettingRow
+              :title="tSysXray('observatoryProbeUrlLabel')"
+              :description="tSysXray('observatoryProbeUrlDesc')"
+            >
+              <DkField
+                v-model="observatoryProbeUrl"
+                placeholder="https://www.google.com/generate_204"
+                autocomplete="off"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('observatoryProbeIntervalLabel')"
+              :description="tSysXray('observatoryProbeIntervalDesc')"
+            >
+              <DkField
+                v-model="observatoryProbeInterval"
+                placeholder="1m"
+                autocomplete="off"
+              />
+            </DkSettingRow>
+
+            <DkSettingRow
+              :title="tSysXray('observatoryConcurrencyLabel')"
+              :description="tSysXray('observatoryConcurrencyDesc')"
+            >
+              <DkSwitch
+                v-model="observatoryEnableConcurrency"
+                :aria-label="tSysXray('observatoryConcurrencyLabel')"
+              />
+            </DkSettingRow>
+          </DkSettingGroup>
+
+          <DkSettingGroup
+            icon="scale"
+            :title="tSysXray('balancersTitle')"
+            :description="tSysXray('balancersDesc')"
+          >
+            <template #badge>
+              <DkBadge :tone="activeBalancers.length > 0 ? 'info' : 'neutral'" size="sm">
+                {{ activeBalancers.length }}
+              </DkBadge>
+            </template>
+            <template #actions>
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="waypoints"
+                @click="router.push('/traffic/egress')"
+              >
+                {{ tSysXray('balancersManageAction') }}
+              </DkButton>
+            </template>
+
+            <div v-if="activeBalancers.length === 0" class="nc-empty-box">
+              <DkText variant="body" tone="muted">{{ tSysXray('balancersEmpty') }}</DkText>
+            </div>
+
+            <div v-else class="nc-balancer-list">
+              <DkTonalRow
+                v-for="item in activeBalancers"
+                :key="item.id"
+                :label="item.upstream.name"
+                :description="item.memberLabels.length ? item.memberLabels.join(' · ') : tSysXray('balancersMembersCount', { count: 0 })"
+              >
+                <div class="nc-balancer-meta">
+                  <DkBadge tone="info" size="sm">
+                    {{
+                      item.upstream.protocol === 'least-ping'
+                        ? tSysXray('balancersProtocolLeastPing')
+                        : tSysXray('balancersProtocolRoundRobin')
+                    }}
+                  </DkBadge>
+                  <DkBadge :tone="item.upstream.enabled ? 'success' : 'neutral'" size="sm">
+                    {{ item.upstream.enabled ? t('system.common.enabled') : t('system.common.disabled') }}
+                  </DkBadge>
+                  <DkBadge tone="neutral" size="sm">
+                    {{ tSysXray('balancersMembersCount', { count: item.memberLabels.length }) }}
+                  </DkBadge>
+                  <DkButton
+                    variant="text"
+                    size="sm"
+                    icon="external-link"
+                    @click="router.push('/traffic/egress')"
+                  >
+                    {{ tSysXray('balancersManageAction') }}
+                  </DkButton>
+                </div>
+              </DkTonalRow>
+            </div>
+          </DkSettingGroup>
+        </template>
+
+        <!-- TAB 4: ADVANCED JSON SLICE INSPECTOR -->
         <template v-else>
           <DkBanner
             v-if="xrayQuery.data.value?.redacted"
@@ -817,7 +1479,8 @@ function refreshAll() {
   background: var(--dk-surface-inset);
 }
 
-.nc-dns-list {
+.nc-dns-list,
+.nc-balancer-list {
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -841,9 +1504,18 @@ function refreshAll() {
 
 .nc-dns-card__foot {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.nc-dns-switches,
+.nc-balancer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
 }
 
 .nc-inline-switch {
@@ -862,7 +1534,7 @@ function refreshAll() {
 .nc-host-row {
   display: grid;
   grid-template-columns: 1fr 1fr auto;
-  align-items: center;
+  align-items: end;
   gap: 8px;
 }
 </style>

@@ -21,12 +21,20 @@ export type SubDefaultFormat = ApiSchemas['SubDefaultFormat']
 export type DiagnosticActionRequest = ApiSchemas['DiagnosticActionRequest']
 export type SafeAdminActionResult = ApiSchemas['SafeAdminActionResult']
 export type XrayRuntimeConfig = ApiSchemas['XrayRuntimeConfig']
+export type XrayLogConfig = ApiSchemas['XrayLogConfig']
 export type XrayLogLevel = ApiSchemas['XrayLogLevel']
+export type XrayMaskAddress = ApiSchemas['XrayMaskAddress']
+export type XrayPolicyConfig = ApiSchemas['XrayPolicyConfig']
+export type XrayFakeDnsConfig = ApiSchemas['XrayFakeDnsConfig']
+export type XrayFakeDnsPool = ApiSchemas['XrayFakeDnsPool']
+export type XrayObservatoryConfig = ApiSchemas['XrayObservatoryConfig']
 export type XrayDomainStrategy = ApiSchemas['XrayDomainStrategy']
 export type XrayDomainMatcher = ApiSchemas['XrayDomainMatcher']
 export type XrayDnsConfig = ApiSchemas['XrayDnsConfig']
 export type XrayDnsQueryStrategy = ApiSchemas['XrayDnsQueryStrategy']
 export type XrayDnsServer = ApiSchemas['XrayDnsServer']
+export type CatalogueOverviewResponse = ApiSchemas['CatalogueOverviewResponse']
+export type Upstream = ApiSchemas['Upstream']
 export type GenericPayloadResponse = ApiSchemas['GenericPayloadResponse']
 export type AuditLogEntry = ApiSchemas['AuditLogEntry']
 export type AuditLogsResponse = ApiSchemas['AuditLogsResponse']
@@ -90,6 +98,10 @@ export function disableTotp(): Promise<TotpDisableResponse> {
 
 export function fetchXraySnapshot(): Promise<XraySnapshotResponse> {
   return useApiClient().get<XraySnapshotResponse>('/xray')
+}
+
+export function fetchCatalogueOverviewForSystem(): Promise<CatalogueOverviewResponse> {
+  return useApiClient().get<CatalogueOverviewResponse>('/catalogue/overview')
 }
 
 export function fetchNodeConfigForXray(): Promise<ConfigResponse> {
