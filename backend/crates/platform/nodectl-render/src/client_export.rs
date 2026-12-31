@@ -1,13 +1,22 @@
-use crate::engine::{
-    format_host_remark, protocol_supports_xray_host_export, render_host_outbound, render_profiles,
+use crate::{
+    engine::{
+        format_host_remark, protocol_supports_xray_host_export, render_host_outbound,
+        render_profiles,
+    },
+    share_uri::{collect_client_hosts, synthesize_direct_host},
 };
 use nodectl_contracts::{
     Config, Secrets,
-    catalogue::{Catalogue, Format, Host, SubSortMode, Transport},
+    catalogue::{
+        Catalogue, Format, Host, Protocol, SubSortMode, Transport, adapt_legacy_v1_to_catalogue,
+        derive_ss2022_user_key, resolve_inbound_ss_method, resolve_inbound_ss2022_key,
+    },
+    ports::SubscriptionClientView,
 };
 use nodectl_kernel::{DomainError, ErrorCode};
 use qrcode::{QrCode, render::svg};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// Extract VLESS outbound endpoint & user fields supporting both Xray v26.12+ flat `settings`
 /// and legacy nested `settings.vnext[0].users[0]` snapshots.
@@ -221,7 +230,16 @@ fn expand_explicit_mihomo_hosts(
         }
     }
 
-    let mut seen_names = std::collections::BTreeSet::new();
+    let mut seen_names = BTreeSet::new();
+    let mut attached_inbounds = BTreeSet::new();
+    for h in m.hosts.values() {
+        if let Some(target) = Catalogue::resolve_inbound_target(c, &h.inbound) {
+            attached_inbounds.insert(target.id);
+        } else {
+            attached_inbounds.insert(h.inbound.clone());
+        }
+    }
+
     let mut out = Vec::new();
     for (host_id, host) in enabled {
         if !host.formats.contains(&Format::Mihomo) {
@@ -251,12 +269,63 @@ fn expand_explicit_mihomo_hosts(
                 seen_names.insert(disambig.clone());
                 disambig
             };
-            let outbound = render_host_outbound(c, s, host, addr, &display_name)?;
+            let mut outbound = render_host_outbound(c, s, host, addr, &display_name)?;
+            if matches!(
+                target.protocol,
+                Protocol::Shadowsocks | Protocol::Shadowsocks2022
+            ) && let Ok(uid) = target.id.parse()
+            {
+                outbound["settings"]["method"] =
+                    json!(resolve_inbound_ss_method(s, uid, target.protocol));
+            }
             let mut proxy = mihomo_node(&display_name, &outbound, Some(host));
             if let Some(mux) = host.mux_enabled {
                 proxy["smux"] = json!({ "enabled": mux });
             }
             out.push((display_name, proxy, host.weight));
+        }
+    }
+
+    // Direct Host fallback for standalone enabled inbounds with zero attached hosts.
+    for (ib_id, ib) in &m.inbounds {
+        if !ib.enabled {
+            continue;
+        }
+        let id_str = ib_id.to_string();
+        if attached_inbounds.contains(&id_str) {
+            continue;
+        }
+        let Some(target) = Catalogue::resolve_inbound_target(c, &id_str) else {
+            continue;
+        };
+        if !target.enabled
+            || !protocol_supports_xray_host_export(target.protocol)
+            || target.stack.transport == Transport::Mkcp
+        {
+            continue;
+        }
+        let Some(direct_host) = synthesize_direct_host(c, &target) else {
+            continue;
+        };
+        if let Some(addr) = direct_host.addresses.first() {
+            let base = format_host_remark(c, &direct_host, &target, addr, &direct_host.remark, None);
+            let display_name = if seen_names.insert(base.clone()) {
+                base
+            } else {
+                let disambig = format!("{base}-{}", &ib_id.simple().to_string()[..6]);
+                seen_names.insert(disambig.clone());
+                disambig
+            };
+            let mut outbound = render_host_outbound(c, s, &direct_host, addr, &display_name)?;
+            if matches!(
+                target.protocol,
+                Protocol::Shadowsocks | Protocol::Shadowsocks2022
+            ) {
+                outbound["settings"]["method"] =
+                    json!(resolve_inbound_ss_method(s, *ib_id, target.protocol));
+            }
+            let proxy = mihomo_node(&display_name, &outbound, Some(&direct_host));
+            out.push((display_name, proxy, direct_host.weight));
         }
     }
     Ok(out)
@@ -847,6 +916,447 @@ pub fn compute_swrr_shares(
         .collect();
     shares.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     Ok(shares)
+}
+
+/// Build an ephemeral `Secrets` overlay substituting a `SubscriptionClientView`'s credentials
+/// across all protocols (VLESS/VMess UUID, Trojan/SS/Hysteria2 password, and SIP022 SS-2022
+/// `server_psk:user_psk` derived via `derive_ss2022_user_key`).
+pub fn secrets_for_subscription_client(
+    c: &Config,
+    s: &Secrets,
+    client: &SubscriptionClientView,
+) -> Secrets {
+    let mut out = s.clone();
+    let uuid_str = client.uuid.to_string();
+    out.xhttp_uuid = uuid_str.clone();
+    out.ws_uuid = uuid_str.clone();
+    out.reality_uuid = uuid_str.clone();
+
+    let cat = adapt_legacy_v1_to_catalogue(c);
+    for (ib_id, ib) in &cat.inbounds {
+        let entry = out.inbounds.entry(*ib_id).or_default();
+        entry.client_uuid = Some(uuid_str.clone());
+        if !client.password.is_empty() {
+            match ib.protocol {
+                Protocol::Shadowsocks2022 => {
+                    let method = resolve_inbound_ss_method(s, *ib_id, Protocol::Shadowsocks2022);
+                    let server_key = resolve_inbound_ss2022_key(s, *ib_id);
+                    let user_key = derive_ss2022_user_key(&client.password, &method);
+                    entry.password = Some(format!("{server_key}:{user_key}"));
+                }
+                Protocol::Trojan | Protocol::Shadowsocks | Protocol::Hysteria2 => {
+                    entry.password = Some(client.password.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn expand_client_outbounds(
+    c: &Config,
+    s: &Secrets,
+    client: &SubscriptionClientView,
+    require_mihomo_format: bool,
+) -> Result<Vec<(String, Value, Host, u32)>, DomainError> {
+    let client_secrets = secrets_for_subscription_client(c, s, client);
+    let hosts = collect_client_hosts(c, client);
+    let mut seen_names = BTreeSet::new();
+    let mut out = Vec::new();
+
+    for (host_id, host) in hosts {
+        if require_mihomo_format && !host.formats.contains(&Format::Mihomo) {
+            continue;
+        }
+        let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
+            continue;
+        };
+        if !target.enabled
+            || !protocol_supports_xray_host_export(target.protocol)
+            || (require_mihomo_format && target.stack.transport == Transport::Mkcp)
+        {
+            continue;
+        }
+        let multi = host.addresses.len() > 1;
+        for (idx, addr) in host.addresses.iter().enumerate() {
+            let raw_base = if multi {
+                format!("{}-{}", host.remark, idx + 1)
+            } else {
+                host.remark.clone()
+            };
+            let base = format_host_remark(
+                c,
+                &host,
+                &target,
+                addr,
+                &raw_base,
+                Some(client.name.as_str()),
+            );
+            let display_name = if seen_names.insert(base.clone()) {
+                base
+            } else {
+                let suffix = host_id
+                    .as_deref()
+                    .map(|id| id.replace('-', "").chars().take(6).collect::<String>())
+                    .unwrap_or_else(|| format!("d{}", out.len() + 1));
+                let disambig = format!("{base}-{suffix}");
+                seen_names.insert(disambig.clone());
+                disambig
+            };
+            let mut outbound =
+                render_host_outbound(c, &client_secrets, &host, addr, &display_name)?;
+            if matches!(
+                target.protocol,
+                Protocol::Vless | Protocol::Xhttp | Protocol::Ws | Protocol::Reality
+            ) && let Some(flow) = client.flow.as_deref().map(str::trim).filter(|f| !f.is_empty())
+            {
+                outbound["settings"]["flow"] = json!(flow);
+            }
+            if matches!(
+                target.protocol,
+                Protocol::Shadowsocks | Protocol::Shadowsocks2022
+            ) && let Ok(uid) = target.id.parse()
+            {
+                outbound["settings"]["method"] =
+                    json!(resolve_inbound_ss_method(s, uid, target.protocol));
+            }
+            let weight = host.weight;
+            out.push((display_name, outbound, host.clone(), weight));
+        }
+    }
+    Ok(out)
+}
+
+/// Render per-client Xray profiles JSON document (with Direct Host fallback & client scoping).
+pub fn xray_profiles_for_client(
+    c: &Config,
+    s: &Secrets,
+    client: &SubscriptionClientView,
+) -> Result<Value, DomainError> {
+    let expanded = expand_client_outbounds(c, s, client, false)?;
+    let profiles: Vec<Value> = expanded
+        .into_iter()
+        .map(|(name, outbound, host, _)| {
+            json!({
+                "name": name,
+                "inbound": host.inbound,
+                "outbound": outbound
+            })
+        })
+        .collect();
+    Ok(json!({
+        "client": client.name,
+        "profiles": profiles
+    }))
+}
+
+/// Render per-client Mihomo proxies-only YAML document (with Direct Host fallback & client scoping).
+pub fn mihomo_proxies_yaml_for_client(
+    c: &Config,
+    s: &Secrets,
+    client: &SubscriptionClientView,
+) -> Result<Vec<u8>, DomainError> {
+    let expanded = expand_client_outbounds(c, s, client, true)?;
+    let proxies: Vec<Value> = expanded
+        .into_iter()
+        .map(|(name, outbound, host, _)| {
+            let mut proxy = mihomo_node(&name, &outbound, Some(&host));
+            if let Some(mux) = host.mux_enabled {
+                proxy["smux"] = json!({ "enabled": mux });
+            }
+            proxy
+        })
+        .collect();
+    let doc = json!({ "proxies": proxies });
+    Ok(json_to_yaml(&doc).into_bytes())
+}
+
+/// Render per-client Mihomo weighted profile JSON document (with Direct Host fallback & client scoping).
+pub fn mihomo_weighted_doc_for_client(
+    c: &Config,
+    s: &Secrets,
+    client: &SubscriptionClientView,
+    browser_login: Option<&str>,
+) -> Result<Value, DomainError> {
+    let expanded = expand_client_outbounds(c, s, client, true)?;
+    let mut proxies = Vec::with_capacity(expanded.len());
+    let mut manual = Vec::with_capacity(expanded.len());
+    let mut entries = Vec::new();
+    for (name, outbound, host, weight) in expanded {
+        let mut proxy = mihomo_node(&name, &outbound, Some(&host));
+        if let Some(mux) = host.mux_enabled {
+            proxy["smux"] = json!({ "enabled": mux });
+        }
+        manual.push(name.clone());
+        if weight > 0 && !matches!(proxy["type"].as_str(), Some("http" | "socks5")) {
+            entries.push((name, weight));
+        }
+        proxies.push(proxy);
+    }
+    let slots = schedule_2d_gcd_swrr(
+        &[SwrrBucket {
+            protocol_weight: 1,
+            entries,
+        }],
+        SWRR_MAX_PERIOD,
+    );
+
+    let health_url = if let Some(portal) = browser_login {
+        format!("{}/", portal.trim_end_matches('/'))
+    } else if c.ports.https == 443 {
+        format!("https://{}/", c.node.domain)
+    } else {
+        format!("https://{}:{}/", c.node.domain, c.ports.https)
+    };
+
+    const AUTO: &str = "nodectl Auto";
+    const GROUP: &str = "nodectl";
+    let mut choices = vec![AUTO.to_owned()];
+    choices.extend(manual.iter().cloned());
+
+    let groups = vec![
+        json!({ "name": GROUP, "type": "select", "proxies": choices }),
+        json!({
+            "name": AUTO,
+            "type": "load-balance",
+            "strategy": "round-robin",
+            "proxies": slots,
+            "url": health_url,
+            "expected-status": "200",
+            "interval": 300,
+            "hidden": true
+        }),
+    ];
+
+    Ok(json!({
+        "mixed-port": 7890,
+        "allow-lan": false,
+        "mode": "rule",
+        "proxies": proxies,
+        "proxy-groups": groups,
+        "rules": [format!("MATCH,{GROUP}")]
+    }))
+}
+
+/// Render per-client Mihomo weighted YAML 1.2 subscription profile.
+pub fn mihomo_weighted_yaml_for_client(
+    c: &Config,
+    s: &Secrets,
+    client: &SubscriptionClientView,
+    browser_login: Option<&str>,
+) -> Result<Vec<u8>, DomainError> {
+    let profile = mihomo_weighted_doc_for_client(c, s, client, browser_login)?;
+    Ok(json_to_yaml(&profile).into_bytes())
+}
+
+fn singbox_tls(stream: &Value, host: Option<&Host>) -> Option<Value> {
+    let sec = stream["security"].as_str()?;
+    if sec != "tls" && sec != "reality" {
+        return None;
+    }
+    let is_reality = sec == "reality";
+    let cfg = if is_reality {
+        &stream["realitySettings"]
+    } else {
+        &stream["tlsSettings"]
+    };
+    let sni = cfg["serverName"].as_str().unwrap_or_default();
+    let fp = cfg["fingerprint"].as_str().unwrap_or("chrome");
+    let mut tls = json!({
+        "enabled": true,
+        "server_name": sni,
+        "utls": {
+            "enabled": true,
+            "fingerprint": fp
+        }
+    });
+    if is_reality {
+        tls["reality"] = json!({
+            "enabled": true,
+            "public_key": cfg["password"],
+            "short_id": cfg["shortId"]
+        });
+    } else if let Some(h) = host
+        && !h.alpn.is_empty()
+    {
+        tls["alpn"] = json!(h.alpn);
+    } else if let Some(alpn) = cfg["alpn"].as_array()
+        && !alpn.is_empty()
+    {
+        tls["alpn"] = json!(alpn);
+    }
+    Some(tls)
+}
+
+fn singbox_transport(stream: &Value) -> Option<Value> {
+    match stream["network"].as_str() {
+        Some("ws") => {
+            let mut tr = json!({
+                "type": "ws",
+                "path": stream["wsSettings"]["path"]
+            });
+            if let Some(h) = stream["wsSettings"]["headers"]["Host"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                tr["headers"] = json!({ "Host": h });
+            }
+            Some(tr)
+        }
+        Some("grpc") => Some(json!({
+            "type": "grpc",
+            "service_name": stream["grpcSettings"]["serviceName"]
+        })),
+        Some("httpupgrade") => {
+            let mut tr = json!({
+                "type": "httpupgrade",
+                "path": stream["httpupgradeSettings"]["path"]
+            });
+            if let Some(h) = stream["httpupgradeSettings"]["host"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                tr["host"] = json!(h);
+            }
+            Some(tr)
+        }
+        Some("xhttp") => {
+            let mut tr = json!({
+                "type": "http",
+                "path": stream["xhttpSettings"]["path"]
+            });
+            if let Some(h) = stream["xhttpSettings"]["host"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+            {
+                tr["host"] = json!([h]);
+            }
+            Some(tr)
+        }
+        _ => None,
+    }
+}
+
+/// Convert a rendered Xray outbound JSON object into a sing-box outbound object.
+pub fn singbox_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
+    let protocol = o["protocol"].as_str().unwrap_or("vless");
+    let settings = &o["settings"];
+    let stream = &o["streamSettings"];
+
+    let mut node = match protocol {
+        "vless" => {
+            let (address, port, uuid, _, flow) = vless_endpoint(o);
+            let mut n = json!({
+                "type": "vless",
+                "tag": name,
+                "server": address,
+                "server_port": port,
+                "uuid": uuid
+            });
+            if let Some(f) = flow.as_str().filter(|v| !v.is_empty()) {
+                let normalized = f.strip_suffix("-udp443").unwrap_or(f);
+                n["flow"] = json!(normalized);
+            }
+            n
+        }
+        "vmess" => json!({
+            "type": "vmess",
+            "tag": name,
+            "server": settings["address"],
+            "server_port": settings["port"],
+            "uuid": settings["id"],
+            "security": "auto",
+            "alter_id": 0
+        }),
+        "trojan" => json!({
+            "type": "trojan",
+            "tag": name,
+            "server": settings["address"],
+            "server_port": settings["port"],
+            "password": settings["password"]
+        }),
+        "shadowsocks" => json!({
+            "type": "shadowsocks",
+            "tag": name,
+            "server": settings["address"],
+            "server_port": settings["port"],
+            "method": settings["method"],
+            "password": settings["password"]
+        }),
+        "hysteria" | "hysteria2" => json!({
+            "type": "hysteria2",
+            "tag": name,
+            "server": settings["address"],
+            "server_port": settings["port"],
+            "password": stream["hysteriaSettings"]["auth"]
+        }),
+        other => json!({
+            "type": other,
+            "tag": name,
+            "server": settings["address"],
+            "server_port": settings["port"]
+        }),
+    };
+
+    if protocol != "shadowsocks"
+        && let Some(tls) = singbox_tls(stream, host)
+    {
+        node["tls"] = tls;
+    }
+    if !matches!(protocol, "shadowsocks" | "hysteria" | "hysteria2")
+        && let Some(tr) = singbox_transport(stream)
+    {
+        node["transport"] = tr;
+    }
+    node
+}
+
+/// Render a complete sing-box JSON subscription configuration for a `SubscriptionClientView`.
+pub fn singbox_config_doc_for_client(
+    c: &Config,
+    s: &Secrets,
+    client: &SubscriptionClientView,
+) -> Result<Value, DomainError> {
+    let expanded = expand_client_outbounds(c, s, client, false)?;
+    let mut tags = Vec::with_capacity(expanded.len());
+    let mut proxy_outbounds = Vec::with_capacity(expanded.len());
+    for (name, outbound, host, _) in expanded {
+        tags.push(name.clone());
+        proxy_outbounds.push(singbox_node(&name, &outbound, Some(&host)));
+    }
+
+    let mut selector_choices = Vec::with_capacity(tags.len() + 1);
+    if !tags.is_empty() {
+        selector_choices.push("auto".to_owned());
+    }
+    selector_choices.extend(tags.iter().cloned());
+
+    let mut outbounds = vec![json!({
+        "type": "selector",
+        "tag": "proxy",
+        "outbounds": selector_choices
+    })];
+    if !tags.is_empty() {
+        outbounds.push(json!({
+            "type": "urltest",
+            "tag": "auto",
+            "outbounds": tags,
+            "url": "https://www.gstatic.com/generate_204",
+            "interval": "5m"
+        }));
+    }
+    outbounds.extend(proxy_outbounds);
+    outbounds.push(json!({
+        "type": "direct",
+        "tag": "direct"
+    }));
+
+    Ok(json!({
+        "log": { "level": "warn" },
+        "outbounds": outbounds,
+        "route": { "final": "proxy" }
+    }))
 }
 
 #[cfg(test)]
@@ -1455,5 +1965,97 @@ mod tests {
         let empty_weighted = mihomo_weighted_doc(&cfg, &secrets, None).unwrap();
         assert!(empty_weighted["proxies"].as_array().unwrap().is_empty());
         assert!(compute_swrr_shares(&cfg, &secrets).unwrap().is_empty());
+    }
+
+    #[test]
+    fn client_export_supports_direct_host_fallback_and_singbox_mihomo_xray() {
+        use nodectl_contracts::{
+            catalogue::{Catalogue, Inbound, Listener, Protocol, Security, Transport as CatTransport},
+            ports::{ProxyAuthMode, SubscriptionClientView},
+        };
+
+        let (mut cfg, secrets) = sample_config(false);
+        let ib_ss22_id = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+        let mut cat = Catalogue {
+            materialized_builtins: true,
+            ..Default::default()
+        };
+        cat.inbounds.insert(
+            ib_ss22_id,
+            Inbound {
+                remark: "ss22-standalone".into(),
+                protocol: Protocol::Shadowsocks2022,
+                path: String::new(),
+                port: 10446,
+                enabled: true,
+                transport: Some(CatTransport::Raw),
+                security: Some(Security::None),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: None,
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            },
+        );
+        cfg.management = Some(cat);
+
+        let client = SubscriptionClientView {
+            account_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".parse().unwrap(),
+            name: "Bob".into(),
+            auth_mode: ProxyAuthMode::Direct,
+            uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".parse().unwrap(),
+            password: "bob-pass".into(),
+            flow: None,
+            sub_id: "sub_bob".into(),
+            enabled: true,
+            active: true,
+            groups: Vec::new(),
+            inbounds: Vec::new(),
+            used_up_bytes: 0,
+            used_down_bytes: 0,
+            quota_bytes: None,
+            expires_at: None,
+            external_links: Vec::new(),
+        };
+
+        let expected_user_key =
+            derive_ss2022_user_key("bob-pass", "2022-blake3-aes-128-gcm");
+
+        let sb = singbox_config_doc_for_client(&cfg, &secrets, &client).unwrap();
+        let outbounds = sb["outbounds"].as_array().unwrap();
+        let ss_ob = outbounds
+            .iter()
+            .find(|o| o["type"] == "shadowsocks")
+            .expect("sing-box must include synthesized Direct Host for standalone SS-2022");
+        assert_eq!(ss_ob["tag"], "ss22-standalone");
+        assert_eq!(ss_ob["server_port"], 10446);
+        assert!(
+            ss_ob["password"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!(":{expected_user_key}"))
+        );
+
+        let mihomo_yaml =
+            String::from_utf8(mihomo_weighted_yaml_for_client(&cfg, &secrets, &client, None).unwrap())
+                .unwrap();
+        assert!(mihomo_yaml.contains("ss22-standalone"));
+        assert!(mihomo_yaml.contains(&expected_user_key));
+
+        let xray = xray_profiles_for_client(&cfg, &secrets, &client).unwrap();
+        assert_eq!(xray["profiles"].as_array().unwrap().len(), 1);
     }
 }

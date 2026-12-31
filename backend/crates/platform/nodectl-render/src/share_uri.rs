@@ -6,14 +6,18 @@ use base64::{
 use nodectl_contracts::{
     Config, Secrets,
     catalogue::{
-        Catalogue, Host, InboundTargetSpec, Protocol, Security, Transport, VlessFlow, XhttpMode,
-        resolve_inbound_client_uuid, resolve_inbound_password, resolve_inbound_reality_keys,
-        resolve_inbound_ss2022_key, resolve_inbound_vless_pair,
+        Catalogue, Format, Host, HostSecurity, InboundTargetSpec, IpVersion, Listener, Protocol,
+        Security, SubSortMode, Transport, VlessFlow, XhttpMode, adapt_legacy_v1_to_catalogue,
+        derive_ss2022_user_key, resolve_inbound_client_uuid, resolve_inbound_password,
+        resolve_inbound_reality_keys, resolve_inbound_ss_method, resolve_inbound_ss2022_key,
+        resolve_inbound_vless_pair,
     },
+    ports::SubscriptionClientView,
 };
 use nodectl_kernel::{DomainError, ErrorCode};
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 /// RFC 3986 query value encoding: encodes everything except unreserved `A-Z a-z 0-9 - . _ ~`.
 const URI_COMPONENT_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -52,6 +56,26 @@ pub enum ShareClientIdentity {
         label: String,
         transit_uuid: String,
     },
+    /// Direct multi-protocol client resolved via `ProxyClientLookupPort::get_client_by_sub_id`.
+    SubscriptionClient {
+        account_id: String,
+        name: String,
+        uuid: String,
+        password: String,
+        flow: Option<String>,
+    },
+}
+
+impl ShareClientIdentity {
+    pub fn from_subscription_client(view: &SubscriptionClientView) -> Self {
+        Self::SubscriptionClient {
+            account_id: view.account_id.to_string(),
+            name: view.name.clone(),
+            uuid: view.uuid.to_string(),
+            password: view.password.clone(),
+            flow: view.flow.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,8 +129,12 @@ fn resolve_vless_or_vmess_uuid(
     s: &Secrets,
     identity: &ShareClientIdentity,
 ) -> Result<String, DomainError> {
-    if let ShareClientIdentity::Device { transit_uuid, .. } = identity {
-        return Ok(transit_uuid.clone());
+    match identity {
+        ShareClientIdentity::Device { transit_uuid, .. } => return Ok(transit_uuid.clone()),
+        ShareClientIdentity::SubscriptionClient { uuid, .. } if !uuid.is_empty() => {
+            return Ok(uuid.clone());
+        }
+        _ => {}
     }
     let uid = target
         .id
@@ -115,7 +143,16 @@ fn resolve_vless_or_vmess_uuid(
     Ok(resolve_inbound_client_uuid(s, uid))
 }
 
-fn resolve_password(target: &InboundTargetSpec, s: &Secrets) -> Result<String, DomainError> {
+fn resolve_password(
+    target: &InboundTargetSpec,
+    s: &Secrets,
+    identity: &ShareClientIdentity,
+) -> Result<String, DomainError> {
+    if let ShareClientIdentity::SubscriptionClient { password, .. } = identity
+        && !password.is_empty()
+    {
+        return Ok(password.clone());
+    }
     let uid = target
         .id
         .parse()
@@ -123,12 +160,34 @@ fn resolve_password(target: &InboundTargetSpec, s: &Secrets) -> Result<String, D
     Ok(resolve_inbound_password(s, uid))
 }
 
-fn resolve_ss2022_key(target: &InboundTargetSpec, s: &Secrets) -> Result<String, DomainError> {
+fn resolve_ss_method(target: &InboundTargetSpec, s: &Secrets) -> Result<String, DomainError> {
     let uid = target
         .id
         .parse()
         .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
-    Ok(resolve_inbound_ss2022_key(s, uid))
+    Ok(resolve_inbound_ss_method(s, uid, target.protocol))
+}
+
+fn resolve_ss2022_userinfo(
+    target: &InboundTargetSpec,
+    s: &Secrets,
+    identity: &ShareClientIdentity,
+) -> Result<(String, String), DomainError> {
+    let uid = target
+        .id
+        .parse()
+        .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
+    let method = resolve_inbound_ss_method(s, uid, Protocol::Shadowsocks2022);
+    let server_key = resolve_inbound_ss2022_key(s, uid);
+    let encoded_server = utf8_percent_encode(&server_key, USERINFO_SET).to_string();
+    if let ShareClientIdentity::SubscriptionClient { password, .. } = identity
+        && !password.is_empty()
+    {
+        let user_key = derive_ss2022_user_key(password, &method);
+        let encoded_user = utf8_percent_encode(&user_key, USERINFO_SET).to_string();
+        return Ok((method, format!("{encoded_server}:{encoded_user}")));
+    }
+    Ok((method, encoded_server))
 }
 
 #[derive(Serialize)]
@@ -244,15 +303,28 @@ pub fn compile_share_uri(
                 .as_ref()
                 .map(|p| p.encryption.as_str())
                 .unwrap_or("none");
-            let flow_vision = vless_pair.is_some() || target.flow == Some(VlessFlow::Vision);
+            let effective_flow = match identity {
+                ShareClientIdentity::SubscriptionClient { flow: Some(f), .. }
+                    if !f.trim().is_empty() =>
+                {
+                    Some(f.trim())
+                }
+                _ if vless_pair.is_some() || target.flow == Some(VlessFlow::Vision) => {
+                    Some("xtls-rprx-vision")
+                }
+                _ => None,
+            };
 
             let mut params: Vec<(String, String)> = Vec::new();
             params.push((
                 "encryption".into(),
                 utf8_percent_encode(encryption, URI_COMPONENT_SET).to_string(),
             ));
-            if flow_vision {
-                params.push(("flow".into(), "xtls-rprx-vision".into()));
+            if let Some(flow_val) = effective_flow {
+                params.push((
+                    "flow".into(),
+                    utf8_percent_encode(flow_val, URI_COMPONENT_SET).to_string(),
+                ));
             }
             let sec_str = match eff_sec {
                 Security::None => "none",
@@ -429,7 +501,7 @@ pub fn compile_share_uri(
             )
         }
         Protocol::Trojan => {
-            let password = resolve_password(&target, s)?;
+            let password = resolve_password(&target, s, identity)?;
             let encoded_pw = utf8_percent_encode(&password, USERINFO_SET);
             let mut params: Vec<(String, String)> = vec![
                 ("security".into(), "tls".into()),
@@ -496,8 +568,8 @@ pub fn compile_share_uri(
             )
         }
         Protocol::Shadowsocks => {
-            let password = resolve_password(&target, s)?;
-            let method = "chacha20-ietf-poly1305";
+            let password = resolve_password(&target, s, identity)?;
+            let method = resolve_ss_method(&target, s)?;
             let userinfo = URL_SAFE_NO_PAD.encode(format!("{method}:{password}").as_bytes());
             (
                 "ss".to_owned(),
@@ -505,15 +577,14 @@ pub fn compile_share_uri(
             )
         }
         Protocol::Shadowsocks2022 => {
-            let key = resolve_ss2022_key(&target, s)?;
-            let encoded_key = utf8_percent_encode(&key, USERINFO_SET);
+            let (method, encoded_keys) = resolve_ss2022_userinfo(&target, s, identity)?;
             (
                 "ss".to_owned(),
-                format!("ss://2022-blake3-aes-128-gcm:{encoded_key}@{authority}#{fragment}"),
+                format!("ss://{method}:{encoded_keys}@{authority}#{fragment}"),
             )
         }
         Protocol::Hysteria2 => {
-            let password = resolve_password(&target, s)?;
+            let password = resolve_password(&target, s, identity)?;
             let encoded_pw = utf8_percent_encode(&password, USERINFO_SET);
             let mut params: Vec<(String, String)> = Vec::new();
             if !eff_sni.is_empty() {
@@ -593,6 +664,7 @@ pub fn compile_host_share_links(
     let username = match identity {
         ShareClientIdentity::NodeDefault => None,
         ShareClientIdentity::Device { label, .. } => Some(label.as_str()),
+        ShareClientIdentity::SubscriptionClient { name, .. } => Some(name.as_str()),
     };
     let multi = host.addresses.len() > 1;
     let mut out = Vec::with_capacity(host.addresses.len());
@@ -606,6 +678,225 @@ pub fn compile_host_share_links(
         out.push(compile_share_uri(
             c, s, host, addr, &remark, identity, include_qr,
         )?);
+    }
+    Ok(out)
+}
+
+/// Synthesize an on-the-fly Direct Host fallback for an enabled `InboundTargetSpec` that has
+/// zero attached `Host` records, using the node's primary domain (or public IPv4/IPv6),
+/// effective port (`ports.https` for `SharedHttps`), and effective security (`HostSecurity::Tls`
+/// for `SharedHttps`, `HostSecurity::Same` otherwise).
+pub fn synthesize_direct_host(c: &Config, target: &InboundTargetSpec) -> Option<Host> {
+    if !target.enabled {
+        return None;
+    }
+    let address = if !c.node.domain.trim().is_empty() {
+        c.node.domain.trim().to_owned()
+    } else if !c.node.ipv4.trim().is_empty() {
+        c.node.ipv4.trim().to_owned()
+    } else if !c.node.ipv6.trim().is_empty() {
+        c.node.ipv6.trim().to_owned()
+    } else {
+        return None;
+    };
+
+    let is_shared_https = target.stack.listener == Listener::SharedHttps;
+    let port = if is_shared_https {
+        if c.ports.https > 0 {
+            c.ports.https
+        } else {
+            443
+        }
+    } else if target.port > 0 {
+        target.port
+    } else {
+        return None;
+    };
+
+    let security = if is_shared_https {
+        HostSecurity::Tls
+    } else {
+        HostSecurity::Same
+    };
+
+    let alpn = if is_shared_https {
+        if target.stack.transport == Transport::Ws {
+            vec!["http/1.1".to_owned()]
+        } else if c.tls.http3 {
+            vec!["h3".to_owned(), "h2".to_owned()]
+        } else {
+            vec!["h2".to_owned(), "http/1.1".to_owned()]
+        }
+    } else {
+        Vec::new()
+    };
+
+    let remark = if !target.remark.trim().is_empty() {
+        target.remark.clone()
+    } else {
+        format!("{:?}-{port}", target.protocol).to_ascii_lowercase()
+    };
+
+    Some(Host {
+        remark,
+        description: String::new(),
+        node: "local".to_owned(),
+        inbound: target.id.clone(),
+        addresses: vec![address],
+        port,
+        tags: Vec::new(),
+        enabled: true,
+        sni: String::new(),
+        alpn,
+        host_header: String::new(),
+        path: String::new(),
+        fingerprint: String::new(),
+        order: u16::MAX,
+        mihomo_ip_version: IpVersion::Dual,
+        mihomo_udp: true,
+        formats: BTreeSet::from([Format::Xray, Format::Mihomo]),
+        security,
+        weight: 1,
+        xhttp_mode: None,
+        reality_spider_x: None,
+        reality_public_key: None,
+        reality_short_id: None,
+        pinned_peer_cert_sha256: None,
+        mux_enabled: None,
+        hidden: false,
+        remark_template: None,
+        xhttp_extra: None,
+        ech_config_list: None,
+    })
+}
+
+/// Collect all enabled, non-hidden explicit `Host` records sorted by `sub_sort_mode`,
+/// plus synthesized Direct Host fallbacks for any enabled `Inbound` that has zero
+/// attached `Host` records.
+pub fn collect_hosts_with_direct_fallback(c: &Config) -> Vec<(Option<String>, Host)> {
+    let cat = adapt_legacy_v1_to_catalogue(c);
+    let mut attached_inbounds: BTreeSet<String> = BTreeSet::new();
+    for h in cat.hosts.values() {
+        if let Some(target) = Catalogue::resolve_inbound_target(c, &h.inbound) {
+            attached_inbounds.insert(target.id);
+        } else {
+            attached_inbounds.insert(h.inbound.clone());
+        }
+    }
+
+    let mut explicit: Vec<(String, &Host)> = cat
+        .hosts
+        .iter()
+        .filter(|(_, h)| h.enabled && !h.hidden)
+        .map(|(id, h)| (id.to_string(), h))
+        .collect();
+    match cat.sub_sort_mode {
+        SubSortMode::HostOrder => explicit.sort_by(|(aid, a), (bid, b)| {
+            a.order.cmp(&b.order).then_with(|| aid.cmp(bid))
+        }),
+        SubSortMode::InboundGrouped => {
+            explicit.sort_by(|(aid, a), (bid, b)| {
+                a.inbound
+                    .cmp(&b.inbound)
+                    .then_with(|| a.order.cmp(&b.order))
+                    .then_with(|| aid.cmp(bid))
+            });
+        }
+    }
+
+    let mut out: Vec<(Option<String>, Host)> = explicit
+        .into_iter()
+        .map(|(id, h)| (Some(id), h.clone()))
+        .collect();
+
+    for (ib_id, ib) in &cat.inbounds {
+        if !ib.enabled {
+            continue;
+        }
+        let id_str = ib_id.to_string();
+        if attached_inbounds.contains(&id_str) {
+            continue;
+        }
+        if let Some(target) = Catalogue::resolve_inbound_target(c, &id_str)
+            && target.enabled
+            && let Some(direct) = synthesize_direct_host(c, &target)
+        {
+            out.push((None, direct));
+        }
+    }
+
+    out
+}
+
+/// Collect effective `(Option<HostId>, Host)` entries authorized for a `SubscriptionClientView`,
+/// applying Direct Host fallback for standalone inbounds and filtering to the client's bound
+/// `inbounds` + `groups` (or all enabled inbounds when both are empty).
+pub fn collect_client_hosts(
+    c: &Config,
+    client: &SubscriptionClientView,
+) -> Vec<(Option<String>, Host)> {
+    let cat = adapt_legacy_v1_to_catalogue(c);
+    let all_hosts = collect_hosts_with_direct_fallback(c);
+
+    let scoped = !client.inbounds.is_empty() || !client.groups.is_empty();
+    let mut allowed_host_ids: BTreeSet<String> = BTreeSet::new();
+    let mut allowed_inbound_ids: BTreeSet<String> = BTreeSet::new();
+    if scoped {
+        for ib_id in &client.inbounds {
+            allowed_inbound_ids.insert(ib_id.to_string());
+        }
+        for gid in &client.groups {
+            if let Some(group) = cat.groups.get(gid) {
+                for hid in &group.hosts {
+                    allowed_host_ids.insert(hid.to_string());
+                }
+                for ib_id in &group.inbounds {
+                    allowed_inbound_ids.insert(ib_id.to_string());
+                }
+            }
+        }
+    }
+
+    all_hosts
+        .into_iter()
+        .filter(|(hid, host)| {
+            let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
+                return false;
+            };
+            if !target.enabled {
+                return false;
+            }
+            if !scoped {
+                return true;
+            }
+            let in_hosts = hid.as_ref().is_some_and(|id| allowed_host_ids.contains(id));
+            let in_inbounds = allowed_inbound_ids.contains(&target.id)
+                || allowed_inbound_ids.contains(&host.inbound);
+            in_hosts || in_inbounds
+        })
+        .collect()
+}
+
+/// Compile share links for a `SubscriptionClientView` across all authorized hosts (including
+/// synthesized Direct Host fallbacks for standalone inbounds).
+pub fn compile_client_share_links(
+    c: &Config,
+    s: &Secrets,
+    client: &SubscriptionClientView,
+    include_qr: bool,
+) -> Result<Vec<CompiledShareLink>, DomainError> {
+    let identity = ShareClientIdentity::from_subscription_client(client);
+    let hosts = collect_client_hosts(c, client);
+    let mut out = Vec::new();
+    for (_, host) in hosts {
+        let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
+            continue;
+        };
+        if !target.enabled || !target_supports_share_uri(&target) {
+            continue;
+        }
+        let compiled = compile_host_share_links(c, s, &host, &identity, include_qr)?;
+        out.extend(compiled);
     }
     Ok(out)
 }
@@ -1004,5 +1295,143 @@ mod tests {
                 .contains("&extra=%7B%22noGRPCHeader%22%3Atrue%7D")
         );
         assert!(links[0].uri.ends_with("#xhttp-chrome-vless-macbook-443"));
+    }
+
+    #[test]
+    fn direct_host_fallback_and_subscription_client_multi_protocol_export() {
+        use nodectl_contracts::ports::{ProxyAuthMode, SubscriptionClientView};
+
+        let (mut cfg, secrets) = golden_config_and_secrets();
+        let ib_shared_id = "11111111-1111-4111-8111-111111111111".parse().unwrap();
+        let ib_ss22_id = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+        let ib_trojan_id = "33333333-3333-4333-8333-333333333333".parse().unwrap();
+
+        let make_ib = |remark: &str, protocol, transport, security, listener, port, path: &str| Inbound {
+            remark: remark.into(),
+            protocol,
+            path: path.into(),
+            port,
+            enabled: true,
+            transport: Some(transport),
+            security: Some(security),
+            listener: Some(listener),
+            xhttp_mode: None,
+            flow: None,
+            vless_encryption: None,
+            fallback_parent: None,
+            expires: None,
+            tunnel: None,
+            tun: None,
+            sniffing: None,
+            tag: None,
+            uds_socket: None,
+            reality_server_names: None,
+            reality_target: None,
+            xver: None,
+            listen: None,
+            sniffing_override: None,
+            route_only: None,
+            stream_extra: None,
+        };
+
+        let mut cat = Catalogue {
+            materialized_builtins: true,
+            ..Default::default()
+        };
+        cat.inbounds.insert(
+            ib_shared_id,
+            make_ib(
+                "standalone-ws",
+                Protocol::Vless,
+                Transport::Ws,
+                Security::None,
+                Listener::SharedHttps,
+                0,
+                "/ws-direct",
+            ),
+        );
+        cat.inbounds.insert(
+            ib_ss22_id,
+            make_ib(
+                "standalone-ss22",
+                Protocol::Shadowsocks2022,
+                Transport::Raw,
+                Security::None,
+                Listener::Dedicated,
+                10446,
+                "",
+            ),
+        );
+        cat.inbounds.insert(
+            ib_trojan_id,
+            make_ib(
+                "standalone-trojan",
+                Protocol::Trojan,
+                Transport::Raw,
+                Security::Tls,
+                Listener::Dedicated,
+                10445,
+                "",
+            ),
+        );
+        // Zero Host records attached!
+        cfg.management = Some(cat);
+
+        let fallback_hosts = collect_hosts_with_direct_fallback(&cfg);
+        assert_eq!(fallback_hosts.len(), 3);
+        let ws_host = fallback_hosts
+            .iter()
+            .find(|(_, h)| h.inbound == ib_shared_id.to_string())
+            .map(|(_, h)| h)
+            .unwrap();
+        assert_eq!(ws_host.port, 443);
+        assert_eq!(ws_host.security, HostSecurity::Tls);
+        assert_eq!(ws_host.addresses, vec!["speedtest.example.com"]);
+
+        let client_uuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".parse().unwrap();
+        let client = SubscriptionClientView {
+            account_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".parse().unwrap(),
+            name: "Alice".into(),
+            auth_mode: ProxyAuthMode::Direct,
+            uuid: client_uuid,
+            password: "alice-secret-password".into(),
+            flow: Some("xtls-rprx-vision".into()),
+            sub_id: "sub_alice_123".into(),
+            enabled: true,
+            active: true,
+            groups: Vec::new(),
+            inbounds: vec![ib_shared_id, ib_ss22_id],
+            used_up_bytes: 100,
+            used_down_bytes: 200,
+            quota_bytes: Some(1024),
+            expires_at: Some(2_000_000_000),
+            external_links: Vec::new(),
+        };
+
+        // Scoped to ib_shared_id + ib_ss22_id (excludes ib_trojan_id)
+        let links = compile_client_share_links(&cfg, &secrets, &client, false).unwrap();
+        assert_eq!(links.len(), 2);
+        let vless_link = links.iter().find(|l| l.scheme == "vless").unwrap();
+        assert!(vless_link.uri.contains(&client_uuid.to_string()));
+        assert!(vless_link.uri.contains("flow=xtls-rprx-vision"));
+        assert!(vless_link.uri.contains("security=tls"));
+
+        let ss22_link = links.iter().find(|l| l.scheme == "ss").unwrap();
+        let expected_user_key =
+            derive_ss2022_user_key("alice-secret-password", "2022-blake3-aes-128-gcm");
+        let encoded_user_key = utf8_percent_encode(&expected_user_key, USERINFO_SET).to_string();
+        assert!(
+            ss22_link.uri.contains(&format!(":{encoded_user_key}@")),
+            "SS-2022 URI must embed derived SIP022 user key, got: {}",
+            ss22_link.uri
+        );
+
+        // Unscoped (empty inbounds + empty groups) includes all 3 enabled inbounds
+        let mut unscoped_client = client.clone();
+        unscoped_client.inbounds.clear();
+        let all_links = compile_client_share_links(&cfg, &secrets, &unscoped_client, false).unwrap();
+        assert_eq!(all_links.len(), 3);
+        let tr_link = all_links.iter().find(|l| l.scheme == "trojan").unwrap();
+        assert!(tr_link.uri.starts_with("trojan://alice-secret-password@"));
     }
 }

@@ -26,8 +26,9 @@ use nodectl_contracts::{
     },
     catalogue::{
         ALLOWED_ALPNS, ALLOWED_FINGERPRINTS, BuiltinInboundKind, BuiltinInboundPatch,
-        BuiltinWeightsPatch, Catalogue, Host, HostSecurity, Protocol, REALITY_FINGERPRINTS,
-        SubSortMode, Transport, adapt_legacy_v1_to_catalogue, seed_default_hosts,
+        BuiltinWeightsPatch, Catalogue, Host, HostSecurity, InboundSecretPatch, Protocol,
+        REALITY_FINGERPRINTS, SubSortMode, Transport, adapt_legacy_v1_to_catalogue,
+        seed_default_hosts,
     },
     evaluate_mutation,
 };
@@ -39,7 +40,8 @@ use nodectl_kernel::{DomainError, ErrorCode};
 use nodectl_render::{
     ShareClientIdentity, compile_host_share_links, compute_swrr_shares, json_to_yaml,
     mihomo_proxies_doc, mihomo_weighted_doc, render_profiles, render_qr_svg,
-    target_supports_device_scoped_share, target_supports_share_uri,
+    share_uri::synthesize_direct_host, target_supports_device_scoped_share,
+    target_supports_share_uri,
 };
 use nodectl_tx::{
     ApplyHooks, ImpactAction, ReferenceClient, Transaction, collect_release_artifacts,
@@ -577,7 +579,19 @@ fn build_share_links(
     };
 
     let explicit_host_filter: BTreeSet<Uuid> = req.host_ids.iter().copied().collect();
-    let inbound_filter: BTreeSet<&str> = req.inbounds.iter().map(String::as_str).collect();
+    let inbound_filter: BTreeSet<String> = req
+        .inbounds
+        .iter()
+        .flat_map(|raw| {
+            let mut keys = vec![raw.clone()];
+            if let Some(t) = Catalogue::resolve_inbound_target(cfg, raw)
+                && t.id != *raw
+            {
+                keys.push(t.id);
+            }
+            keys
+        })
+        .collect();
 
     let cat = adapt_legacy_v1_to_catalogue(cfg);
 
@@ -592,6 +606,15 @@ fn build_share_links(
         }
     };
 
+    let mut attached_inbounds: BTreeSet<String> = BTreeSet::new();
+    for h in cat.hosts.values() {
+        if let Some(t) = Catalogue::resolve_inbound_target(cfg, &h.inbound) {
+            attached_inbounds.insert(t.id);
+        } else {
+            attached_inbounds.insert(h.inbound.clone());
+        }
+    }
+
     let mut list: Vec<(Uuid, &Host)> = cat
         .hosts
         .iter()
@@ -604,10 +627,30 @@ fn build_share_links(
             list.sort_by_key(|(id, h)| (h.inbound.as_str(), h.order, *id));
         }
     }
-    let raw_hosts: Vec<(Option<Uuid>, Host)> = list
+    let mut raw_hosts: Vec<(Option<Uuid>, Host)> = list
         .into_iter()
         .map(|(id, h)| (Some(id), h.clone()))
         .collect();
+
+    // Synthesize Direct Host fallback for enabled inbounds with zero attached Host records
+    // so standalone inbounds always produce share links and QR codes.
+    if explicit_host_filter.is_empty() {
+        for (ib_id, ib) in &cat.inbounds {
+            if !ib.enabled {
+                continue;
+            }
+            let id_str = ib_id.to_string();
+            if attached_inbounds.contains(&id_str) {
+                continue;
+            }
+            if let Some(target) = Catalogue::resolve_inbound_target(cfg, &id_str)
+                && target.enabled
+                && let Some(direct) = synthesize_direct_host(cfg, &target)
+            {
+                raw_hosts.push((None, direct));
+            }
+        }
+    }
 
     let device_scoped = matches!(identity, ShareClientIdentity::Device { .. });
     let selected_hosts: Vec<(Option<Uuid>, Host)> = raw_hosts
@@ -618,19 +661,23 @@ fn build_share_links(
             {
                 return false;
             }
-            if !inbound_filter.is_empty() && !inbound_filter.contains(h.inbound.as_str()) {
+            let Some(target) = Catalogue::resolve_inbound_target(cfg, &h.inbound) else {
+                return false;
+            };
+            if !inbound_filter.is_empty()
+                && !inbound_filter.contains(&h.inbound)
+                && !inbound_filter.contains(&target.id)
+            {
                 return false;
             }
             if let Some((g_hosts, g_inbounds)) = &group_filter {
                 let in_hosts = hid.is_some_and(|id| g_hosts.contains(&id));
-                let in_inbounds = g_inbounds.contains(&h.inbound);
+                let in_inbounds =
+                    g_inbounds.contains(&h.inbound) || g_inbounds.contains(&target.id);
                 if !in_hosts && !in_inbounds {
                     return false;
                 }
             }
-            let Some(target) = Catalogue::resolve_inbound_target(cfg, &h.inbound) else {
-                return false;
-            };
             if !target.enabled {
                 return false;
             }
@@ -1302,6 +1349,7 @@ async fn handle_clients_export(
         BuiltinInboundKind,
         BuiltinInboundPatch,
         BuiltinWeightsPatch,
+        InboundSecretPatch,
         SubSortMode,
         BuiltinInboundView,
         BuiltinOutboundView,
@@ -1829,6 +1877,215 @@ mod tests {
             .find(|o| o.tag == "direct")
             .unwrap();
         assert!(direct.enabled);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn share_links_synthesizes_direct_host_fallback_and_inbound_secret_patch_persists() {
+        use nodectl_contracts::catalogue::{CatalogueEdit, Inbound, Listener, Security};
+
+        let tmp_dir = std::env::temp_dir().join(format!("nodectl-cat-sec-{}", Uuid::new_v4()));
+        let store =
+            nodectl_sys_store::ReleaseStore::new(tmp_dir.join("cfg"), tmp_dir.join("state"))
+                .unwrap();
+        let mut fp = BTreeMap::new();
+        fp.insert("chrome".into(), 5);
+        let cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec![],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: fp,
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: None,
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+            edge: None,
+            xray: None,
+        };
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
+            vless: None,
+            upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
+        };
+        let validated = ValidatedConfig::try_new(cfg.clone(), secrets.clone()).unwrap();
+        store.save_inputs(&validated).unwrap();
+
+        let standalone_trojan = Inbound {
+            remark: "trojan-standalone".into(),
+            protocol: Protocol::Trojan,
+            path: String::new(),
+            port: 10445,
+            enabled: true,
+            transport: Some(Transport::Raw),
+            security: Some(Security::Tls),
+            listener: Some(Listener::Dedicated),
+            xhttp_mode: None,
+            flow: None,
+            vless_encryption: None,
+            fallback_parent: None,
+            expires: None,
+            tunnel: None,
+            tun: None,
+            sniffing: None,
+            tag: None,
+            uds_socket: None,
+            reality_server_names: None,
+            reality_target: None,
+            xver: None,
+            listen: None,
+            sniffing_override: None,
+            route_only: None,
+            stream_extra: None,
+        };
+
+        // 1. Invalid InboundSecretPatch is rejected
+        let mut bad_cfg = cfg.clone();
+        let mut bad_secrets = secrets.clone();
+        let bad_edit = CatalogueEdit::Inbound {
+            id: None,
+            value: Some(standalone_trojan.clone()),
+            secrets: Some(InboundSecretPatch {
+                client_uuid: Some("not-a-valid-uuid".into()),
+                ..Default::default()
+            }),
+        };
+        assert_eq!(
+            bad_edit
+                .apply_returning_id(&mut bad_cfg, &mut bad_secrets)
+                .unwrap_err()
+                .code,
+            ErrorCode::ValidationFailed
+        );
+
+        // 2. Valid InboundSecretPatch persists to secrets.json and prepares render/apply
+        let mut next_cfg = cfg.clone();
+        let mut next_secrets = secrets.clone();
+        let edit = CatalogueEdit::Inbound {
+            id: None,
+            value: Some(standalone_trojan),
+            secrets: Some(InboundSecretPatch {
+                password: Some("custom-trojan-secret-pw".into()),
+                ..Default::default()
+            }),
+        };
+        let (kind, ib_id, deleted, secrets_changed) = edit
+            .apply_returning_id(&mut next_cfg, &mut next_secrets)
+            .unwrap();
+        assert_eq!(kind, "inbound");
+        assert!(!deleted);
+        assert!(secrets_changed);
+
+        let http = HttpRuntime::new(
+            store.clone(),
+            nodectl_contracts::OriginPolicy::SameHost { allow_http: true },
+            true,
+            Vec::new(),
+            "generic".into(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Arc::new(nodectl_http::StaticManagedUnits::new(Vec::new())),
+        );
+        let rev = store.fingerprint().unwrap();
+        let prepared =
+            prepare_catalogue_commit(&http, &cfg, next_cfg, next_secrets, rev, false).unwrap();
+        store.save_inputs(&prepared.validated).unwrap();
+
+        // Reload from disk and verify secrets.json persisted cleanly
+        let reloaded = store.load_validated_inputs().unwrap();
+        assert_eq!(
+            reloaded.secrets().inbounds[&ib_id].password.as_deref(),
+            Some("custom-trojan-secret-pw")
+        );
+
+        // 3. Share links for standalone inbound with ZERO hosts uses Direct Host fallback!
+        let domain = CatalogueDomain::new();
+        let req = ShareLinksRequest {
+            device_id: None,
+            group_id: None,
+            host_ids: Vec::new(),
+            inbounds: vec![ib_id.to_string()],
+            include_qr: true,
+        };
+        let resp =
+            build_share_links(reloaded.config(), reloaded.secrets(), &domain, &req).unwrap();
+        assert_eq!(resp.links.len(), 1);
+        assert!(resp.links[0].host_id.is_none());
+        assert_eq!(resp.links[0].scheme, "trojan");
+        assert!(
+            resp.links[0]
+                .uri
+                .starts_with("trojan://custom-trojan-secret-pw@node.example.com:10445?")
+        );
+        assert!(resp.links[0].qr_svg.as_deref().unwrap().contains("<svg"));
+
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
