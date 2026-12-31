@@ -6,6 +6,8 @@ import {
   DkAsyncBoundary,
   DkBadge,
   DkButton,
+  DkCheckbox,
+  DkCodeBlock,
   DkConfirmDangerDialog,
   DkCopyable,
   DkDialog,
@@ -23,13 +25,18 @@ import { computed, reactive, ref, watch } from 'vue'
 import {
   createFleetGrant,
   fetchFleet,
+  fetchPeerCatalogueOverview,
+  previewFleetCopy,
   probeFleetPeer,
   registerFleetPeer,
   removeFleetItem,
+  type ConfigPreviewResponse,
+  type FleetCopyResourceRef,
   type FleetGrantSummary,
   type FleetPeerSummary,
   type FleetProbeResponse,
 } from '../../api/operationsApi.ts'
+import OperationsWorkspaceTabs from '../../components/OperationsWorkspaceTabs.vue'
 
 const { t } = useConsoleI18n()
 const toast = useToast()
@@ -84,6 +91,94 @@ const removeBusy = ref(false)
 
 const probeBusy = reactive<Record<string, boolean>>({})
 const probeResults = reactive<Record<string, FleetProbeResponse['data']>>({})
+
+// Cross-node catalogue copy preview state
+interface CopyableResourceItem {
+  key: string
+  kind: 'inbound' | 'host' | 'group' | 'upstream' | 'rule'
+  id: string
+  label: string
+}
+
+const copyPeer = ref<FleetPeerSummary | null>(null)
+const copyLoadingResources = ref(false)
+const copySourceBase = ref('')
+const copyTargetBase = ref('')
+const copyResources = ref<CopyableResourceItem[]>([])
+const copySelectedKeys = ref<Record<string, boolean>>({})
+const copyPreviewBusy = ref(false)
+const copyPreviewResult = ref<ConfigPreviewResponse | null>(null)
+
+const selectedCopyRefs = computed<FleetCopyResourceRef[]>(() =>
+  copyResources.value
+    .filter(item => Boolean(copySelectedKeys.value[item.key]))
+    .map(item => ({ id: item.id, kind: item.kind })),
+)
+
+async function openCopyFromPeer(peer: FleetPeerSummary) {
+  copyPeer.value = peer
+  copyLoadingResources.value = true
+  copyResources.value = []
+  copySelectedKeys.value = {}
+  copyPreviewResult.value = null
+  try {
+    const [sourceOverview, localOverview] = await Promise.all([
+      fetchPeerCatalogueOverview(peer.id),
+      fetchPeerCatalogueOverview('local'),
+    ])
+    copySourceBase.value = sourceOverview.revision
+    copyTargetBase.value = localOverview.revision
+
+    const items: CopyableResourceItem[] = []
+    for (const [id, ib] of Object.entries(sourceOverview.catalogue.inbounds ?? {})) {
+      items.push({ key: `inbound:${id}`, kind: 'inbound', id, label: ib.remark || id.slice(0, 8) })
+    }
+    for (const [id, host] of Object.entries(sourceOverview.catalogue.hosts ?? {})) {
+      items.push({ key: `host:${id}`, kind: 'host', id, label: host.remark || host.addresses?.[0] || id.slice(0, 8) })
+    }
+    for (const [id, group] of Object.entries(sourceOverview.catalogue.groups ?? {})) {
+      items.push({ key: `group:${id}`, kind: 'group', id, label: group.name || id.slice(0, 8) })
+    }
+    for (const [id, up] of Object.entries(sourceOverview.catalogue.upstreams ?? {})) {
+      items.push({ key: `upstream:${id}`, kind: 'upstream', id, label: up.name || id.slice(0, 8) })
+    }
+    for (const [id, rule] of Object.entries(sourceOverview.catalogue.rules ?? {})) {
+      items.push({ key: `rule:${id}`, kind: 'rule', id, label: rule.name || id.slice(0, 8) })
+    }
+    copyResources.value = items
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    copyLoadingResources.value = false
+  }
+}
+
+function toggleCopyResource(key: string, checked: boolean) {
+  copySelectedKeys.value = { ...copySelectedKeys.value, [key]: checked }
+}
+
+async function onRunCopyPreview() {
+  if (!copyPeer.value || selectedCopyRefs.value.length === 0) return
+  copyPreviewBusy.value = true
+  try {
+    const requestId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : '00000000-0000-4000-8000-000000000000'
+    copyPreviewResult.value = await previewFleetCopy({
+      request: requestId,
+      source: copyPeer.value.id,
+      source_base: copySourceBase.value,
+      target: payload.value?.local.id || 'local',
+      target_base: copyTargetBase.value,
+      resources: selectedCopyRefs.value,
+    })
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    copyPreviewBusy.value = false
+  }
+}
 
 async function onCreateGrant() {
   if (!grantName.value.trim()) return
@@ -186,6 +281,8 @@ async function onConfirmRemove() {
       </DkButton>
     </template>
 
+    <OperationsWorkspaceTabs active="fleet" />
+
     <DkAsyncBoundary
       :loading="query.isFetching.value"
       :has-data="Boolean(query.data.value)"
@@ -242,6 +339,14 @@ async function onConfirmRemove() {
                 @click="onProbePeer(peer)"
               >
                 {{ t('operations.fleet.probeAction') }}
+              </DkButton>
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="copy"
+                @click="openCopyFromPeer(peer)"
+              >
+                {{ t('operations.fleet.copyFromPeerAction') }}
               </DkButton>
               <DkButton
                 v-if="fleetCtx.currentPeer.value !== peer.id"
@@ -366,6 +471,65 @@ async function onConfirmRemove() {
       </template>
     </DkDialog>
 
+    <DkDialog
+      :open="Boolean(copyPeer)"
+      :title="t('operations.fleet.copyDialogTitle', { name: copyPeer?.name || copyPeer?.hostname || '' })"
+      @update:open="v => { if (!v) { copyPeer = null; copyPreviewResult = null } }"
+    >
+      <div class="nc-dialog-form">
+        <DkEmptyState
+          v-if="!copyLoadingResources && copyResources.length === 0"
+          icon="copy"
+          :title="t('operations.fleet.copyEmptyTitle')"
+          :description="t('operations.fleet.copyEmptyDesc')"
+        />
+        <div v-else class="nc-copy-resource-list">
+          <DkTonalRow
+            v-for="item in copyResources"
+            :key="item.key"
+            :label="item.label"
+            :description="`${item.kind} · ${item.id.slice(0, 8)}`"
+          >
+            <DkCheckbox
+              :model-value="Boolean(copySelectedKeys[item.key])"
+              :aria-label="item.label"
+              @update:model-value="v => toggleCopyResource(item.key, Boolean(v))"
+            />
+          </DkTonalRow>
+        </div>
+
+        <div v-if="copyPreviewResult" class="nc-copy-preview-box">
+          <DkBadge :tone="copyPreviewResult.changes.length ? 'warning' : 'success'" size="sm">
+            {{
+              copyPreviewResult.changes.length
+                ? t('operations.fleet.copyChangeCount', { count: String(copyPreviewResult.changes.length) })
+                : t('operations.fleet.copyNoChanges')
+            }}
+          </DkBadge>
+          <DkCodeBlock
+            v-if="copyPreviewResult.diff"
+            :code="copyPreviewResult.diff"
+            language="diff"
+            max-height="260px"
+          />
+        </div>
+      </div>
+      <template #footer>
+        <DkButton variant="text" @click="copyPeer = null; copyPreviewResult = null">
+          {{ t('operations.common.cancel') }}
+        </DkButton>
+        <DkButton
+          variant="filled"
+          icon="file-diff"
+          :loading="copyPreviewBusy"
+          :disabled="copyLoadingResources || selectedCopyRefs.length === 0"
+          @click="onRunCopyPreview"
+        >
+          {{ t('operations.fleet.copyPreviewAction') }}
+        </DkButton>
+      </template>
+    </DkDialog>
+
     <DkConfirmDangerDialog
       :open="Boolean(removeTarget)"
       :title="removeTarget?.isGrant ? t('operations.fleet.revokeGrantDialogTitle') : t('operations.fleet.removeDialogTitle')"
@@ -410,5 +574,18 @@ async function onConfirmRemove() {
 .nc-token-label {
   font-size: var(--dk-text-xs);
   color: var(--md-sys-color-on-surface-variant);
+}
+.nc-copy-resource-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.nc-copy-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
 }
 </style>

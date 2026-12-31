@@ -17,6 +17,7 @@ import {
 } from '~/ui'
 import { computed, ref } from 'vue'
 import { fetchServiceLogs, fetchServices, runOperation } from '../../api/operationsApi.ts'
+import OperationsWorkspaceTabs from '../../components/OperationsWorkspaceTabs.vue'
 
 const { t } = useConsoleI18n()
 const toast = useToast()
@@ -94,6 +95,8 @@ async function confirmRestart() {
         {{ t('operations.common.refresh') }}
       </DkButton>
     </template>
+
+    <OperationsWorkspaceTabs active="services" />
 
     <DkAsyncBoundary
       :loading="query.isFetching.value"

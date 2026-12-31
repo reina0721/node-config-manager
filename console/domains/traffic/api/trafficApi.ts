@@ -27,6 +27,8 @@ export type OutboundProbeResult = ApiSchemas['OutboundProbeResult']
 export type BuiltinInboundView = ApiSchemas['BuiltinInboundView']
 export type BuiltinOutboundView = ApiSchemas['BuiltinOutboundView']
 export type Inbound = ApiSchemas['Inbound']
+export type TrafficStatsResponse = ApiSchemas['TrafficStatsResponse']
+export type TrafficCounterDto = ApiSchemas['TrafficCounterDto']
 
 export function fetchNodes(): Promise<NodesResponse> {
   return useApiClient().get<NodesResponse>('/nodes')
@@ -70,11 +72,13 @@ export async function fetchCatalogueOverview(): Promise<CatalogueOverviewRespons
   return {
     ...res,
     catalogue: {
+      ...raw,
       inbounds: raw?.inbounds ?? {},
       hosts: raw?.hosts ?? {},
       groups: raw?.groups ?? {},
       upstreams: raw?.upstreams ?? {},
       rules: raw?.rules ?? {},
+      sub_sort_mode: raw?.sub_sort_mode ?? 'host-order',
     },
   }
 }
@@ -85,4 +89,8 @@ export function commitCatalogue(req: CatalogueCommitRequest): Promise<CatalogueC
 
 export function testOutbound(req: OutboundTestRequest): Promise<TaskResponse> {
   return useApiClient().post<TaskResponse>('/outbounds/test', req)
+}
+
+export function fetchTrafficStats(): Promise<TrafficStatsResponse> {
+  return useApiClient().get<TrafficStatsResponse>('/traffic/stats')
 }

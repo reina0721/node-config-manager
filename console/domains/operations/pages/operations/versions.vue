@@ -18,6 +18,7 @@ import {
 } from '~/ui'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import ReleaseNotesRenderer from '../../components/ReleaseNotesRenderer.vue'
+import OperationsWorkspaceTabs from '../../components/OperationsWorkspaceTabs.vue'
 import {
   checkVersionUpdate,
   fetchHealth,
@@ -320,6 +321,8 @@ const jobBadgeText = computed(() => {
         {{ t('operations.common.refresh') }}
       </DkButton>
     </template>
+
+    <OperationsWorkspaceTabs active="versions" />
 
     <HighSecSessionBanner />
 

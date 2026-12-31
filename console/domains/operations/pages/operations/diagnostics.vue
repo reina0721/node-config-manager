@@ -8,6 +8,8 @@ import {
   DkBanner,
   DkButton,
   DkCodeBlock,
+  DkConfirmDangerDialog,
+  DkCopyable,
   DkEmptyState,
   DkSelect,
   DkSettingGroup,
@@ -21,12 +23,14 @@ import {
   fetchDiagnosticsBundle,
   runDiagnosticProbe,
   runSafeDiagnosticAction,
+  triggerRecovery,
   type DiagnosticProbeKind,
   type DiagnosticProbeResult,
   type DiagnosticSuiteReport,
   type SafeAdminAction,
   type SafeAdminActionResult,
 } from '../../api/operationsApi.ts'
+import OperationsWorkspaceTabs from '../../components/OperationsWorkspaceTabs.vue'
 
 const { t, formatDateTime } = useConsoleI18n()
 const toast = useToast()
@@ -170,6 +174,25 @@ async function onDownloadBundle() {
   }
 }
 
+const RESCUE_INIT_CMD = 'sudo nodectl rescue-init --ttl-hours 72 --listen 127.0.0.1:9089'
+const RESCUE_DISABLE_CMD = 'sudo nodectl rescue-disable'
+
+const recoveryDialogOpen = ref(false)
+const recovering = ref(false)
+
+async function onConfirmRecovery() {
+  recovering.value = true
+  try {
+    await triggerRecovery()
+    recoveryDialogOpen.value = false
+    toast.success(t('operations.diagnostics.recoverySuccessToast'))
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    recovering.value = false
+  }
+}
+
 function formatProbeOutput(item: DiagnosticProbeResult): string {
   const parts: string[] = []
   if (item.stdout.trim()) parts.push(item.stdout.trim())
@@ -210,6 +233,8 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
         {{ t('operations.common.refresh') }}
       </DkButton>
     </template>
+
+    <OperationsWorkspaceTabs active="diagnostics" />
 
     <HighSecSessionBanner />
 
@@ -314,6 +339,39 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
     </DkSettingGroup>
 
     <DkSettingGroup
+      icon="shield-alert"
+      :title="t('operations.diagnostics.rescueTitle')"
+      :description="t('operations.diagnostics.rescueDesc')"
+    >
+      <template #actions>
+        <DkButton
+          variant="tonal"
+          size="sm"
+          icon="rotate-ccw"
+          :loading="recovering"
+          @click="recoveryDialogOpen = true"
+        >
+          {{ t('operations.diagnostics.triggerRecoveryAction') }}
+        </DkButton>
+      </template>
+
+      <div class="nc-rescue-commands">
+        <DkTonalRow
+          :label="t('operations.diagnostics.rescueInitLabel')"
+          :description="t('operations.diagnostics.rescueInitDesc')"
+        >
+          <DkCopyable :value="RESCUE_INIT_CMD" mono />
+        </DkTonalRow>
+        <DkTonalRow
+          :label="t('operations.diagnostics.rescueDisableLabel')"
+          :description="t('operations.diagnostics.rescueDisableDesc')"
+        >
+          <DkCopyable :value="RESCUE_DISABLE_CMD" mono />
+        </DkTonalRow>
+      </div>
+    </DkSettingGroup>
+
+    <DkSettingGroup
       icon="file-text"
       :title="t('operations.diagnostics.logsTitle')"
       :description="t('operations.diagnostics.logsDesc')"
@@ -362,6 +420,19 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
         />
       </DkAsyncBoundary>
     </DkSettingGroup>
+
+    <DkConfirmDangerDialog
+      :open="recoveryDialogOpen"
+      :title="t('operations.diagnostics.recoveryDialogTitle')"
+      :description="t('operations.diagnostics.recoveryDialogDesc')"
+      confirm-keyword="recover"
+      :require-reason="false"
+      :confirm-label="t('operations.diagnostics.triggerRecoveryAction')"
+      :cancel-label="t('operations.common.cancel')"
+      :loading="recovering"
+      @update:open="v => { recoveryDialogOpen = v }"
+      @confirm="onConfirmRecovery"
+    />
   </DkWorkPage>
 </template>
 
@@ -394,5 +465,10 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
   align-items: center;
   gap: 8px;
   margin-bottom: 12px;
+}
+.nc-rescue-commands {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 </style>
