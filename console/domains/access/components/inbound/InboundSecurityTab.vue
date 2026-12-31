@@ -195,9 +195,12 @@ function toggleCurve(curve: string, checked: boolean) {
           </DkButton>
         </div>
         <div v-if="echConfigList" class="nc-keygen-output">
-          <DkTonalRow :label="t('access.inbounds.tlsEchConfigListLabel')">
-            <DkCopyable :value="echConfigList" mono />
-          </DkTonalRow>
+          <div class="nc-keygen-item">
+            <span class="nc-keygen-item__label">{{ t('access.inbounds.tlsEchConfigListLabel') }}</span>
+            <DkCopyable class="nc-keygen-item__value" :value="echConfigList" :truncate="false" mono>
+              <code class="nc-keygen-item__code">{{ echConfigList }}</code>
+            </DkCopyable>
+          </div>
         </div>
       </DkSection>
 
@@ -264,9 +267,12 @@ function toggleCurve(curve: string, checked: boolean) {
           </DkButton>
         </div>
         <div v-if="realityPublicKey" class="nc-keygen-output">
-          <DkTonalRow :label="t('access.inbounds.keygenPublicKeyLabel')">
-            <DkCopyable :value="realityPublicKey" mono />
-          </DkTonalRow>
+          <div class="nc-keygen-item">
+            <span class="nc-keygen-item__label">{{ t('access.inbounds.keygenPublicKeyLabel') }}</span>
+            <DkCopyable class="nc-keygen-item__value" :value="realityPublicKey" :truncate="false" mono>
+              <code class="nc-keygen-item__code">{{ realityPublicKey }}</code>
+            </DkCopyable>
+          </div>
         </div>
 
         <div class="nc-keygen-field-row">
@@ -307,9 +313,12 @@ function toggleCurve(curve: string, checked: boolean) {
           </DkButton>
         </div>
         <div v-if="mldsa65Verify" class="nc-keygen-output">
-          <DkTonalRow :label="t('access.inbounds.keygenMldsa65VerifyLabel')">
-            <DkCopyable :value="mldsa65Verify" mono />
-          </DkTonalRow>
+          <div class="nc-keygen-item">
+            <span class="nc-keygen-item__label">{{ t('access.inbounds.keygenMldsa65VerifyLabel') }}</span>
+            <DkCopyable class="nc-keygen-item__value" :value="mldsa65Verify" :truncate="false" mono>
+              <code class="nc-keygen-item__code">{{ mldsa65Verify }}</code>
+            </DkCopyable>
+          </div>
         </div>
       </DkSection>
 
@@ -407,6 +416,34 @@ function toggleCurve(curve: string, checked: boolean) {
   flex-direction: column;
   gap: 8px;
   margin-top: 10px;
+}
+.nc-keygen-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--dk-radius-md);
+  background: var(--dk-surface-subtle);
+}
+.nc-keygen-item__label {
+  font-size: var(--dk-text-xs);
+  font-weight: var(--dk-weight-semibold);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.nc-keygen-item__value {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+.nc-keygen-item__code {
+  font-family: var(--dk-font-mono);
+  font-size: var(--dk-text-xs);
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
 }
 .nc-pt {
   padding-top: 6px;

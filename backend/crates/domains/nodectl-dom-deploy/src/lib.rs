@@ -1240,13 +1240,18 @@ impl RenewHookContributor for DeployDomain {
         "dom.deploy"
     }
 
-    fn on_certificate_renewed(&self, _config: &Config) -> Result<(), DomainError> {
+    fn on_certificate_renewed(&self, config: &Config) -> Result<(), DomainError> {
+        if let Some(prov) = self.provisioner.as_ref() {
+            // best-effort: preserve 0750/0640 root:<nginx_user> cert permissions after renewal.
+            let _ = prov.ensure_runtime_prerequisites(config);
+        }
         reload_nginx_if_active(self.systemd.as_ref())
     }
 }
 
 struct DeployRenewHook {
     systemd: Option<Arc<dyn SystemdPort>>,
+    provisioner: Option<Arc<dyn HostProvisionerPort>>,
 }
 
 impl RenewHookContributor for DeployRenewHook {
@@ -1254,7 +1259,11 @@ impl RenewHookContributor for DeployRenewHook {
         "dom.deploy"
     }
 
-    fn on_certificate_renewed(&self, _config: &Config) -> Result<(), DomainError> {
+    fn on_certificate_renewed(&self, config: &Config) -> Result<(), DomainError> {
+        if let Some(prov) = self.provisioner.as_ref() {
+            // best-effort: preserve 0750/0640 root:<nginx_user> cert permissions after renewal.
+            let _ = prov.ensure_runtime_prerequisites(config);
+        }
         reload_nginx_if_active(self.systemd.as_ref())
     }
 }
@@ -1287,6 +1296,7 @@ impl DomainModule for DeployDomain {
     fn renew_hook(&self) -> Option<Arc<dyn RenewHookContributor>> {
         Some(Arc::new(DeployRenewHook {
             systemd: self.systemd.clone(),
+            provisioner: self.provisioner.clone(),
         }))
     }
 }

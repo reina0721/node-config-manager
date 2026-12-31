@@ -342,6 +342,10 @@ const RAW_TLS: Stack = Stack {
     security: Security::Tls,
     ..RAW_REALITY
 };
+const RAW_NONE: Stack = Stack {
+    security: Security::None,
+    ..RAW_TLS
+};
 const FALLBACK_TLS: Stack = Stack {
     listener: Listener::Fallback,
     ..RAW_TLS
@@ -467,7 +471,7 @@ impl Protocol {
             Self::Vless => VLESS_STACKS,
             Self::Vmess => STREAM_STACKS,
             Self::Trojan => &[RAW_TLS, GRPC_TLS, FALLBACK_TLS],
-            Self::Http | Self::Mixed => &[RAW_TLS],
+            Self::Http | Self::Mixed => &[RAW_NONE, RAW_TLS],
             Self::Shadowsocks | Self::Shadowsocks2022 => SS_STACKS,
             Self::Hysteria2 => HYSTERIA_STACKS,
             Self::Wireguard => WIREGUARD_STACKS,
@@ -5959,6 +5963,42 @@ mod tests {
                 ..Default::default()
             });
             validate_catalogue(&cfg).expect("/var/www/decoy must pass");
+        }
+    }
+
+    #[test]
+    fn http_and_mixed_allow_plaintext_default_and_tls() {
+        for proto in [Protocol::Http, Protocol::Mixed] {
+            let stacks = proto.stacks();
+            assert_eq!(
+                stacks[0],
+                Stack {
+                    transport: Transport::Raw,
+                    security: Security::None,
+                    listener: Listener::Dedicated,
+                },
+                "{proto:?} must default to (Raw, None, Dedicated)"
+            );
+            assert!(
+                stacks.contains(&Stack {
+                    transport: Transport::Raw,
+                    security: Security::Tls,
+                    listener: Listener::Dedicated,
+                }),
+                "{proto:?} must also allow (Raw, Tls, Dedicated)"
+            );
+        }
+
+        let matrix = protocol_capability_matrix();
+        for proto in [Protocol::Http, Protocol::Mixed] {
+            let entry = matrix
+                .iter()
+                .find(|e| e.protocol == proto)
+                .expect("managed protocol entry");
+            assert_eq!(
+                entry.securities_by_transport.get("raw").map(Vec::as_slice),
+                Some(&[Security::None, Security::Tls][..])
+            );
         }
     }
 }

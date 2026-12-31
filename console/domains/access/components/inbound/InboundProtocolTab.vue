@@ -10,7 +10,6 @@ import {
   DkSection,
   DkSelect,
   DkSwitch,
-  DkTonalRow,
   type DkSelectOption,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
@@ -289,12 +288,18 @@ function generateSalamanderPassword() {
           </DkButton>
         </div>
         <div v-if="generatedVlessEnc" class="nc-keygen-output">
-          <DkTonalRow :label="t('access.inbounds.keygenEncryptionLabel')">
-            <DkCopyable :value="generatedVlessEnc.encryption" mono />
-          </DkTonalRow>
-          <DkTonalRow :label="t('access.inbounds.keygenDecryptionLabel')">
-            <DkCopyable :value="generatedVlessEnc.decryption" mono />
-          </DkTonalRow>
+          <div class="nc-keygen-item">
+            <span class="nc-keygen-item__label">{{ t('access.inbounds.keygenEncryptionLabel') }}</span>
+            <DkCopyable class="nc-keygen-item__value" :value="generatedVlessEnc.encryption" :truncate="false" mono>
+              <code class="nc-keygen-item__code">{{ generatedVlessEnc.encryption }}</code>
+            </DkCopyable>
+          </div>
+          <div class="nc-keygen-item">
+            <span class="nc-keygen-item__label">{{ t('access.inbounds.keygenDecryptionLabel') }}</span>
+            <DkCopyable class="nc-keygen-item__value" :value="generatedVlessEnc.decryption" :truncate="false" mono>
+              <code class="nc-keygen-item__code">{{ generatedVlessEnc.decryption }}</code>
+            </DkCopyable>
+          </div>
         </div>
       </DkSection>
     </template>
@@ -421,9 +426,12 @@ function generateSalamanderPassword() {
           </DkButton>
         </div>
         <div v-if="wgPublicKey" class="nc-keygen-output">
-          <DkTonalRow :label="t('access.inbounds.keygenPublicKeyLabel')">
-            <DkCopyable :value="wgPublicKey" mono />
-          </DkTonalRow>
+          <div class="nc-keygen-item">
+            <span class="nc-keygen-item__label">{{ t('access.inbounds.keygenPublicKeyLabel') }}</span>
+            <DkCopyable class="nc-keygen-item__value" :value="wgPublicKey" :truncate="false" mono>
+              <code class="nc-keygen-item__code">{{ wgPublicKey }}</code>
+            </DkCopyable>
+          </div>
         </div>
 
         <div class="nc-grid-2">
@@ -768,9 +776,12 @@ function generateSalamanderPassword() {
           </DkButton>
         </div>
         <div v-if="wgPublicKey" class="nc-keygen-output">
-          <DkTonalRow :label="t('access.inbounds.keygenPublicKeyLabel')">
-            <DkCopyable :value="wgPublicKey" mono />
-          </DkTonalRow>
+          <div class="nc-keygen-item">
+            <span class="nc-keygen-item__label">{{ t('access.inbounds.keygenPublicKeyLabel') }}</span>
+            <DkCopyable class="nc-keygen-item__value" :value="wgPublicKey" :truncate="false" mono>
+              <code class="nc-keygen-item__code">{{ wgPublicKey }}</code>
+            </DkCopyable>
+          </div>
         </div>
         <div class="nc-grid-2">
           <DkField v-model="draft.awg_mtu" type="number" :label="t('access.inbounds.awgMtuLabel')" placeholder="1420" />
@@ -882,6 +893,34 @@ function generateSalamanderPassword() {
   flex-direction: column;
   gap: 8px;
   margin-top: 10px;
+}
+.nc-keygen-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--dk-radius-md);
+  background: var(--dk-surface-subtle);
+}
+.nc-keygen-item__label {
+  font-size: var(--dk-text-xs);
+  font-weight: var(--dk-weight-semibold);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.nc-keygen-item__value {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+.nc-keygen-item__code {
+  font-family: var(--dk-font-mono);
+  font-size: var(--dk-text-xs);
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
 }
 .nc-repeater-card {
   display: flex;

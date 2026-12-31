@@ -248,6 +248,51 @@ impl HostProvisioner {
         Ok(())
     }
 
+    fn ensure_domain_cert_permissions(
+        &self,
+        domain_cert_dir: &Path,
+        nginx_user: &str,
+    ) -> Result<(), DomainError> {
+        Self::ensure_dir_mode(domain_cert_dir, 0o750)?;
+        let cert_owner = format!("root:{nginx_user}");
+        if let Some(parent) = domain_cert_dir.parent()
+            && parent != Path::new("/")
+            && parent != Path::new("/etc")
+            && parent != Path::new("/etc/ssl")
+            && parent.is_dir()
+        {
+            // best-effort: allow xray (Group=nginx_user) to traverse parent cert directory.
+            let _ = self.runner.run(
+                &CommandSpec::new("chown", [&cert_owner, &parent.display().to_string()])
+                    .with_allow_non_zero(true),
+            );
+            let _ = Self::ensure_dir_mode(parent, 0o750);
+        }
+        // best-effort: allow xray (User=xray, Group=nginx_user) to read domain TLS certificates.
+        let _ = self.runner.run(
+            &CommandSpec::new(
+                "chown",
+                [&cert_owner, &domain_cert_dir.display().to_string()],
+            )
+            .with_allow_non_zero(true),
+        );
+        for filename in ["fullchain.pem", "privkey.pem"] {
+            let cert_file = domain_cert_dir.join(filename);
+            if cert_file.is_file() {
+                let _ = self.runner.run(
+                    &CommandSpec::new("chown", [&cert_owner, &cert_file.display().to_string()])
+                        .with_allow_non_zero(true),
+                );
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&cert_file, fs::Permissions::from_mode(0o640));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn ensure_go_toolchain(&self) -> Result<String, DomainError> {
         let ver_num = versions_lock().version("go")?;
         let version = format!("go{ver_num}");
@@ -759,7 +804,7 @@ impl HostProvisionerPort for HostProvisioner {
         Self::ensure_dir_mode(Path::new("/usr/local/share/nodectl-admin"), 0o755)?;
         Self::ensure_dir_mode(Path::new("/var/www/acme"), 0o755)?;
 
-        private_dir(Path::new(&config.tls.domain_cert_dir))?;
+        self.ensure_domain_cert_permissions(Path::new(&config.tls.domain_cert_dir), nginx_user)?;
         private_dir(Path::new(&config.tls.ip_cert_dir))?;
 
         let web_root = Path::new(&config.website.root);
