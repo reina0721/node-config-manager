@@ -5,21 +5,24 @@ import {
   DkAsyncBoundary,
   DkBadge,
   DkBanner,
+  DkBatchTaskBar,
   DkButton,
   DkConfirmDangerDialog,
   DkDataTable,
   DkField,
   DkIconButton,
   DkSelect,
+  DkStickyActionBar,
   DkSwitch,
   DkWorkPage,
   useToast,
+  type DkBatchTaskSummary,
   type DkSelectOption,
   type DkTableColumn,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import type { Host, HostSecurity, Security, SubSortMode } from '../../api/accessApi.ts'
+import type { CatalogueEdit, Host, HostSecurity, Security, SubSortMode } from '../../api/accessApi.ts'
 import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
 import HostEditorDrawer from '../../components/HostEditorDrawer.vue'
 import HostShareLinksDialog from '../../components/HostShareLinksDialog.vue'
@@ -65,6 +68,11 @@ const shareOpen = ref(false)
 const shareHostIds = ref<string[]>([])
 const deleteTarget = ref<{ id: string; host: Host } | null>(null)
 const resetSeededOpen = ref(false)
+
+// Multi-select batch actions state
+const selectedIds = ref<string[]>([])
+const batchDeleteOpen = ref(false)
+const batchTask = ref<DkBatchTaskSummary | null>(null)
 
 interface HostRow extends Record<string, unknown> {
   id: string
@@ -148,6 +156,37 @@ const allRows = computed<HostRow[]>(() => {
     })
     .toSorted((a, b) => (a.host.order ?? 0) - (b.host.order ?? 0) || a.id.localeCompare(b.id))
 })
+
+const explicitRowMap = computed(() => {
+  const map = new Map<string, HostRow>()
+  for (const row of allRows.value) {
+    if (!row.implicit) {
+      map.set(row.id, row)
+    }
+  }
+  return map
+})
+
+watch(allRows, () => {
+  const valid = selectedIds.value.filter(id => explicitRowMap.value.has(id))
+  if (valid.length !== selectedIds.value.length) {
+    selectedIds.value = valid
+  }
+})
+
+const selectedRows = computed<HostRow[]>(() =>
+  selectedIds.value
+    .map(id => explicitRowMap.value.get(id))
+    .filter((row): row is HostRow => Boolean(row)),
+)
+
+function onUpdateSelectedIds(keys: string[]) {
+  selectedIds.value = keys.filter(id => explicitRowMap.value.has(id))
+}
+
+function clearSelection() {
+  selectedIds.value = []
+}
 
 const filteredRows = computed<HostRow[]>(() => {
   const q = search.value.trim().toLowerCase()
@@ -359,6 +398,115 @@ async function onConfirmDelete() {
   }
 }
 
+async function onBatchSetEnabled(nextEnabled: boolean) {
+  if (!overview.value || selectedRows.value.length === 0) return
+  const targets = [...selectedRows.value]
+  const edits: CatalogueEdit[] = targets.map(row => ({
+    kind: 'host',
+    id: row.id,
+    value: { ...row.host, enabled: nextEnabled },
+  }))
+  const taskId = `hosts-batch-${nextEnabled ? 'enable' : 'disable'}-${Date.now()}`
+  const taskLabel = nextEnabled
+    ? t('access.hosts.batchEnableTaskLabel', { count: edits.length })
+    : t('access.hosts.batchDisableTaskLabel', { count: edits.length })
+  batchTask.value = {
+    id: taskId,
+    label: taskLabel,
+    total: edits.length,
+    succeeded: 0,
+    failed: 0,
+    status: 'running',
+  }
+  busy.value = true
+  try {
+    await commitEdits(edits, { baseRevision: overview.value.revision })
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: edits.length,
+      failed: 0,
+      status: 'completed',
+    }
+    selectedIds.value = []
+    toast.success(
+      nextEnabled
+        ? t('access.hosts.batchEnabledToast', { count: edits.length })
+        : t('access.hosts.batchDisabledToast', { count: edits.length }),
+    )
+  } catch (err) {
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: 0,
+      failed: edits.length,
+      status: 'completed',
+    }
+    reportApiErrorToast(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+function requestBatchDelete() {
+  if (selectedRows.value.length === 0) return
+  const blockedCount = selectedRows.value.filter(row => countHostGroupRefs(row.id) > 0).length
+  if (blockedCount > 0) {
+    toast.warning(t('access.hosts.batchDeleteBlockedRef', { count: blockedCount }))
+    return
+  }
+  batchDeleteOpen.value = true
+}
+
+async function onConfirmBatchDelete() {
+  if (!overview.value || selectedRows.value.length === 0) return
+  const targets = [...selectedRows.value]
+  const edits: CatalogueEdit[] = targets.map(row => ({
+    kind: 'host',
+    id: row.id,
+    value: null,
+  }))
+  const taskId = `hosts-batch-delete-${Date.now()}`
+  const taskLabel = t('access.hosts.batchDeleteTaskLabel', { count: edits.length })
+  batchTask.value = {
+    id: taskId,
+    label: taskLabel,
+    total: edits.length,
+    succeeded: 0,
+    failed: 0,
+    status: 'running',
+  }
+  busy.value = true
+  try {
+    await commitEdits(edits, { baseRevision: overview.value.revision })
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: edits.length,
+      failed: 0,
+      status: 'completed',
+    }
+    batchDeleteOpen.value = false
+    selectedIds.value = []
+    toast.success(t('access.hosts.batchDeletedToast', { count: edits.length }))
+  } catch (err) {
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: 0,
+      failed: edits.length,
+      status: 'completed',
+    }
+    reportApiErrorToast(err)
+  } finally {
+    busy.value = false
+  }
+}
+
 function securityBadgeTone(sec: Security): 'info' | 'success' | 'neutral' {
   if (sec === 'reality') return 'info'
   if (sec === 'tls') return 'success'
@@ -454,11 +602,16 @@ function securityLabel(sec: Security): string {
         :rows="filteredRows"
         :columns="columns"
         row-key="id"
+        :selectable="!overview?.using_implicit_hosts"
+        :selected-keys="selectedIds"
+        :select-all-label="t('access.hosts.selectAllLabel')"
+        :select-row-label="t('access.hosts.selectRowLabel')"
         :loading="overviewQuery.isFetching.value"
         :filtered="hasFilters"
         :row-height="60"
         :empty-title="t('access.hosts.emptyTitle')"
         :empty-description="t('access.hosts.emptyDesc')"
+        @update:selected-keys="onUpdateSelectedIds"
         @clear-filters="clearFilters"
       >
         <template #cell-order="{ row, index }">
@@ -563,7 +716,55 @@ function securityLabel(sec: Security): string {
           </div>
         </template>
       </DkDataTable>
+      <DkStickyActionBar
+        :visible="selectedRows.length > 0"
+        :summary="t('access.hosts.batchSelectedSummary', { count: selectedRows.length })"
+      >
+        <template #actions>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="check"
+            :disabled="busy"
+            @click="onBatchSetEnabled(true)"
+          >
+            {{ t('access.hosts.batchEnableAction') }}
+          </DkButton>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="pause"
+            :disabled="busy"
+            @click="onBatchSetEnabled(false)"
+          >
+            {{ t('access.hosts.batchDisableAction') }}
+          </DkButton>
+          <DkButton
+            variant="danger"
+            size="sm"
+            icon="trash"
+            :disabled="busy"
+            @click="requestBatchDelete"
+          >
+            {{ t('access.hosts.batchDeleteAction') }}
+          </DkButton>
+          <DkButton
+            variant="text"
+            size="sm"
+            :disabled="busy"
+            @click="clearSelection"
+          >
+            {{ t('access.hosts.batchClearSelection') }}
+          </DkButton>
+        </template>
+      </DkStickyActionBar>
     </DkAsyncBoundary>
+
+    <DkBatchTaskBar
+      :task="batchTask"
+      :dismiss-label="t('access.common.close')"
+      @dismiss="batchTask = null"
+    />
 
     <HostEditorDrawer
       v-if="overview"
@@ -592,6 +793,19 @@ function securityLabel(sec: Security): string {
       :loading="busy"
       @update:open="v => { if (!v) deleteTarget = null }"
       @confirm="onConfirmDelete"
+    />
+
+    <DkConfirmDangerDialog
+      :open="batchDeleteOpen"
+      :title="t('access.hosts.batchDeleteTitle')"
+      :description="t('access.hosts.batchDeleteDesc', { count: selectedRows.length })"
+      confirm-keyword="delete"
+      :require-reason="false"
+      :confirm-label="t('access.hosts.batchDeleteAction')"
+      :cancel-label="t('access.common.cancel')"
+      :loading="busy"
+      @update:open="v => { batchDeleteOpen = v }"
+      @confirm="onConfirmBatchDelete"
     />
 
     <DkConfirmDangerDialog

@@ -33,6 +33,7 @@ import {
   fetchDeviceLinks,
   fetchDeviceProfile,
   fetchProxyAccess,
+  fetchProxyAccessExport,
   fetchShareLinks,
   runProxyAccessAction,
   type DeviceLinksResponse,
@@ -159,6 +160,7 @@ const columns = computed<DkTableColumn<ClientTableRow>[]>(() => [
 ])
 
 const busy = ref(false)
+const exportingAccounts = ref(false)
 
 // Account create/edit drawer state
 const accountDrawerOpen = ref(false)
@@ -292,6 +294,27 @@ function openEditAccount(acct: ProxyAccountSummary) {
   formDisabled.value = acct.disabled
   formGroups.value = [...(acct.groups ?? [])]
   accountDrawerOpen.value = true
+}
+
+async function onExportAccountsJson() {
+  exportingAccounts.value = true
+  try {
+    const res = await fetchProxyAccessExport()
+    const payloadJson = JSON.stringify(res.data, null, 2)
+    const blob = new Blob([payloadJson], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `nodectl-accounts-${stamp}.json`
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    toast.success(t('access.clients.exportAccountsToast', { count: res.data.accounts.length }))
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    exportingAccounts.value = false
+  }
 }
 
 async function toggleGateway() {
@@ -517,6 +540,15 @@ async function onConfirmRevokeDevice() {
     <template #actions>
       <DkButton variant="filled" icon="plus" @click="openCreateAccount">
         {{ t('access.clients.createAccountAction') }}
+      </DkButton>
+      <DkButton
+        variant="tonal"
+        icon="download"
+        :loading="exportingAccounts"
+        :disabled="busy"
+        @click="onExportAccountsJson"
+      >
+        {{ t('access.clients.exportAccountsAction') }}
       </DkButton>
       <DkButton variant="tonal" icon="zap" :loading="busy" @click="toggleGateway">
         {{ payload?.enabled ? t('access.clients.disableAction') : t('access.clients.enableAction') }}

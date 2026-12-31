@@ -38,6 +38,7 @@ export type DiagnosticProbeKind = ApiSchemas['DiagnosticProbeKind']
 export type DiagnosticProbeResult = ApiSchemas['DiagnosticProbeResult']
 export type DiagnosticSuiteReport = ApiSchemas['DiagnosticSuiteReport']
 export type DiagnosticLogReport = ApiSchemas['DiagnosticLogReport']
+export type DiagnosticLogEvent = ApiSchemas['DiagnosticLogEvent']
 export type SafeAdminAction = ApiSchemas['SafeAdminAction']
 export type SafeAdminActionResult = ApiSchemas['SafeAdminActionResult']
 export type DiagnosticBundleReport = ApiSchemas['DiagnosticBundleReport']
@@ -130,6 +131,25 @@ export function fetchDiagnosticLogs(source: string, lines = 150): Promise<Diagno
   return useApiClient().get<DiagnosticLogReport>(
     `/diagnostics/logs?source=${encodeURIComponent(source)}&lines=${lines}`,
   )
+}
+
+export function buildDiagnosticLogStreamUrl(
+  baseURL: string,
+  source: string,
+  lines = 150,
+  peer?: string | null,
+): string {
+  const trimmed = baseURL.trim()
+  const normalizedBase = trimmed === '/' ? '' : trimmed.replace(/\/+$/, '') || '/nc'
+  const clampedLines = Math.max(1, Math.min(200, Math.floor(lines) || 150))
+  const params = new URLSearchParams({
+    source,
+    lines: String(clampedLines),
+  })
+  if (peer && peer !== 'local') {
+    params.set('peer', peer)
+  }
+  return `${normalizedBase}/api/diagnostics/logs/stream?${params.toString()}`
 }
 
 export function runDiagnosticProbe(probe: DiagnosticProbeKind): Promise<DiagnosticSuiteReport> {

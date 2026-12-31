@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { useRuntimeConfig } from '#imports'
 import { HighSecSessionBanner } from '~/platform/auth'
-import { reportApiErrorToast, useRouteQueryState, useScopedQuery } from '~/platform/data'
+import { getActivePeerId, reportApiErrorToast, useRouteQueryState, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -13,17 +14,20 @@ import {
   DkEmptyState,
   DkSelect,
   DkSettingGroup,
+  DkSwitch,
   DkTonalRow,
   DkWorkPage,
   useToast,
 } from '~/ui'
-import { computed, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
+  buildDiagnosticLogStreamUrl,
   fetchDiagnosticLogs,
   fetchDiagnosticsBundle,
   runDiagnosticProbe,
   runSafeDiagnosticAction,
   triggerRecovery,
+  type DiagnosticLogEvent,
   type DiagnosticProbeKind,
   type DiagnosticProbeResult,
   type DiagnosticSuiteReport,
@@ -34,11 +38,19 @@ import OperationsWorkspaceTabs from '../../components/OperationsWorkspaceTabs.vu
 
 const { t, formatDateTime } = useConsoleI18n()
 const toast = useToast()
+const runtimeConfig = useRuntimeConfig()
 
+const MAX_LIVE_LOG_LINES = 500
 const selectedSource = useRouteQueryState<string>('source', 'journal:nodectl-admin')
 const selectedLines = useRouteQueryState<string>('lines', '150', {
   allowed: ['100', '150', '300', '500'],
 })
+const liveFollow = ref(false)
+const liveStatus = ref<'idle' | 'connecting' | 'live' | 'error'>('idle')
+const liveLines = ref<string[]>([])
+const logViewerRef = ref<HTMLElement | null>(null)
+let logEventSource: EventSource | null = null
+
 const runningProbe = ref<DiagnosticProbeKind | null>(null)
 const runningAction = ref<SafeAdminAction | null>(null)
 const exportingBundle = ref(false)
@@ -72,7 +84,120 @@ const lineOptions = [
   { value: '500', label: '500' },
 ]
 
-const logText = computed(() => (logsQuery.data.value?.lines ?? []).join('\n'))
+const logText = computed(() =>
+  liveFollow.value
+    ? liveLines.value.join('\n')
+    : (logsQuery.data.value?.lines ?? []).join('\n'),
+)
+
+function getLogPreElement(): HTMLElement | null {
+  return logViewerRef.value?.querySelector<HTMLElement>('.dk-code-block__pre') ?? null
+}
+
+function appendLiveLine(line: string) {
+  const pre = getLogPreElement()
+  const pinnedToBottom = !pre || (pre.scrollHeight - pre.scrollTop - pre.clientHeight <= 32)
+  const next = liveLines.value.length >= MAX_LIVE_LOG_LINES
+    ? [...liveLines.value.slice(liveLines.value.length - MAX_LIVE_LOG_LINES + 1), line]
+    : [...liveLines.value, line]
+  liveLines.value = next
+  if (pinnedToBottom) {
+    void nextTick(() => {
+      const el = getLogPreElement()
+      if (el) {
+        el.scrollTop = el.scrollHeight
+      }
+    })
+  }
+}
+
+function stopLiveStream() {
+  if (logEventSource) {
+    logEventSource.close()
+    logEventSource = null
+  }
+  liveStatus.value = 'idle'
+}
+
+function startLiveStream() {
+  stopLiveStream()
+  if (typeof EventSource === 'undefined') {
+    liveFollow.value = false
+    return
+  }
+  liveLines.value = []
+  liveStatus.value = 'connecting'
+  const url = buildDiagnosticLogStreamUrl(
+    runtimeConfig.app.baseURL,
+    selectedSource.value,
+    Number(selectedLines.value) || 150,
+    getActivePeerId(),
+  )
+  const es = new EventSource(url, { withCredentials: true })
+  logEventSource = es
+
+  const handleEvent = (ev: MessageEvent) => {
+    if (logEventSource !== es) return
+    liveStatus.value = 'live'
+    const raw = typeof ev.data === 'string' ? ev.data : String(ev.data ?? '')
+    try {
+      const parsed = JSON.parse(raw) as Partial<DiagnosticLogEvent>
+      if (typeof parsed.line === 'string') {
+        appendLiveLine(parsed.line)
+        return
+      }
+    } catch {
+      // Fallback to raw event data when payload is plain text
+    }
+    if (raw) {
+      appendLiveLine(raw)
+    }
+  }
+
+  es.onopen = () => {
+    if (logEventSource === es) {
+      liveStatus.value = 'live'
+    }
+  }
+  es.addEventListener('log', handleEvent)
+  es.onmessage = handleEvent
+  es.onerror = () => {
+    if (logEventSource !== es) return
+    if (es.readyState === EventSource.CLOSED) {
+      stopLiveStream()
+      liveFollow.value = false
+      toast.warning(t('operations.diagnostics.liveStreamDisconnectedToast'))
+    } else {
+      liveStatus.value = 'error'
+    }
+  }
+}
+
+watch(liveFollow, (enabled) => {
+  if (enabled) {
+    startLiveStream()
+  } else {
+    stopLiveStream()
+  }
+})
+
+watch([selectedSource, selectedLines], () => {
+  if (liveFollow.value) {
+    startLiveStream()
+  }
+})
+
+onBeforeUnmount(() => {
+  stopLiveStream()
+})
+
+function onRefreshLogs() {
+  if (liveFollow.value) {
+    startLiveStream()
+  } else {
+    void logsQuery.refetch()
+  }
+}
 
 const PROBES: readonly { kind: DiagnosticProbeKind; labelKey: string }[] = [
   { kind: 'host_info', labelKey: 'operations.diagnostics.probeHostInfo' },
@@ -376,6 +501,27 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
       :title="t('operations.diagnostics.logsTitle')"
       :description="t('operations.diagnostics.logsDesc')"
     >
+      <template v-if="liveFollow" #badge>
+        <span
+          class="nc-live-badge"
+          :class="{
+            'nc-live-badge--live': liveStatus === 'live',
+            'nc-live-badge--warn': liveStatus === 'error',
+          }"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="nc-live-badge__dot" aria-hidden="true" />
+          {{
+            liveStatus === 'live'
+              ? t('operations.diagnostics.liveBadge')
+              : liveStatus === 'error'
+                ? t('operations.diagnostics.liveReconnectingBadge')
+                : t('operations.diagnostics.liveConnectingBadge')
+          }}
+        </span>
+      </template>
+
       <div class="nc-logs-controls">
         <DkSelect
           v-model="selectedSource"
@@ -387,30 +533,41 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
           :options="lineOptions"
           :aria-label="t('operations.diagnostics.logLinesLabel')"
         />
+        <DkSwitch
+          v-model="liveFollow"
+          :label="t('operations.diagnostics.liveFollowLabel')"
+        />
         <DkButton
           variant="tonal"
           size="sm"
           icon="refresh-cw"
-          :loading="logsQuery.isFetching.value"
-          @click="logsQuery.refetch()"
+          :loading="!liveFollow && logsQuery.isFetching.value"
+          @click="onRefreshLogs"
         >
           {{ t('operations.common.refresh') }}
         </DkButton>
       </div>
 
       <DkAsyncBoundary
-        :loading="logsQuery.isFetching.value"
-        :has-data="Boolean(logsQuery.data.value)"
-        :resolved="logsQuery.isSuccess.value"
-        :error="logsQuery.error.value"
+        :loading="!liveFollow && logsQuery.isFetching.value"
+        :has-data="liveFollow || Boolean(logsQuery.data.value)"
+        :resolved="liveFollow || logsQuery.isSuccess.value"
+        :error="liveFollow ? null : logsQuery.error.value"
         show-progress
         @retry="logsQuery.refetch()"
       >
-        <DkCodeBlock
-          v-if="logText"
-          :code="logText"
-          :copy-label="t('operations.common.copy')"
-          max-height="420px"
+        <div v-if="logText" ref="logViewerRef" class="nc-log-viewer">
+          <DkCodeBlock
+            :code="logText"
+            :copy-label="t('operations.common.copy')"
+            max-height="420px"
+          />
+        </div>
+        <DkEmptyState
+          v-else-if="liveFollow"
+          icon="terminal"
+          :title="t('operations.diagnostics.liveWaitingTitle')"
+          :description="t('operations.diagnostics.liveWaitingDesc')"
         />
         <DkEmptyState
           v-else
@@ -463,8 +620,49 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   margin-bottom: 12px;
+}
+.nc-log-viewer {
+  min-width: 0;
+}
+.nc-live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: var(--dk-radius-pill);
+  font-size: var(--dk-text-xs);
+  font-weight: var(--dk-weight-semibold);
+  letter-spacing: 0.04em;
+  background: color-mix(in srgb, var(--dk-color-success, #16a34a) 14%, transparent);
+  color: var(--dk-color-success, #16a34a);
+}
+.nc-live-badge--warn {
+  background: color-mix(in srgb, var(--dk-color-warning, #d97706) 16%, transparent);
+  color: var(--dk-color-warning, #d97706);
+}
+.nc-live-badge__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+  animation: nc-live-pulse 1.4s ease-in-out infinite;
+}
+@keyframes nc-live-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nc-live-badge__dot {
+    animation: none;
+  }
 }
 .nc-rescue-commands {
   display: flex;
