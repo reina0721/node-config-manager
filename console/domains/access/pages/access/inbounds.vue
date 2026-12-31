@@ -241,13 +241,13 @@ const tableRows = computed<UnifiedInboundTableRow[]>(() => {
 })
 
 const columns = computed<DkTableColumn<UnifiedInboundTableRow>[]>(() => [
-  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '190px' },
-  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '160px' },
-  { key: 'security', label: t('access.inbounds.colSecuritySniff'), width: '165px' },
-  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '195px' },
-  { key: 'hosts', label: t('access.inbounds.colHosts'), width: '105px' },
-  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '74px' },
-  { key: 'actions', label: t('access.inbounds.colActions'), width: '132px', align: 'right' },
+  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '150px' },
+  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '130px' },
+  { key: 'security', label: t('access.inbounds.colSecuritySniff'), width: '136px' },
+  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '165px' },
+  { key: 'hosts', label: t('access.inbounds.colHosts'), width: '88px' },
+  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '62px' },
+  { key: 'actions', label: t('access.inbounds.colActions'), width: '118px', align: 'right' },
 ])
 
 function isExpanded(inboundId: string): boolean {

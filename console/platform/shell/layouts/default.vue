@@ -175,9 +175,12 @@ const topbarCrumbs = computed<DkBreadcrumbItem[]>(() => {
     return [{ label: t('shell.settings.title') }]
   }
   if (!activeGroup.value) return []
-  return activeNavItem.value
-    ? [{ label: activeGroup.value.label }, { label: t(activeNavItem.value.labelKey) }]
-    : [{ label: activeGroup.value.label }]
+  if (!activeNavItem.value) return [{ label: activeGroup.value.label }]
+  const itemLabel = t(activeNavItem.value.labelKey)
+  if (activeGroup.value.items.length === 1 || itemLabel === activeGroup.value.label) {
+    return [{ label: itemLabel }]
+  }
+  return [{ label: activeGroup.value.label }, { label: itemLabel }]
 })
 
 const SETTINGS_PALETTE_SECTIONS = [

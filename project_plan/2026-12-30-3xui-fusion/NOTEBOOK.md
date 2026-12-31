@@ -49,3 +49,4 @@ Legacy routes (`/access/hosts`, `/access/groups`, `/access/share`, `/access/clie
   - `v0.28.0` (`43a74cd`) tagged and pushed; pipelined **Wave D** (`v0.28.1` version-hop):
     - `feat/w5-live-quota-reconciler` (`2e595c3`): `PolicyReconcilerPort` + `ReleaseStore::try_lock` + `PolicyReconcileTracker` closed-loop live quota/expiry eviction.
     - `feat/w5-console-sse-and-batch` (`02e62b6`): Live SSE log streaming (`/diagnostics/logs/stream`), Hosts `DkBatchTaskBar` multi-select atomic actions, and Clients JSON export.
+  - Live `v0.28.0` browser E2E walkthrough (`1440×900`): PASS (0 console errors, 0 HTTP 4xx/5xx); caught 2 minor visual blemishes (expanded-sidebar 1440px table overflow on Hosts/Inbounds + single-item duplicate breadcrumbs) -> fixed and version-hopped directly to `v0.28.2`.

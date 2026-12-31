@@ -244,14 +244,14 @@ function clearFilters() {
   statusFilter.value = ''
 }
 
-// Compact column layout so Enable switch + all 4 action icons fit cleanly at 1440x900 with zero horizontal overflow.
+// Compact column layout so checkbox + Enable switch + all 4 action icons fit cleanly at 1440x900 even with expanded sidebar.
 const columns = computed<DkTableColumn<HostRow>[]>(() => [
-  { key: 'order', label: t('access.hosts.colOrder'), width: '82px' },
-  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '145px' },
-  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '185px' },
-  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '185px' },
-  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '68px' },
-  { key: 'actions', label: t('access.hosts.colActions'), width: '138px', align: 'right' },
+  { key: 'order', label: t('access.hosts.colOrder'), width: '68px' },
+  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '120px' },
+  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '150px' },
+  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '150px' },
+  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '62px' },
+  { key: 'actions', label: t('access.hosts.colActions'), width: '128px', align: 'right' },
 ])
 
 function openCreate() {
