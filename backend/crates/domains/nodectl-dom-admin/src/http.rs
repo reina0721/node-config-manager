@@ -10,6 +10,7 @@ use crate::{
         TotpEnableResponse, TotpSetupResponse, TrafficCounterDto, TrafficStatsResetRequest,
         TrafficStatsResponse, UpdateCheckQuery, UpdateCheckResponse,
     },
+    reconciler::{PolicyReconcileTracker, ReconcileDecision},
     telemetry::{TELEMETRY_INTERVAL_SECS, collect_telemetry_sample},
 };
 use axum::{
@@ -2525,6 +2526,8 @@ impl DomainHttpContributor for AdminShellHttpContributor {
                 let mut interval =
                     tokio::time::interval(Duration::from_secs(XRAY_STATS_INTERVAL_SECS));
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let reconciler_tracker =
+                    Arc::new(PolicyReconcileTracker::new(XRAY_STATS_INTERVAL_SECS));
                 loop {
                     interval.tick().await;
                     let Some(http_live) = weak_http.upgrade() else {
@@ -2533,17 +2536,35 @@ impl DomainHttpContributor for AdminShellHttpContributor {
                     if http_live.shutdown.is_quiescing() {
                         break;
                     }
-                    let Some(meter) = http_live.traffic_meter.clone() else {
+                    let meter = http_live.traffic_meter.clone();
+                    let policy_reconciler = http_live.policy_reconciler.clone();
+                    if meter.is_none() && policy_reconciler.is_none() {
                         continue;
-                    };
-                    let _ = http_live
+                    }
+                    let tracker = Arc::clone(&reconciler_tracker);
+                    let reconciler_for_eval = policy_reconciler.clone();
+                    let decision = http_live
                         .blocking
                         .run(move || {
-                            // best-effort: background Xray stats poll skips cleanly when Xray API is absent.
-                            let _ = meter.collect_once();
-                            Ok(())
+                            if let Some(meter) = meter {
+                                // best-effort: background Xray stats poll skips cleanly when Xray API is absent.
+                                let _ = meter.collect_once();
+                            }
+                            let decision = reconciler_for_eval.as_ref().map(|reconciler| {
+                                tracker.evaluate_tick(reconciler.as_ref(), now_secs())
+                            });
+                            Ok(decision)
                         })
                         .await;
+                    if let Ok(Some(ReconcileDecision::Dispatch(permit))) = decision
+                        && let Some(reconciler) = policy_reconciler
+                    {
+                        // best-effort: dispatch coalesced Xray re-render + reload onto the isolated
+                        // background_jobs bulkhead so it never blocks the 15s stats poller loop.
+                        let _ = http_live.blocking.spawn_background(move || {
+                            let _ = permit.execute(reconciler.as_ref());
+                        });
+                    }
                 }
                 stats_flag.store(false, Ordering::SeqCst);
             });

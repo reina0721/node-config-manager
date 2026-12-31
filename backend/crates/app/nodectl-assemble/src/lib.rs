@@ -53,6 +53,68 @@ impl nodectl_contracts::ports::UpgradeStatusPort for StoreUpgradeStatus {
     }
 }
 
+/// Statically assembled `PolicyReconcilerPort` bridging `ProxyAccessDomain` eligibility
+/// fingerprinting and `DeployDomain` coalesced Xray config re-render + reload so
+/// `dom-admin` never imports `dom-proxy-access` or `dom-deploy` directly.
+#[cfg(all(
+    feature = "http-platform",
+    feature = "dom-proxy-access",
+    feature = "dom-deploy"
+))]
+struct AssembledPolicyReconciler {
+    store: ReleaseStore,
+    proxy_access: Arc<nodectl_dom_proxy_access::ProxyAccessDomain>,
+    deploy: Arc<nodectl_dom_deploy::DeployDomain>,
+    lifecycle: Vec<Arc<dyn LifecycleContributor>>,
+    health: Vec<Arc<dyn HealthContributor>>,
+    adapters: Vec<Arc<dyn RuntimeAdapter>>,
+    provisioner: Arc<dyn HostProvisionerPort>,
+    systemd: Arc<dyn SystemdPort>,
+    static_dir: Option<PathBuf>,
+    execute_host_units: bool,
+}
+
+#[cfg(all(
+    feature = "http-platform",
+    feature = "dom-proxy-access",
+    feature = "dom-deploy"
+))]
+impl nodectl_contracts::ports::PolicyReconcilerPort for AssembledPolicyReconciler {
+    fn eligible_active_fingerprint(&self, now_unix: u64) -> Result<String, DomainError> {
+        self.proxy_access.eligible_active_fingerprint_at(now_unix)
+    }
+
+    fn reconcile_policy_evictions(&self) -> Result<bool, DomainError> {
+        let shared_nginx_conf = self.store.load_raw_inputs().ok().and_then(|(cfg, _)| {
+            if !cfg.shared_console {
+                return None;
+            }
+            let static_root = self.static_dir.clone().unwrap_or_else(|| {
+                PathBuf::from(format!(
+                    "{}/current",
+                    nodectl_http::DEFAULT_ADMIN_STATIC_ROOT
+                ))
+            });
+            let hashes = nodectl_http::compute_static_dir_csp_hashes(&static_root);
+            Some(nodectl_http::render_shared_nginx_conf(
+                &cfg.node.domain,
+                &static_root.display().to_string(),
+                &hashes,
+            ))
+        });
+        let hooks = ApplyHooks {
+            lifecycle: self.lifecycle.clone(),
+            health: self.health.clone(),
+            adapters: self.adapters.clone(),
+            provisioner: Some(Arc::clone(&self.provisioner)),
+            systemd: Some(Arc::clone(&self.systemd)),
+            shared_nginx_conf,
+            execute_host_units: self.execute_host_units,
+        };
+        self.deploy.reconcile_policy_evictions(&hooks)
+    }
+}
+
 /// Explicitly assembled immutable application graph.
 pub struct Assembly {
     pub store: ReleaseStore,
@@ -500,6 +562,26 @@ impl Assembly {
             Option<Arc<dyn nodectl_contracts::ports::FleetForwardPort>>,
         ) = (None, None);
 
+        #[cfg(all(feature = "dom-proxy-access", feature = "dom-deploy"))]
+        let policy_reconciler: Option<
+            Arc<dyn nodectl_contracts::ports::PolicyReconcilerPort>,
+        > = Some(Arc::new(AssembledPolicyReconciler {
+            store: self.store.clone(),
+            proxy_access: Arc::clone(&self.proxy_access),
+            deploy: Arc::clone(&self.deploy),
+            lifecycle: self.lifecycle_contributors.clone(),
+            health: self.health_contributors.clone(),
+            adapters: self.runtime_adapters.clone(),
+            provisioner: Arc::clone(&self.provisioner),
+            systemd: Arc::clone(&self.systemd),
+            static_dir: static_dir.clone(),
+            execute_host_units: cfg!(target_os = "linux") && !development,
+        }));
+        #[cfg(not(all(feature = "dom-proxy-access", feature = "dom-deploy")))]
+        let policy_reconciler: Option<
+            Arc<dyn nodectl_contracts::ports::PolicyReconcilerPort>,
+        > = None;
+
         let managed_units: Arc<dyn nodectl_contracts::ports::ManagedUnitsPort> =
             Arc::new(StaticManagedUnits::new(self.managed_systemd_units.clone()));
         let openapi_json = self.admin_openapi_json().unwrap_or_else(|_| "{}".into());
@@ -525,6 +607,7 @@ impl Assembly {
             .with_dns_tls(self.dns_tls.clone())
             .with_fleet(fleet_auth, fleet_forward)
             .with_traffic_meter(Some(Arc::clone(&self.traffic_meter)))
+            .with_policy_reconciler(policy_reconciler)
             .with_diagnostics(
                 self.module_snapshots.clone(),
                 Some(self.host_diagnostics.clone()),
@@ -800,5 +883,173 @@ mod tests {
                 .contains(&"nodectl-proxy-access".to_owned()),
             "removed dom-proxy-access leaked managed systemd unit"
         );
+    }
+
+    #[cfg(all(
+        feature = "http-platform",
+        feature = "dom-admin",
+        feature = "dom-proxy-access",
+        feature = "dom-deploy"
+    ))]
+    #[test]
+    fn closed_loop_reconciler_fires_once_per_quota_and_expiry_eviction() {
+        use nodectl_contracts::ports::{
+            DeviceTrafficEntry, PolicyReconcilerPort, TrafficLedgerView,
+        };
+        use nodectl_dom_admin::reconciler::{
+            PolicyReconcileTracker, ReconcileDecision, ReconcileOutcome,
+        };
+        use std::{
+            collections::BTreeMap,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+
+        struct StubTrafficMeter {
+            devices: Mutex<BTreeMap<String, DeviceTrafficEntry>>,
+        }
+
+        impl StubTrafficMeter {
+            fn new() -> Self {
+                Self {
+                    devices: Mutex::new(BTreeMap::new()),
+                }
+            }
+            fn set(&self, dev: &str, up: u64, down: u64) {
+                self.devices.lock().unwrap().insert(
+                    dev.to_owned(),
+                    DeviceTrafficEntry {
+                        up_bytes: up,
+                        down_bytes: down,
+                        last_active_at: Some(50_000),
+                        online: true,
+                    },
+                );
+            }
+        }
+
+        impl TrafficMeterPort for StubTrafficMeter {
+            fn snapshot(&self, _now_unix: u64) -> TrafficLedgerView {
+                TrafficLedgerView {
+                    devices: self.devices.lock().unwrap().clone(),
+                    ..Default::default()
+                }
+            }
+            fn reset_devices(&self, device_ids: &[String]) -> Result<(), DomainError> {
+                let mut g = self.devices.lock().unwrap();
+                for id in device_ids {
+                    g.remove(id);
+                }
+                Ok(())
+            }
+            fn reset_stats(
+                &self,
+                _scope: Option<&str>,
+                _reset_period: Option<&str>,
+                _device_ids: Option<&[String]>,
+                now_unix: u64,
+            ) -> Result<TrafficLedgerView, DomainError> {
+                self.devices.lock().unwrap().clear();
+                Ok(self.snapshot(now_unix))
+            }
+            fn collect_once(&self) -> Result<TrafficLedgerView, DomainError> {
+                Ok(self.snapshot(50_000))
+            }
+        }
+
+        struct CountingReconciler {
+            proxy_access: Arc<nodectl_dom_proxy_access::ProxyAccessDomain>,
+            reconcile_calls: AtomicUsize,
+        }
+
+        impl PolicyReconcilerPort for CountingReconciler {
+            fn eligible_active_fingerprint(&self, now_unix: u64) -> Result<String, DomainError> {
+                self.proxy_access.eligible_active_fingerprint_at(now_unix)
+            }
+
+            fn reconcile_policy_evictions(&self) -> Result<bool, DomainError> {
+                self.reconcile_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let meter = Arc::new(StubTrafficMeter::new());
+        let proxy_access = Arc::new(
+            nodectl_dom_proxy_access::ProxyAccessDomain::new(store, None)
+                .with_traffic_meter(Some(Arc::clone(&meter) as Arc<dyn TrafficMeterPort>)),
+        );
+        proxy_access
+            .execute_action("enable", &serde_json::json!({}))
+            .unwrap();
+
+        let acct_quota = proxy_access
+            .execute_action(
+                "create_account",
+                &serde_json::json!({
+                    "username": "alice",
+                    "password": "password123",
+                    "quota_bytes": 2_048
+                }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+        let dev_quota = proxy_access
+            .register_device(acct_quota, "phone")
+            .unwrap()
+            .to_string();
+
+        let acct_expiry = proxy_access
+            .execute_action(
+                "create_account",
+                &serde_json::json!({
+                    "username": "bob",
+                    "password": "password123",
+                    "expires_at": 60_000
+                }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+        let _dev_expiry = proxy_access.register_device(acct_expiry, "laptop").unwrap();
+
+        let reconciler = CountingReconciler {
+            proxy_access,
+            reconcile_calls: AtomicUsize::new(0),
+        };
+        let tracker = Arc::new(PolicyReconcileTracker::new(0));
+        let run_tick = |now_unix: u64| match tracker.evaluate_tick(&reconciler, now_unix) {
+            ReconcileDecision::NoAction(outcome) => outcome,
+            ReconcileDecision::Dispatch(permit) => permit.execute(&reconciler),
+        };
+
+        // 1. Startup tick establishes baseline without reloading.
+        meter.set(&dev_quota, 1_000, 1_000);
+        assert_eq!(run_tick(50_000), ReconcileOutcome::BaselineInitialized);
+        assert_eq!(reconciler.reconcile_calls.load(Ordering::SeqCst), 0);
+
+        // 2. Traffic remains below quota_bytes (2047 < 2048) -> no reconciliation.
+        meter.set(&dev_quota, 1_000, 1_047);
+        assert_eq!(run_tick(50_015), ReconcileOutcome::Unchanged);
+        assert_eq!(reconciler.reconcile_calls.load(Ordering::SeqCst), 0);
+
+        // 3. Cumulative traffic crosses quota_bytes (2048 >= 2048) -> triggers exactly 1 reconciliation.
+        meter.set(&dev_quota, 1_024, 1_024);
+        assert_eq!(run_tick(50_030), ReconcileOutcome::Reconciled);
+        assert_eq!(reconciler.reconcile_calls.load(Ordering::SeqCst), 1);
+
+        // 4. Subsequent identical ticks do NOT re-trigger.
+        assert_eq!(run_tick(50_045), ReconcileOutcome::Unchanged);
+        assert_eq!(run_tick(50_060), ReconcileOutcome::Unchanged);
+        assert_eq!(reconciler.reconcile_calls.load(Ordering::SeqCst), 1);
+
+        // 5. Clock passes bob's expires_at (60_000) -> triggers exactly 1 more reconciliation.
+        assert_eq!(run_tick(60_000), ReconcileOutcome::Reconciled);
+        assert_eq!(reconciler.reconcile_calls.load(Ordering::SeqCst), 2);
+
+        // 6. Subsequent identical ticks do NOT re-trigger.
+        assert_eq!(run_tick(60_015), ReconcileOutcome::Unchanged);
+        assert_eq!(reconciler.reconcile_calls.load(Ordering::SeqCst), 2);
     }
 }

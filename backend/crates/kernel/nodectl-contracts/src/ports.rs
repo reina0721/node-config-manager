@@ -224,6 +224,26 @@ pub trait TrafficMeterPort: Send + Sync {
     fn collect_once(&self) -> Result<TrafficLedgerView, DomainError>;
 }
 
+/// Narrow cross-leaf port decoupling `dom-admin`'s background stats poller from
+/// `dom-proxy-access` eligibility evaluation and `dom-deploy` Xray config re-render + reload.
+///
+/// Statically wired by `nodectl-assemble` when both `dom-proxy-access` and `dom-deploy` are
+/// enabled; omitted (`None`) when either leaf is disabled via Cargo feature flags.
+pub trait PolicyReconcilerPort: Send + Sync {
+    /// Deterministic SHA-256 fingerprint of the currently eligible active `transit_uuid` set,
+    /// computed via the single `is_account_eligible` predicate against current `TrafficMeterPort`
+    /// usage and `now_unix`.
+    fn eligible_active_fingerprint(&self, now_unix: u64) -> Result<String, DomainError>;
+
+    /// Trigger a coalesced Xray config re-render and reload to evict newly ineligible accounts
+    /// or devices from the live data plane.
+    ///
+    /// Returns `Ok(true)` when the data plane was reconciled (or already matched the desired
+    /// eligible set), and `Ok(false)` when skipped cleanly (e.g., a transaction/deploy lock is
+    /// busy or the node is not yet active) so the caller retries on the next tick.
+    fn reconcile_policy_evictions(&self) -> Result<bool, DomainError>;
+}
+
 /// Authorization scope granted to a paired fleet peer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]

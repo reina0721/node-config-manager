@@ -9,6 +9,7 @@
 
 pub mod dto;
 pub mod http;
+pub mod reconciler;
 pub mod telemetry;
 
 pub use dto::{ArchitectureDiagnosticsResponse, TelemetryHistoryResponse, TelemetryHistorySample};
