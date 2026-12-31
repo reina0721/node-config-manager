@@ -153,9 +153,7 @@ const MULTI_USER_PROTOCOLS = new Set([
   'shadowsocks',
   'shadowsocks-2022',
   'hysteria2',
-  'xhttp',
-  'ws',
-  'reality',
+  'tuic',
 ])
 
 function isAccountEligible(acct: ProxyAccountSummary): boolean {
@@ -441,14 +439,14 @@ const tableRows = computed<UnifiedInboundTableRow[]>(() => {
   return out
 })
 
-// Non-overlapping column widths with generous traffic+reset room
+// Compact responsive columns so Enable & Actions never clip at 1015px-1440px
 const columns = computed<DkTableColumn<UnifiedInboundTableRow>[]>(() => [
-  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '58px', align: 'center' },
-  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '164px' },
-  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '132px' },
-  { key: 'clients', label: t('access.inbounds.colClients'), width: '88px' },
-  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '212px', minWidth: '212px' },
-  { key: 'actions', label: t('access.inbounds.colActions'), width: '92px', align: 'right', sticky: 'none' },
+  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '52px', align: 'center' },
+  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '140px' },
+  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '116px' },
+  { key: 'clients', label: t('access.inbounds.colClients'), width: '74px' },
+  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '164px', minWidth: '148px' },
+  { key: 'actions', label: t('access.inbounds.colActions'), width: '76px', align: 'right', sticky: 'right' },
 ])
 
 function isExpanded(inboundId: string): boolean {
@@ -720,9 +718,30 @@ function securityBadgeTone(sec: Security): 'info' | 'success' | 'neutral' {
 }
 
 function securityLabel(sec: Security): string {
-  if (sec === 'reality') return t('access.hosts.securityReality')
-  if (sec === 'tls') return t('access.hosts.securityTls')
-  return t('access.hosts.securityNone')
+  if (sec === 'reality') return t('access.inbounds.securityOptionReality')
+  if (sec === 'tls') return t('access.inbounds.securityOptionTls')
+  return t('access.inbounds.securityOptionNone')
+}
+
+function resolveHostEffectiveSecurity(host: Host, row: UnifiedInboundTableRow): Security {
+  if (!host.security || host.security === 'same') {
+    return row.listener === 'shared-https' ? 'tls' : row.security
+  }
+  return host.security
+}
+
+function resolveHostSniDisplay(host: Host, row: UnifiedInboundTableRow): string {
+  const effSec = resolveHostEffectiveSecurity(host, row)
+  if (effSec === 'none') return ''
+  if (host.sni?.trim()) return host.sni.trim()
+  if (effSec === 'reality') {
+    return row.inbound.reality_server_names?.[0]
+      || overview.value?.reality_domain
+      || ''
+  }
+  return row.inbound.security_settings?.tls_server_name?.trim()
+    || overview.value?.domain
+    || ''
 }
 
 const RESERVED_DEDICATED_PORTS = new Set([22, 80, 443, 9080, 9443])
@@ -1042,9 +1061,16 @@ async function onSubmitImportInbounds() {
                   {{ t('access.hosts.hiddenBadge') }}
                 </DkBadge>
               </div>
-              <code class="nc-subrow-domain nc-ellipsis" :title="row.hostEntry.host.sni || overview.domain">
-                {{ row.hostEntry.host.sni || overview.domain }}
+              <code
+                v-if="resolveHostSniDisplay(row.hostEntry.host, row)"
+                class="nc-subrow-domain nc-ellipsis"
+                :title="resolveHostSniDisplay(row.hostEntry.host, row)"
+              >
+                {{ resolveHostSniDisplay(row.hostEntry.host, row) }}
               </code>
+              <span v-else class="nc-muted">
+                {{ securityLabel(resolveHostEffectiveSecurity(row.hostEntry.host, row)) }}
+              </span>
             </div>
           </div>
         </template>
@@ -1061,13 +1087,23 @@ async function onSubmitImportInbounds() {
               </DkBadge>
             </div>
           </div>
-          <code
-            v-else-if="row.hostEntry"
-            class="nc-mono"
-            :title="`${row.hostEntry.host.addresses[0] ?? '-'}:${row.hostEntry.host.port}`"
-          >
-            {{ row.hostEntry.host.addresses[0] ?? '-' }}:{{ row.hostEntry.host.port }}
-          </code>
+          <div v-else-if="row.hostEntry" class="nc-inline-row">
+            <code
+              class="nc-mono"
+              :title="`${row.hostEntry.host.addresses[0] ?? '-'}:${row.hostEntry.host.port}`"
+            >
+              {{ row.hostEntry.host.addresses[0] ?? '-' }}:{{ row.hostEntry.host.port }}
+            </code>
+            <DkBadge
+              v-if="row.hostEntry.host.addresses.length > 1"
+              tone="neutral"
+              size="sm"
+              class="nc-host-chip"
+              :title="row.hostEntry.host.addresses.join(', ')"
+            >
+              {{ t('access.hosts.extraAddresses', { count: row.hostEntry.host.addresses.length - 1 }) }}
+            </DkBadge>
+          </div>
         </template>
 
         <template #cell-clients="{ row }">
@@ -1518,7 +1554,7 @@ async function onSubmitImportInbounds() {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
   width: 100%;
   min-width: 0;
   white-space: nowrap;

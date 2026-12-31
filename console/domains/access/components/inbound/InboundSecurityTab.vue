@@ -2,15 +2,18 @@
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkBadge,
+  DkBanner,
   DkButton,
   DkCheckbox,
   DkCollapse,
   DkCopyable,
   DkField,
   DkSection,
+  DkSegmentedControl,
   DkSelect,
   DkSwitch,
   DkTonalRow,
+  type DkSegmentOption,
   type DkSelectOption,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
@@ -25,7 +28,9 @@ import {
 
 const props = defineProps<{
   security: Security
-  securityOptions: DkSelectOption[]
+  securityOptions: DkSegmentOption[]
+  isSharedHttps: boolean
+  securityNotice?: string
   overviewDomain: string
   keygenBusy: KeygenKind | null
   realityPublicKey: string
@@ -91,20 +96,32 @@ function toggleCurve(curve: string, checked: boolean) {
 
 <template>
   <div class="nc-tab-pane">
-    <div class="nc-grid-2">
-      <DkSelect
-        :model-value="security"
-        :label="t('access.inbounds.securityLabel')"
-        :options="securityOptions"
-        @update:model-value="v => emit('update:security', v)"
-      />
-      <DkSelect
-        v-if="isReality || isTls"
-        v-model="xver"
-        :label="t('access.inbounds.xverLabel')"
-        :options="xverOptions"
-      />
-    </div>
+    <DkBanner
+      v-if="isSharedHttps"
+      tone="info"
+      :title="t('access.inbounds.sharedHttpsSecurityBannerTitle')"
+      :description="t('access.inbounds.sharedHttpsSecurityBannerDesc')"
+    />
+
+    <DkBanner
+      v-if="securityNotice"
+      tone="info"
+      :title="securityNotice"
+    />
+
+    <DkSegmentedControl
+      :model-value="security"
+      :label="t('access.inbounds.securityLabel')"
+      :options="securityOptions"
+      @update:model-value="v => emit('update:security', v)"
+    />
+
+    <DkSelect
+      v-if="isReality || isTls"
+      v-model="xver"
+      :label="t('access.inbounds.xverLabel')"
+      :options="xverOptions"
+    />
 
     <!-- TLS -->
     <template v-if="isTls">
@@ -112,7 +129,7 @@ function toggleCurve(curve: string, checked: boolean) {
         :label="t('access.inbounds.tlsCertStatusTitle')"
         :description="t('access.inbounds.tlsCertStatusDesc', { domain: overviewDomain || '-' })"
       >
-        <DkBadge tone="success" size="sm">{{ t('access.hosts.securityTls') }}</DkBadge>
+        <DkBadge tone="success" size="sm">{{ t('access.inbounds.securityOptionTls') }}</DkBadge>
       </DkTonalRow>
 
       <div class="nc-grid-2">

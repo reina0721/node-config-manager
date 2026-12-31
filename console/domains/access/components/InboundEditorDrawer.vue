@@ -20,6 +20,7 @@ import {
   type DkTabItem,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   generateCatalogueKey,
   type CatalogueCapabilitiesResponse,
@@ -28,6 +29,7 @@ import {
   type CatalogueOverviewResponse,
   type CatalogueTransport,
   type Host,
+  type HostSecurity,
   type Inbound,
   type InboundSecretPatch,
   type InboundStackCapability,
@@ -77,11 +79,14 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useConsoleI18n()
+const router = useRouter()
 const toast = useToast()
 const { commitEdits } = useAccessCatalogueMutations()
 
 const activeTab = ref<string>('basic')
 const busy = ref(false)
+const submitAttempted = ref(false)
+const securityNotice = ref('')
 const dryRunResult = ref<CatalogueCommitResponse | null>(null)
 const formSessionId = ref(0)
 
@@ -91,7 +96,7 @@ const tag = ref('')
 const enabled = ref(true)
 const listen = ref('')
 const listener = ref<Listener>('dedicated')
-const port = ref('8444')
+const port = ref('')
 const expiresDate = ref('')
 const createDefaultHost = ref(true)
 
@@ -217,24 +222,44 @@ const transportOptions = computed<DkSelectOption[]>(() => {
   return opts
 })
 
-const capsForProtocolTransport = computed<InboundStackCapability[]>(() =>
-  capsForProtocol.value.filter(c => c.transport === transport.value),
-)
+const SECURITY_ORDER: Security[] = ['none', 'tls', 'reality']
 
-const securityOptions = computed<DkSelectOption[]>(() => {
-  const cap = currentProtocolCap.value
-  const fromMatrix = cap?.securities_by_transport?.[transport.value]
+function validTransportsFor(proto: Protocol): CatalogueTransport[] {
+  const cap = protocolEntries.value.find(p => p.protocol === proto)
+  if (cap && cap.transports.length > 0) return cap.transports
+  return [...new Set(combinations.value.filter(c => c.protocol === proto).map(c => c.transport))]
+}
+
+function validSecuritiesFor(proto: Protocol, tr: CatalogueTransport, lis?: Listener): Security[] {
+  const matching = combinations.value.filter(
+    c => c.protocol === proto && c.transport === tr && (!lis || c.listener === lis),
+  )
+  if (matching.length > 0) {
+    const set = new Set<Security>(matching.map(c => c.security))
+    return SECURITY_ORDER.filter(s => set.has(s))
+  }
+  const cap = protocolEntries.value.find(p => p.protocol === proto)
+  const fromMatrix = cap?.securities_by_transport?.[tr]
   if (fromMatrix && fromMatrix.length > 0) {
-    return fromMatrix.map(sec => ({ value: sec, label: securityOptionLabel(sec) }))
+    const set = new Set<Security>(fromMatrix)
+    return SECURITY_ORDER.filter(s => set.has(s))
   }
-  const seen = new Set<Security>()
-  const opts: DkSelectOption[] = []
-  for (const c of capsForProtocolTransport.value) {
-    if (seen.has(c.security)) continue
-    seen.add(c.security)
-    opts.push({ value: c.security, label: securityOptionLabel(c.security) })
-  }
-  return opts
+  return []
+}
+
+function validListenersFor(proto: Protocol, tr: CatalogueTransport, sec: Security): Listener[] {
+  const matching = combinations.value
+    .filter(c => c.protocol === proto && c.transport === tr && c.security === sec)
+    .map(c => c.listener)
+  if (matching.length > 0) return [...new Set(matching)]
+  const cap = protocolEntries.value.find(p => p.protocol === proto)
+  return cap?.listeners ?? []
+}
+
+const securityOptions = computed<DkSegmentOption[]>(() => {
+  const secs = validSecuritiesFor(protocol.value, transport.value, listener.value)
+  const fallbackSecs = secs.length > 0 ? secs : validSecuritiesFor(protocol.value, transport.value)
+  return fallbackSecs.map(sec => ({ value: sec, label: securityOptionLabel(sec) }))
 })
 
 const listenerOptions = computed<DkSelectOption[]>(() => {
@@ -253,9 +278,9 @@ const listenerOptions = computed<DkSelectOption[]>(() => {
 })
 
 function securityOptionLabel(sec: Security): string {
-  if (sec === 'reality') return t('access.hosts.securityReality')
-  if (sec === 'tls') return t('access.hosts.securityTls')
-  return t('access.hosts.securityNone')
+  if (sec === 'reality') return t('access.inbounds.securityOptionReality')
+  if (sec === 'tls') return t('access.inbounds.securityOptionTls')
+  return t('access.inbounds.securityOptionNone')
 }
 
 function listenerOptionLabel(lis: Listener): string {
@@ -278,6 +303,14 @@ const fallbackParentOptions = computed<DkSelectOption[]>(() => {
 
 const needsPort = computed(() => listener.value === 'dedicated')
 const isSharedHttps = computed(() => listener.value === 'shared-https')
+const parsedPort = computed(() => {
+  const trimmed = port.value.trim()
+  if (trimmed === '') return Number.NaN
+  return Number.parseInt(trimmed, 10)
+})
+const allowUdsSocket = computed(() =>
+  isSharedHttps.value || (needsPort.value && parsedPort.value === 0),
+)
 const needsPath = computed(() =>
   listener.value === 'shared-https'
   || transport.value === 'xhttp'
@@ -288,6 +321,7 @@ const needsPath = computed(() =>
 const needsFallbackParent = computed(() => listener.value === 'fallback')
 const isXhttp = computed(() => transport.value === 'xhttp')
 const isVless = computed(() => protocol.value === 'vless')
+const isVmess = computed(() => protocol.value === 'vmess')
 const supportsVlessFlow = computed(() => {
   const cap = currentProtocolCap.value
   const protoSupports = cap ? cap.supports_vision_flow : isVless.value
@@ -410,53 +444,41 @@ function ensureValidSsMethod() {
   }
 }
 
-function snapToValidCombination(prefer?: { listener?: Listener }) {
-  const cap = currentProtocolCap.value
-  const caps = capsForProtocol.value
+const remarkError = computed(() => {
+  if (!submitAttempted.value) return ''
+  return remark.value.trim() ? '' : t('access.inbounds.errRemarkRequired')
+})
 
-  if (prefer?.listener && caps.length > 0) {
-    const exact = caps.find(
-      c => c.listener === prefer.listener && c.transport === transport.value && c.security === security.value,
-    )
-    if (!exact) {
-      const byListenerTransport = caps.find(c => c.listener === prefer.listener && c.transport === transport.value)
-      if (byListenerTransport) {
-        security.value = byListenerTransport.security
-      } else {
-        const byListener = caps.find(c => c.listener === prefer.listener)
-        if (byListener) {
-          transport.value = byListener.transport
-          security.value = byListener.security
-        }
-      }
-    }
+const portError = computed(() => {
+  if (!submitAttempted.value || !needsPort.value) return ''
+  const raw = port.value.trim()
+  if (!raw || !/^\d+$/.test(raw)) return t('access.inbounds.errPortRequired')
+  const num = Number.parseInt(raw, 10)
+  if (!Number.isFinite(num) || num < 0 || num > 65535) return t('access.inbounds.errPortRequired')
+  if (num === 0 && !udsSocket.value.trim()) return t('access.inbounds.errPortZeroNeedsUds')
+  return ''
+})
+
+const RESERVED_PORTS = new Set([22, 80, 443, 9080, 9443])
+
+function pickRandomDedicatedPort(): number {
+  const used = new Set<number>(RESERVED_PORTS)
+  for (const ib of Object.values(props.overview.catalogue.inbounds)) {
+    if (ib.port > 0) used.add(ib.port)
   }
-
-  // Snap transport from ProtocolCapabilityEntry (or combinations fallback)
-  const validTransports = cap?.transports ?? [...new Set(caps.map(c => c.transport))]
-  if (validTransports.length > 0 && !validTransports.includes(transport.value)) {
-    transport.value = validTransports[0]!
+  const min = 20000
+  const max = 50000
+  for (let i = 0; i < 64; i += 1) {
+    const candidate = min + Math.floor(Math.random() * (max - min + 1))
+    if (!used.has(candidate)) return candidate
   }
-
-  // Snap security from securities_by_transport[transport] (locks REALITY to raw | xhttp | grpc)
-  const validSecurities = cap?.securities_by_transport?.[transport.value]
-    ?? [...new Set(caps.filter(c => c.transport === transport.value).map(c => c.security))]
-  if (validSecurities.length > 0 && !validSecurities.includes(security.value)) {
-    security.value = validSecurities[0]!
+  for (let candidate = min; candidate <= max; candidate += 1) {
+    if (!used.has(candidate)) return candidate
   }
+  return 20000
+}
 
-  // Snap listener
-  const validListenersForCombo = caps
-    .filter(c => c.transport === transport.value && c.security === security.value)
-    .map(c => c.listener)
-  const validListeners = validListenersForCombo.length > 0
-    ? validListenersForCombo
-    : (cap?.listeners ?? [])
-  if (validListeners.length > 0 && !validListeners.includes(listener.value)) {
-    listener.value = validListeners[0]!
-  }
-
-  // Deterministically prune incompatible flow & SS cipher
+function pruneIncompatibleProtocolFields() {
   if (!supportsVlessFlow.value) {
     flow.value = 'none'
   }
@@ -466,9 +488,16 @@ function snapToValidCombination(prefer?: { listener?: Listener }) {
   ensureValidSsMethod()
 }
 
+function openNginxSites() {
+  emit('update:open', false)
+  void router.push('/web/sites')
+}
+
 function resetForm() {
   formSessionId.value += 1
   activeTab.value = 'basic'
+  submitAttempted.value = false
+  securityNotice.value = ''
   dryRunResult.value = null
   jsonPreviewSlice.value = 'all'
   keygenBusy.value = null
@@ -555,19 +584,33 @@ function resetForm() {
     return
   }
 
-  // Fresh create defaults
-  const firstEntry = protocolEntries.value[0]
-  const firstCap = combinations.value[0]
-  const initProtocol: Protocol = firstEntry?.protocol ?? firstCap?.protocol ?? 'vless'
+  // Fresh create defaults: clean 3x-ui standalone port + plaintext
+  const hasVless = protocolEntries.value.some(e => e.protocol === 'vless')
+  const initProtocol: Protocol = hasVless
+    ? 'vless'
+    : (protocolEntries.value[0]?.protocol ?? combinations.value[0]?.protocol ?? 'vless')
+  const initTransports = validTransportsFor(initProtocol)
+  const initTransport: CatalogueTransport = initTransports.includes('raw')
+    ? 'raw'
+    : (initTransports[0] ?? 'raw')
+  const initSecurities = validSecuritiesFor(initProtocol, initTransport)
+  const initSecurity: Security = initSecurities.includes('none')
+    ? 'none'
+    : (initSecurities[0] ?? 'none')
+  const initListeners = validListenersFor(initProtocol, initTransport, initSecurity)
+  const initListener: Listener = initListeners.includes('dedicated')
+    ? 'dedicated'
+    : (initListeners[0] ?? 'dedicated')
+
   remark.value = ''
   tag.value = ''
   enabled.value = true
   listen.value = ''
   protocol.value = initProtocol
-  transport.value = firstEntry?.transports[0] ?? firstCap?.transport ?? 'xhttp'
-  security.value = firstEntry?.securities_by_transport?.[transport.value]?.[0] ?? firstCap?.security ?? 'tls'
-  listener.value = firstEntry?.listeners[0] ?? firstCap?.listener ?? 'dedicated'
-  port.value = '8444'
+  transport.value = initTransport
+  security.value = initSecurity
+  listener.value = initListener
+  port.value = String(pickRandomDedicatedPort())
   expiresDate.value = ''
   path.value = ''
   udsSocket.value = ''
@@ -589,7 +632,7 @@ function resetForm() {
   protocolDraft.value = createDefaultProtocolDraft(initProtocol)
   transportDraft.value = createDefaultTransportDraft()
   securityDraft.value = createDefaultSecurityDraft()
-  snapToValidCombination()
+  pruneIncompatibleProtocolFields()
 }
 
 watch(
@@ -606,23 +649,99 @@ watch(
 )
 
 function onProtocolChange(next: string) {
-  protocol.value = next as Protocol
-  snapToValidCombination()
+  const nextProto = next as Protocol
+  protocol.value = nextProto
+  securityNotice.value = ''
+
+  const transports = validTransportsFor(nextProto)
+  if (transports.length > 0 && !transports.includes(transport.value)) {
+    transport.value = transports.includes('raw') ? 'raw' : transports[0]!
+  }
+
+  const securities = validSecuritiesFor(nextProto, transport.value)
+  if (securities.length > 0 && !securities.includes(security.value)) {
+    security.value = securities.includes('none') ? 'none' : securities[0]!
+  }
+
+  const listeners = validListenersFor(nextProto, transport.value, security.value)
+  if (listeners.length > 0 && !listeners.includes(listener.value)) {
+    listener.value = listeners.includes('dedicated') ? 'dedicated' : listeners[0]!
+  }
+
+  pruneIncompatibleProtocolFields()
 }
 
 function onTransportChange(next: string) {
-  transport.value = next as CatalogueTransport
-  snapToValidCombination()
+  const nextTr = next as CatalogueTransport
+  transport.value = nextTr
+  securityNotice.value = ''
+
+  // Never hijack security or listener unless physically impossible for the new transport
+  const allowedSecs = validSecuritiesFor(protocol.value, nextTr)
+  if (allowedSecs.length > 0 && !allowedSecs.includes(security.value)) {
+    const nextSec = allowedSecs.includes('none')
+      ? 'none'
+      : (allowedSecs.includes('tls') ? 'tls' : allowedSecs[0]!)
+    security.value = nextSec
+    securityNotice.value = t('access.inbounds.securityAdjustedNotice', {
+      security: securityOptionLabel(nextSec),
+    })
+  }
+
+  const allowedLis = validListenersFor(protocol.value, nextTr, security.value)
+  if (allowedLis.length > 0 && !allowedLis.includes(listener.value)) {
+    listener.value = allowedLis.includes('dedicated') ? 'dedicated' : allowedLis[0]!
+  }
+
+  pruneIncompatibleProtocolFields()
 }
 
 function onSecurityChange(next: string) {
-  security.value = next as Security
-  snapToValidCombination()
+  const nextSec = next as Security
+  security.value = nextSec
+  securityNotice.value = ''
+
+  // Never overwrite transport; only adjust listener if incompatible (e.g. shared-https + reality)
+  const allowedLis = validListenersFor(protocol.value, transport.value, nextSec)
+  if (allowedLis.length > 0 && !allowedLis.includes(listener.value)) {
+    listener.value = allowedLis.includes('dedicated') ? 'dedicated' : allowedLis[0]!
+  }
+
+  pruneIncompatibleProtocolFields()
 }
 
 function onListenerChange(next: string) {
-  listener.value = next as Listener
-  snapToValidCombination({ listener: listener.value })
+  const nextLis = next as Listener
+  listener.value = nextLis
+  securityNotice.value = ''
+
+  if (nextLis === 'dedicated') {
+    // Keep user's current transport & security intact whenever valid
+    if ((!port.value.trim() || port.value.trim() === '0') && !udsSocket.value.trim()) {
+      port.value = String(pickRandomDedicatedPort())
+    }
+    pruneIncompatibleProtocolFields()
+    return
+  }
+
+  // Only adjust transport/security if physically impossible for the chosen listener
+  const capsForLis = capsForProtocol.value.filter(c => c.listener === nextLis)
+  if (capsForLis.length > 0) {
+    const supportsCurrentTr = capsForLis.some(c => c.transport === transport.value)
+    if (!supportsCurrentTr) {
+      transport.value = capsForLis[0]!.transport
+    }
+    const secsForTrLis = validSecuritiesFor(protocol.value, transport.value, nextLis)
+    if (secsForTrLis.length > 0 && !secsForTrLis.includes(security.value)) {
+      const nextSec = secsForTrLis.includes('none') ? 'none' : secsForTrLis[0]!
+      security.value = nextSec
+      securityNotice.value = t('access.inbounds.securityAdjustedNotice', {
+        security: securityOptionLabel(nextSec),
+      })
+    }
+  }
+
+  pruneIncompatibleProtocolFields()
 }
 
 function buildPayload(): Inbound {
@@ -655,10 +774,10 @@ function buildPayload(): Inbound {
     transport: transport.value,
     security: security.value,
     listener: listener.value,
-    listen: trimmedListen || null,
+    listen: needsPort.value && trimmedListen ? trimmedListen : null,
     port: needsPort.value ? (Number.parseInt(port.value, 10) || 0) : 0,
     path: needsPath.value ? path.value.trim() : '',
-    uds_socket: isSharedHttps.value && trimmedUds ? trimmedUds : null,
+    uds_socket: allowUdsSocket.value && trimmedUds ? trimmedUds : null,
     fallback_parent: needsFallbackParent.value && fallbackParent.value ? fallbackParent.value : null,
     xhttp_mode: isXhttp.value && xhttpMode.value ? (xhttpMode.value as XhttpMode) : null,
     flow: activeFlow,
@@ -824,8 +943,9 @@ function buildDefaultHostForInbound(inboundUuid: string, ib: Inbound): Host {
     0,
   )
   const dialAddr = props.overview.domain || props.overview.ipv4 || props.overview.ipv6
-  const dialPort = ib.port > 0 ? ib.port : 443
-  const effectiveSecurity = ib.security ?? 'none'
+  const dialPort = ib.listener === 'shared-https' ? 443 : (ib.port > 0 ? ib.port : 443)
+  const hostSecurity: HostSecurity = ib.listener === 'shared-https' ? 'tls' : 'same'
+  const effectiveSecurity: Security = ib.listener === 'shared-https' ? 'tls' : (ib.security ?? 'none')
   const fingerprint = effectiveSecurity === 'none' ? '' : 'chrome'
   return {
     node: 'local',
@@ -839,7 +959,7 @@ function buildDefaultHostForInbound(inboundUuid: string, ib: Inbound): Host {
     tags: [],
     enabled: true,
     formats: ['xray', 'mihomo'],
-    security: 'same',
+    security: hostSecurity,
     sni: '',
     fingerprint,
     alpn: [],
@@ -852,7 +972,7 @@ function buildDefaultHostForInbound(inboundUuid: string, ib: Inbound): Host {
 }
 
 function buildSecretPatch(): InboundSecretPatch | null {
-  const clientUuid = isVless.value ? (generatedUuid.value.trim() || null) : null
+  const clientUuid = (isVless.value || isVmess.value) ? (generatedUuid.value.trim() || null) : null
   const password = isShadowsocks.value ? (generatedSsPassword.value.trim() || null) : null
   const ssMethodVal = password && isShadowsocks.value ? (protocolDraft.value.ss_method || null) : null
   const realityPriv = isReality.value ? (realityPrivateKey.value.trim() || null) : null
@@ -884,6 +1004,11 @@ function buildSecretPatch(): InboundSecretPatch | null {
 }
 
 async function runSubmit(dryRun: boolean) {
+  submitAttempted.value = true
+  if (remarkError.value || portError.value) {
+    activeTab.value = 'basic'
+    return
+  }
   if (!streamExtraValidation.value.valid) {
     activeTab.value = 'advanced'
     return
@@ -966,13 +1091,14 @@ async function runSubmit(dryRun: boolean) {
             v-model="remark"
             :label="t('access.inbounds.remarkLabel')"
             :placeholder="t('access.inbounds.remarkPlaceholder')"
+            :error="remarkError || undefined"
             required
           />
-          <DkField
-            v-model="tag"
-            :label="t('access.inbounds.tagLabel')"
-            :placeholder="t('access.inbounds.tagPlaceholder')"
-            :supporting-text="t('access.inbounds.tagHint')"
+          <DkSelect
+            :model-value="protocol"
+            :label="t('access.inbounds.protocolLabel')"
+            :options="protocolOptions"
+            @update:model-value="onProtocolChange"
           />
         </div>
 
@@ -983,21 +1109,56 @@ async function runSubmit(dryRun: boolean) {
             :options="listenerOptions"
             @update:model-value="onListenerChange"
           />
-          <DkField
-            v-model="listen"
-            :label="t('access.inbounds.listenLabel')"
-            :placeholder="t('access.inbounds.listenPlaceholder')"
+          <DkSelect
+            v-if="needsFallbackParent"
+            v-model="fallbackParent"
+            :label="t('access.inbounds.fallbackParentLabel')"
+            :options="fallbackParentOptions"
           />
         </div>
 
-        <div class="nc-grid-2">
+        <DkBanner
+          v-if="isSharedHttps"
+          tone="info"
+          :title="t('access.inbounds.sharedHttpsNginxHint')"
+        >
+          <template #actions>
+            <DkButton variant="text" size="sm" icon="arrow-right" @click="openNginxSites">
+              {{ t('access.inbounds.manageNginxSitesAction') }}
+            </DkButton>
+          </template>
+        </DkBanner>
+
+        <div v-if="needsPort" class="nc-grid-2">
           <DkField
-            v-if="needsPort"
+            v-model="listen"
+            :label="t('access.inbounds.listenLabel')"
+            :placeholder="t('access.inbounds.listenAllPlaceholder')"
+          />
+          <DkField
             v-model="port"
             type="number"
             :label="t('access.inbounds.portLabel')"
-            :supporting-text="t('access.inbounds.portHint')"
+            :supporting-text="t('access.inbounds.portZeroUdsHint')"
+            :error="portError || undefined"
             required
+          />
+        </div>
+
+        <DkField
+          v-if="needsPort && parsedPort === 0"
+          v-model="udsSocket"
+          :label="t('access.inbounds.udsSocketLabel')"
+          :placeholder="t('access.inbounds.udsSocketPlaceholder')"
+          :supporting-text="t('access.inbounds.dedicatedUdsHint')"
+        />
+
+        <div class="nc-grid-2">
+          <DkField
+            v-model="tag"
+            :label="t('access.inbounds.tagLabel')"
+            :placeholder="t('access.inbounds.tagPlaceholder')"
+            :supporting-text="t('access.inbounds.tagHint')"
           />
           <DkField
             v-model="expiresDate"
@@ -1024,7 +1185,6 @@ async function runSubmit(dryRun: boolean) {
         v-model:draft="protocolDraft"
         v-model:flow="flow"
         v-model:vless-encryption="vlessEncryption"
-        v-model:fallback-parent="fallbackParent"
         v-model:generated-uuid="generatedUuid"
         v-model:generated-ss-password="generatedSsPassword"
         v-model:wg-private-key="wgPrivateKey"
@@ -1039,15 +1199,11 @@ async function runSubmit(dryRun: boolean) {
         v-model:tun-sources="tunSources"
         v-model:tun-destinations="tunDestinations"
         :protocol="protocol"
-        :protocol-options="protocolOptions"
         :protocol-cap="currentProtocolCap"
         :supports-vless-flow="supportsVlessFlow"
-        :needs-fallback-parent="needsFallbackParent"
-        :fallback-parent-options="fallbackParentOptions"
         :keygen-busy="keygenBusy"
         :generated-vless-enc="generatedVlessEnc"
         :wg-public-key="wgPublicKey"
-        @update:protocol="onProtocolChange"
         @keygen="runKeygen"
       />
 
@@ -1061,6 +1217,7 @@ async function runSubmit(dryRun: boolean) {
         :transport="transport"
         :transport-options="transportOptions"
         :is-shared-https="isSharedHttps"
+        :allow-uds-socket="allowUdsSocket"
         :needs-path="needsPath"
         :supports-sockopt="supportsSockopt"
         @update:transport="onTransportChange"
@@ -1078,6 +1235,8 @@ async function runSubmit(dryRun: boolean) {
         v-model:mldsa65-seed="mldsa65Seed"
         :security="security"
         :security-options="securityOptions"
+        :is-shared-https="isSharedHttps"
+        :security-notice="securityNotice"
         :overview-domain="overview.domain"
         :keygen-busy="keygenBusy"
         :reality-public-key="realityPublicKey"

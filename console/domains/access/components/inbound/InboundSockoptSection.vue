@@ -5,8 +5,10 @@ import {
   DkCollapse,
   DkField,
   DkSection,
+  DkSegmentedControl,
   DkSelect,
   DkSwitch,
+  type DkSegmentOption,
   type DkSelectOption,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
@@ -40,6 +42,36 @@ const domainStrategyOptions: DkSelectOption[] = [
   { value: 'UseIPv6v4', label: 'UseIPv6v4' },
 ]
 
+type RealIpPreset = 'off' | 'cloudflare' | 'proxy'
+
+const CLOUDFLARE_XFF_PRESET = 'CF-Connecting-IP, X-Forwarded-For'
+
+const realIpPresetOptions = computed<DkSegmentOption[]>(() => [
+  { value: 'off', label: t('access.inbounds.sockoptRealIpOff') },
+  { value: 'cloudflare', label: t('access.inbounds.sockoptRealIpCloudflare') },
+  { value: 'proxy', label: t('access.inbounds.sockoptRealIpProxy') },
+])
+
+const activeRealIpPreset = computed<RealIpPreset>(() => {
+  if (sockopt.value.accept_proxy_protocol) return 'proxy'
+  if (sockopt.value.trusted_x_forwarded_for.trim().length > 0) return 'cloudflare'
+  return 'off'
+})
+
+function onRealIpPresetChange(next: string) {
+  const preset = next as RealIpPreset
+  if (preset === 'off') {
+    sockopt.value.trusted_x_forwarded_for = ''
+    sockopt.value.accept_proxy_protocol = false
+  } else if (preset === 'cloudflare') {
+    sockopt.value.trusted_x_forwarded_for = CLOUDFLARE_XFF_PRESET
+    sockopt.value.accept_proxy_protocol = false
+  } else if (preset === 'proxy') {
+    sockopt.value.trusted_x_forwarded_for = ''
+    sockopt.value.accept_proxy_protocol = true
+  }
+}
+
 const congestionOptions = computed<DkSelectOption[]>(() => [
   { value: '', label: t('access.common.default') },
   { value: 'bbr', label: 'bbr' },
@@ -68,6 +100,13 @@ const congestionOptions = computed<DkSelectOption[]>(() => [
 
     <DkCollapse :open="expanded">
       <div class="nc-sub-pane">
+        <DkSegmentedControl
+          :model-value="activeRealIpPreset"
+          :label="t('access.inbounds.sockoptRealIpLabel')"
+          :options="realIpPresetOptions"
+          @update:model-value="onRealIpPresetChange"
+        />
+
         <div class="nc-grid-2">
           <DkField
             v-model="sockopt.mark"

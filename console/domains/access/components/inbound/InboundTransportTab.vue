@@ -23,6 +23,7 @@ const props = defineProps<{
   transport: CatalogueTransport
   transportOptions: DkSelectOption[]
   isSharedHttps: boolean
+  allowUdsSocket: boolean
   needsPath: boolean
   supportsSockopt: boolean
 }>()
@@ -102,11 +103,11 @@ const mkcpHeaderTypeOptions = computed<DkSelectOption[]>(() => [
     />
 
     <DkField
-      v-if="isSharedHttps"
+      v-if="allowUdsSocket"
       v-model="udsSocket"
       :label="t('access.inbounds.udsSocketLabel')"
       :placeholder="t('access.inbounds.udsSocketPlaceholder')"
-      :supporting-text="t('access.inbounds.udsSocketHint')"
+      :supporting-text="isSharedHttps ? t('access.inbounds.udsSocketHint') : t('access.inbounds.dedicatedUdsHint')"
     />
 
     <!-- RAW -->

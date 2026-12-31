@@ -34,25 +34,20 @@ import {
 
 const props = defineProps<{
   protocol: Protocol
-  protocolOptions: DkSelectOption[]
   protocolCap: ProtocolCapabilityEntry | null
   supportsVlessFlow: boolean
-  needsFallbackParent: boolean
-  fallbackParentOptions: DkSelectOption[]
   keygenBusy: KeygenKind | null
   generatedVlessEnc: { encryption: string; decryption: string } | null
   wgPublicKey: string
 }>()
 
 const emit = defineEmits<{
-  'update:protocol': [value: string]
   keygen: [kind: KeygenKind]
 }>()
 
 const draft = defineModel<InboundProtocolDraft>('draft', { required: true })
 const flow = defineModel<string>('flow', { required: true })
 const vlessEncryption = defineModel<boolean>('vlessEncryption', { required: true })
-const fallbackParent = defineModel<string>('fallbackParent', { required: true })
 const generatedUuid = defineModel<string>('generatedUuid', { required: true })
 const generatedSsPassword = defineModel<string>('generatedSsPassword', { required: true })
 const wgPrivateKey = defineModel<string>('wgPrivateKey', { required: true })
@@ -207,13 +202,6 @@ function generateSalamanderPassword() {
 
 <template>
   <div class="nc-tab-pane">
-    <DkSelect
-      :model-value="protocol"
-      :label="t('access.inbounds.protocolLabel')"
-      :options="protocolOptions"
-      @update:model-value="v => emit('update:protocol', v)"
-    />
-
     <!-- VLESS -->
     <template v-if="isVless">
       <DkSelect
@@ -312,6 +300,26 @@ function generateSalamanderPassword() {
         :label="t('access.inbounds.defaultLevelLabel')"
         placeholder="0"
       />
+      <DkSection :title="t('access.inbounds.keygenSectionTitle')">
+        <div class="nc-keygen-field-row">
+          <DkField
+            v-model="generatedUuid"
+            class="nc-keygen-field-row__input"
+            :label="t('access.inbounds.keygenUuidLabel')"
+            :placeholder="t('access.inbounds.keygenUuidPlaceholder')"
+          />
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="key"
+            :loading="keygenBusy === 'uuid'"
+            :disabled="keygenBusy !== null"
+            @click="emit('keygen', 'uuid')"
+          >
+            {{ t('access.inbounds.keygenGenerateAction') }}
+          </DkButton>
+        </div>
+      </DkSection>
     </template>
 
     <!-- Fallbacks (VLESS & Trojan) -->
@@ -837,14 +845,6 @@ function generateSalamanderPassword() {
         :label="t('access.inbounds.acceptProxyProtocolLabel')"
       />
     </DkSection>
-
-    <!-- Fallback Parent TLS Inbound -->
-    <DkSelect
-      v-if="needsFallbackParent"
-      v-model="fallbackParent"
-      :label="t('access.inbounds.fallbackParentLabel')"
-      :options="fallbackParentOptions"
-    />
   </div>
 </template>
 
