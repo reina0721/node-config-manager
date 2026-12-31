@@ -47,11 +47,14 @@ const emit = defineEmits<{
 const { t } = useConsoleI18n()
 const toast = useToast()
 
+const PROTOCOL_CHOICES = ['bittorrent', 'http', 'tls', 'quic'] as const
+
 const name = ref('')
 const order = ref('10')
 const enabled = ref(true)
 const outbound = ref('direct')
 const selectedInbounds = ref<string[]>([])
+const selectedProtocols = ref<string[]>([])
 const domainsText = ref('')
 const ipsText = ref('')
 const portMin = ref('')
@@ -115,6 +118,7 @@ watch(
       enabled.value = init.enabled
       outbound.value = init.outbound
       selectedInbounds.value = [...init.inbounds]
+      selectedProtocols.value = [...(init.protocols ?? [])]
       domainsText.value = init.domains.join('\n')
       ipsText.value = init.ips.join('\n')
       portMin.value = init.port_min != null ? String(init.port_min) : ''
@@ -126,6 +130,7 @@ watch(
       enabled.value = true
       outbound.value = 'direct'
       selectedInbounds.value = []
+      selectedProtocols.value = []
       domainsText.value = ''
       ipsText.value = ''
       portMin.value = ''
@@ -136,7 +141,7 @@ watch(
   { immediate: true },
 )
 
-watch([name, order, enabled, outbound, selectedInbounds, domainsText, ipsText, portMin, portMax, network], () => {
+watch([name, order, enabled, outbound, selectedInbounds, selectedProtocols, domainsText, ipsText, portMin, portMax, network], () => {
   dryRunResult.value = null
 }, { deep: true })
 
@@ -145,6 +150,14 @@ function toggleInbound(id: string, checked: boolean) {
     if (!selectedInbounds.value.includes(id)) selectedInbounds.value = [...selectedInbounds.value, id]
   } else {
     selectedInbounds.value = selectedInbounds.value.filter(item => item !== id)
+  }
+}
+
+function toggleProtocol(proto: string, checked: boolean) {
+  if (checked) {
+    if (!selectedProtocols.value.includes(proto)) selectedProtocols.value = [...selectedProtocols.value, proto]
+  } else {
+    selectedProtocols.value = selectedProtocols.value.filter(item => item !== proto)
   }
 }
 
@@ -191,6 +204,7 @@ function buildEditPayload(): CatalogueEdit | null {
       inbounds: selectedInbounds.value,
       domains: parseList(domainsText.value),
       ips: parseList(ipsText.value),
+      protocols: selectedProtocols.value,
       port_min: pMin,
       port_max: pMax,
       network: network.value === 'any' ? null : network.value,
@@ -307,6 +321,29 @@ async function handleCommit() {
         />
       </DkGrid>
 
+      <!-- PROTOCOL MATCHERS -->
+      <div class="nc-matcher-section">
+        <div class="nc-matcher-section__head">
+          <DkText variant="card-title" as="h3">{{ t('traffic.routing.drawer.protocolsLabel') }}</DkText>
+          <DkText variant="caption" tone="muted">{{ t('traffic.routing.drawer.protocolsHint') }}</DkText>
+        </div>
+        <div class="nc-protocol-grid">
+          <label
+            v-for="proto in PROTOCOL_CHOICES"
+            :key="proto"
+            class="nc-inbound-item"
+          >
+            <DkCheckbox
+              :model-value="selectedProtocols.includes(proto)"
+              @update:model-value="v => toggleProtocol(proto, Boolean(v))"
+            />
+            <span class="nc-inbound-item__text">
+              <strong>{{ proto }}</strong>
+            </span>
+          </label>
+        </div>
+      </div>
+
       <DkSegmentedControl
         :model-value="network"
         name="rule-network"
@@ -389,6 +426,12 @@ async function handleCommit() {
 .nc-inbound-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+}
+
+.nc-protocol-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
   gap: 8px;
 }
 

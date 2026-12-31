@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { useQueryClient } from '@tanstack/vue-query'
 import { useAuth } from '~/platform/auth'
-import { reportApiErrorToast, useScopedQuery } from '~/platform/data'
+import { reportApiErrorToast, useJobTracker, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -23,22 +24,27 @@ import {
   type DkSelectOption,
   type DkTableColumn,
 } from '~/ui'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import SystemWorkspaceTabs from '../../components/SystemWorkspaceTabs.vue'
 import {
+  applyNodeConfig,
   changeAdminPassword,
   disableTotp,
   enableTotp,
   fetchArchitectureDiagnostics,
   fetchAuditLogs,
+  fetchNodeConfig,
   fetchPanelStatus,
   fetchSessions,
+  previewNodeConfig,
   revokeSessions,
   setupTotp,
   updateAuthPolicy,
   type AuditLogEntry,
   type AuthPolicy,
+  type Distribution,
   type SessionInfo,
+  type SubDefaultFormat,
   type SudoMode,
   type TotpSetupResponse,
 } from '../../api/systemApi.ts'
@@ -46,10 +52,22 @@ import {
 const { t, formatDateTime } = useConsoleI18n()
 const toast = useToast()
 const auth = useAuth()
+const queryClient = useQueryClient()
+const jobTracker = useJobTracker()
+
+let disposed = false
+onBeforeUnmount(() => {
+  disposed = true
+})
 
 const query = useScopedQuery({
   queryKey: ['nodectl', 'panel'],
   queryFn: fetchPanelStatus,
+})
+
+const configQuery = useScopedQuery({
+  queryKey: ['nodectl', 'config'],
+  queryFn: fetchNodeConfig,
 })
 
 const sessionsQuery = useScopedQuery({
@@ -385,8 +403,108 @@ function archHostStateLabel(state?: string | null): string {
   return state || '—'
 }
 
+// Global Subscription Settings (config.distribution)
+const subProfileTitle = ref('')
+const subUpdateIntervalHours = ref('')
+const subDefaultFormat = ref<'' | SubDefaultFormat>('')
+const subPublicBaseUrl = ref('')
+const subSupportUrl = ref('')
+const savingSub = ref(false)
+
+const subDefaultFormatOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('system.panel.subFormatUnset') },
+  { value: 'auto', label: t('system.panel.subFormatAuto') },
+  { value: 'mihomo-weighted', label: 'Mihomo / Clash (Weighted)' },
+  { value: 'mihomo', label: 'Mihomo / Clash' },
+  { value: 'singbox', label: 'sing-box' },
+  { value: 'base64', label: 'Base64 (V2Ray / Shadowrocket)' },
+  { value: 'xray', label: 'Xray JSON' },
+])
+
+function hydrateDistributionDraft(dist?: Distribution | null) {
+  subProfileTitle.value = dist?.profile_title ?? ''
+  subUpdateIntervalHours.value = dist?.update_interval_hours != null ? String(dist.update_interval_hours) : ''
+  subDefaultFormat.value = dist?.default_format ?? ''
+  subPublicBaseUrl.value = dist?.public_base_url ?? ''
+  subSupportUrl.value = dist?.support_url ?? ''
+}
+
+watch(
+  () => configQuery.data.value?.config.distribution,
+  (dist) => {
+    if (!dist || savingSub.value) return
+    hydrateDistributionDraft(dist)
+  },
+  { immediate: true },
+)
+
+async function onSaveSubscriptionSettings() {
+  const baseCfg = configQuery.data.value?.config
+  if (!baseCfg) return
+
+  const rawInterval = subUpdateIntervalHours.value.trim()
+  let parsedInterval: number | null = null
+  if (rawInterval) {
+    const num = Number.parseInt(rawInterval, 10)
+    if (!Number.isFinite(num) || String(num) !== rawInterval || num < 1 || num > 720) {
+      toast.warning(t('system.panel.subIntervalInvalid'))
+      return
+    }
+    parsedInterval = num
+  }
+
+  savingSub.value = true
+  try {
+    const nextDistribution: Distribution = {
+      enabled: baseCfg.distribution?.enabled ?? false,
+      profile_title: subProfileTitle.value.trim() || null,
+      update_interval_hours: parsedInterval,
+      default_format: subDefaultFormat.value || null,
+      public_base_url: subPublicBaseUrl.value.trim() || null,
+      support_url: subSupportUrl.value.trim() || null,
+    }
+    const candidate = {
+      ...baseCfg,
+      distribution: nextDistribution,
+    }
+    const preview = await previewNodeConfig({ config: candidate })
+    if (disposed) return
+    const task = await applyNodeConfig({
+      plan: preview.plan,
+      confirm: preview.plan,
+    })
+    if (disposed) return
+    toast.success(t('system.panel.subSettingsSubmitted'))
+    const status = await jobTracker.pollJob(task.job, 1000, 120)
+    if (disposed) return
+    if (status.ok === false) {
+      const failedStep = status.steps?.find(s => s.status === 'failed')?.detail
+      toast.error(
+        t('system.panel.subSettingsFailed'),
+        failedStep || status.message || status.error || undefined,
+      )
+    } else {
+      toast.success(t('system.panel.subSettingsSaved'))
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['nodectl', 'config'] }),
+        queryClient.invalidateQueries({ queryKey: ['nodectl', 'panel'] }),
+        queryClient.invalidateQueries({ queryKey: ['nodectl', 'audit'] }),
+      ])
+    }
+  } catch (err) {
+    if (!disposed) {
+      reportApiErrorToast(err)
+    }
+  } finally {
+    if (!disposed) {
+      savingSub.value = false
+    }
+  }
+}
+
 function refreshAll() {
   void query.refetch()
+  void configQuery.refetch()
   void sessionsQuery.refetch()
   void auditQuery.refetch()
   void archQuery.refetch()
@@ -399,7 +517,7 @@ function refreshAll() {
       <DkButton
         variant="tonal"
         icon="refresh-cw"
-        :loading="query.isFetching.value || sessionsQuery.isFetching.value || auditQuery.isFetching.value || archQuery.isFetching.value"
+        :loading="query.isFetching.value || configQuery.isFetching.value || sessionsQuery.isFetching.value || auditQuery.isFetching.value || archQuery.isFetching.value"
         @click="refreshAll"
       >
         {{ t('system.common.refresh') }}
@@ -442,6 +560,75 @@ function refreshAll() {
             { key: 'browser', label: t('system.panel.browserTtl'), value: formatDurationSeconds(query.data.value.browser_ttl), mono: true },
           ]"
         />
+      </DkSettingGroup>
+
+      <DkSettingGroup
+        icon="link"
+        :title="t('system.panel.subSettingsTitle')"
+        :description="t('system.panel.subSettingsDesc')"
+      >
+        <template #badge>
+          <DkBadge :tone="configQuery.data.value?.config.distribution?.enabled ? 'success' : 'neutral'" size="sm">
+            {{ configQuery.data.value?.config.distribution?.enabled ? t('system.common.enabled') : t('system.common.disabled') }}
+          </DkBadge>
+        </template>
+        <DkSettingRow
+          :title="t('system.panel.subProfileTitleLabel')"
+          :description="t('system.panel.subProfileTitleDesc')"
+        >
+          <DkField
+            v-model="subProfileTitle"
+            :placeholder="t('system.panel.subProfileTitlePlaceholder')"
+          />
+        </DkSettingRow>
+        <DkSettingRow
+          :title="t('system.panel.subUpdateIntervalLabel')"
+          :description="t('system.panel.subUpdateIntervalDesc')"
+        >
+          <DkField
+            v-model="subUpdateIntervalHours"
+            type="number"
+            placeholder="12"
+          />
+        </DkSettingRow>
+        <DkSettingRow
+          :title="t('system.panel.subDefaultFormatLabel')"
+          :description="t('system.panel.subDefaultFormatDesc')"
+        >
+          <DkSelect
+            :model-value="subDefaultFormat"
+            :options="subDefaultFormatOptions"
+            @update:model-value="val => { subDefaultFormat = val as '' | SubDefaultFormat }"
+          />
+        </DkSettingRow>
+        <DkSettingRow
+          :title="t('system.panel.subPublicBaseUrlLabel')"
+          :description="t('system.panel.subPublicBaseUrlDesc')"
+        >
+          <DkField
+            v-model="subPublicBaseUrl"
+            placeholder="https://sub.example.com"
+          />
+        </DkSettingRow>
+        <DkSettingRow
+          :title="t('system.panel.subSupportUrlLabel')"
+          :description="t('system.panel.subSupportUrlDesc')"
+        >
+          <DkField
+            v-model="subSupportUrl"
+            placeholder="https://support.example.com"
+          />
+        </DkSettingRow>
+        <div class="nc-actions">
+          <DkButton
+            variant="filled"
+            :loading="savingSub"
+            :disabled="!configQuery.data.value"
+            @click="onSaveSubscriptionSettings"
+          >
+            {{ t('system.panel.saveSubSettingsAction') }}
+          </DkButton>
+        </div>
       </DkSettingGroup>
 
       <DkSettingGroup

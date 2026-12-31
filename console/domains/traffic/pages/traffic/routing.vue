@@ -107,6 +107,7 @@ async function togglePresetBlockPrivate(nextEnabled: boolean) {
         inbounds: [],
         domains: [],
         ips: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8', '169.254.0.0/16', 'fc00::/7', 'fe80::/10'],
+        protocols: [],
         port_min: null,
         port_max: null,
         network: null,
@@ -134,10 +135,11 @@ async function togglePresetBlockBt(nextEnabled: boolean) {
         order: nextUniqueOrder(20),
         enabled: true,
         inbounds: [],
-        domains: ['tracker.opentrackr.org', 'tracker.openbittorrent.com'],
+        domains: [],
         ips: [],
-        port_min: 6881,
-        port_max: 6889,
+        protocols: ['bittorrent'],
+        port_min: null,
+        port_max: null,
         network: null,
         outbound: 'block',
       },
@@ -174,6 +176,9 @@ function summarizeMatchers(rule: Rule): string[] {
   }
   if (rule.ips.length > 0) {
     chips.push(`IP: ${rule.ips.slice(0, 2).join(', ')}${rule.ips.length > 2 ? ` +${rule.ips.length - 2}` : ''}`)
+  }
+  if ((rule.protocols?.length ?? 0) > 0) {
+    chips.push(`${t('traffic.routing.chipProtocol')}: ${rule.protocols!.join(', ')}`)
   }
   if (rule.port_min != null || rule.port_max != null) {
     const min = rule.port_min ?? 1

@@ -16,12 +16,16 @@ export function upstreamOutboundTag(id: string): string {
   return `upstream-${id.replace(/-/g, '')}`
 }
 
+export function isPoolProtocol(protocol: EgressProtocol): boolean {
+  return protocol === 'round-robin' || protocol === 'least-ping'
+}
+
 export function protocolUsesTls(protocol: EgressProtocol): boolean {
   return (
     protocol !== 'socks5'
     && protocol !== 'shadowsocks'
     && protocol !== 'shadowsocks-2022'
-    && protocol !== 'round-robin'
+    && !isPoolProtocol(protocol)
   )
 }
 
