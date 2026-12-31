@@ -194,6 +194,8 @@ pub struct Secrets {
     pub reality_uuid: String,
     pub reality_private_key: String,
     pub reality_short_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_seed: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vless: Option<EncryptionSecrets>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -326,6 +328,9 @@ impl Secrets {
             &self.reality_private_key,
             &self.reality_short_id,
         ];
+        if let Some(seed) = &self.master_seed {
+            values.push(seed);
+        }
         if let Some(keys) = &self.vless {
             for kind in ["xhttp", "ws", "reality"] {
                 if let Some(pair) = keys.pair(kind) {
@@ -511,8 +516,35 @@ pub fn validate_with_policy(
         }
     }
 
+    let materialized = c
+        .management
+        .as_ref()
+        .is_some_and(|m| m.materialized_builtins);
+    let active_shared_paths: Vec<&str> = if materialized {
+        c.management
+            .as_ref()
+            .map(|m| {
+                m.inbounds
+                    .values()
+                    .filter(|ib| ib.enabled && ib.uses_nginx())
+                    .map(|ib| ib.path.as_str())
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        vec![
+            c.transport.xhttp.path.as_str(),
+            c.transport.ws.path.as_str(),
+            c.transport.reality.path.as_str(),
+        ]
+    };
+
     if let Some(web) = &c.web_services {
-        let mut ports = BTreeSet::from([c.ports.http, c.ports.https, c.ports.reality]);
+        let mut ports = if materialized {
+            BTreeSet::from([c.ports.http, c.ports.https])
+        } else {
+            BTreeSet::from([c.ports.http, c.ports.https, c.ports.reality])
+        };
         if !(web.librespeed_port >= 1024
             && web.openlist_port >= 1024
             && ports.insert(web.librespeed_port)
@@ -567,11 +599,7 @@ pub fn validate_with_policy(
             ));
         }
         for reserved in ["/librespeed/", "/downloads/"] {
-            for path in [
-                &c.transport.xhttp.path,
-                &c.transport.ws.path,
-                &c.transport.reality.path,
-            ] {
+            for path in &active_shared_paths {
                 if overlap(path, reserved) {
                     return Err(DomainError::validation(
                         "website route overlaps a transport path",
@@ -591,11 +619,7 @@ pub fn validate_with_policy(
     }
 
     if c.distribution.is_some() {
-        for path in [
-            &c.transport.xhttp.path,
-            &c.transport.ws.path,
-            &c.transport.reality.path,
-        ] {
+        for path in &active_shared_paths {
             if overlap(path, "/nodes/") {
                 return Err(DomainError::validation(
                     "distribution route overlaps a transport path",
@@ -667,11 +691,19 @@ pub fn validate_with_policy(
         return Err(DomainError::validation("invalid IPv6 address"));
     }
 
-    let ports = [c.ports.http, c.ports.https, c.ports.reality];
-    if ports.contains(&0) || ports.into_iter().collect::<BTreeSet<_>>().len() != 3 {
-        return Err(DomainError::validation(
-            "ports must be nonzero and distinct",
-        ));
+    if materialized {
+        if c.ports.http == 0 || c.ports.https == 0 || c.ports.http == c.ports.https {
+            return Err(DomainError::validation(
+                "ports must be nonzero and distinct",
+            ));
+        }
+    } else {
+        let ports = [c.ports.http, c.ports.https, c.ports.reality];
+        if ports.contains(&0) || ports.into_iter().collect::<BTreeSet<_>>().len() != 3 {
+            return Err(DomainError::validation(
+                "ports must be nonzero and distinct",
+            ));
+        }
     }
 
     let ids = [&s.xhttp_uuid, &s.ws_uuid, &s.reality_uuid];
@@ -697,18 +729,13 @@ pub fn validate_with_policy(
         ));
     }
 
-    let paths = [
-        &c.transport.xhttp.path,
-        &c.transport.ws.path,
-        &c.transport.reality.path,
-    ];
     if c.shared_console {
         if c.ports.https != 443 {
             return Err(DomainError::validation(
                 "shared console requires HTTPS port 443",
             ));
         }
-        if paths.iter().any(|p| overlap(p, "/nc/"))
+        if active_shared_paths.iter().any(|p| overlap(p, "/nc/"))
             || c.website.reserved_paths.iter().any(|p| overlap(p, "/nc/"))
         {
             return Err(DomainError::validation(
@@ -717,19 +744,26 @@ pub fn validate_with_policy(
         }
     }
 
-    if !(route(paths[0], true)
-        && route(paths[1], false)
-        && !paths[1].ends_with('/')
-        && route(paths[2], true))
-    {
-        return Err(DomainError::validation(
-            "invalid transport paths: require multi-level safe paths, trailing / only for XHTTP",
-        ));
-    }
-    for i in 0..3 {
-        for j in (i + 1)..3 {
-            if overlap(paths[i], paths[j]) {
-                return Err(DomainError::validation("transport routes overlap"));
+    if !materialized {
+        let paths = [
+            &c.transport.xhttp.path,
+            &c.transport.ws.path,
+            &c.transport.reality.path,
+        ];
+        if !(route(paths[0], true)
+            && route(paths[1], false)
+            && !paths[1].ends_with('/')
+            && route(paths[2], true))
+        {
+            return Err(DomainError::validation(
+                "invalid transport paths: require multi-level safe paths, trailing / only for XHTTP",
+            ));
+        }
+        for i in 0..3 {
+            for j in (i + 1)..3 {
+                if overlap(paths[i], paths[j]) {
+                    return Err(DomainError::validation("transport routes overlap"));
+                }
             }
         }
     }
@@ -742,14 +776,16 @@ pub fn validate_with_policy(
         if !abs_path(reserved) {
             return Err(DomainError::validation("invalid reserved website route"));
         }
-        if paths.iter().any(|p| overlap(p, reserved)) {
+        if active_shared_paths.iter().any(|p| overlap(p, reserved)) {
             return Err(DomainError::validation(
                 "transport route conflicts with website route",
             ));
         }
     }
 
-    if c.transport.xhttp.mode != "stream-one" || c.transport.reality.mode != "stream-one" {
+    if !materialized
+        && (c.transport.xhttp.mode != "stream-one" || c.transport.reality.mode != "stream-one")
+    {
         return Err(DomainError::validation(
             "only stream-one XHTTP mode is supported in this template",
         ));
@@ -786,8 +822,6 @@ pub fn validate_with_policy(
     }
 
     for value in [
-        &c.transport.xhttp.socket,
-        &c.transport.ws.socket,
         &c.tls.domain_cert_dir,
         &c.tls.ip_cert_dir,
         &c.website.root,
@@ -803,13 +837,22 @@ pub fn validate_with_policy(
             ));
         }
     }
-    if !(c.transport.xhttp.socket.len() < 100
-        && c.transport.ws.socket.len() < 100
-        && c.transport.xhttp.socket != c.transport.ws.socket)
-    {
-        return Err(DomainError::validation(
-            "UDS paths must be distinct and fit sockaddr_un",
-        ));
+    if !materialized {
+        for value in [&c.transport.xhttp.socket, &c.transport.ws.socket] {
+            if !abs_path(value) {
+                return Err(DomainError::validation(
+                    "filesystem paths must be absolute safe Linux paths",
+                ));
+            }
+        }
+        if !(c.transport.xhttp.socket.len() < 100
+            && c.transport.ws.socket.len() < 100
+            && c.transport.xhttp.socket != c.transport.ws.socket)
+        {
+            return Err(DomainError::validation(
+                "UDS paths must be distinct and fit sockaddr_un",
+            ));
+        }
     }
     if overlap(&c.tls.domain_cert_dir, &c.tls.ip_cert_dir) {
         return Err(DomainError::validation(

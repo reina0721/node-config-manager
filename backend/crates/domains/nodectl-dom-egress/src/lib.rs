@@ -206,10 +206,15 @@ impl HealthContributor for EgressDomain {
             .as_ref()
             .map(|m| m.rules.values().filter(|r| r.enabled).count())
             .unwrap_or(0);
-        Ok(vec![HealthCheck {
-            component: "egress".into(),
-            ok: true,
-            summary: format!("{active_upstreams} upstream(s), {active_rules} routing rule(s)"),
-        }])
+        Ok(vec![
+            HealthCheck::new(
+                "egress",
+                true,
+                format!("{active_upstreams} upstream(s), {active_rules} routing rule(s)"),
+            )
+            .with_check_id("egress_summary")
+            .with_param("upstreams", active_upstreams.to_string())
+            .with_param("rules", active_rules.to_string()),
+        ])
     }
 }

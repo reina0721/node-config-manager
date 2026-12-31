@@ -150,6 +150,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/catalogue/keygen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_catalogue_keygen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/catalogue/overview": {
         parameters: {
             query?: never;
@@ -2076,8 +2092,12 @@ export interface components {
             name: string;
         };
         HealthCheck: {
+            check_id?: string | null;
             component: string;
             ok: boolean;
+            params?: {
+                [key: string]: string;
+            };
             summary: string;
         };
         HealthResponse: {
@@ -2213,6 +2233,20 @@ export interface components {
          * @enum {string}
          */
         JobStepStatus: "pending" | "running" | "done" | "failed" | "skipped";
+        /** @enum {string} */
+        KeygenKind: "x25519" | "vless_encryption" | "ss2022_aes128" | "ss2022_aes256" | "wireguard" | "short_id" | "uuid";
+        KeygenRequest: {
+            kind: components["schemas"]["KeygenKind"];
+        };
+        KeygenResponse: {
+            decryption?: string | null;
+            encryption?: string | null;
+            password?: string | null;
+            private_key?: string | null;
+            public_key?: string | null;
+            short_id?: string | null;
+            uuid?: string | null;
+        };
         /** @enum {string} */
         Listener: "shared-https" | "dedicated" | "fallback" | "namespace";
         LoginRequest: {
@@ -3319,6 +3353,53 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_catalogue_keygen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["KeygenRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KeygenResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -24,7 +24,7 @@ pub fn canonical_artifact_mode(rel_path: &str) -> u32 {
 
 /// Compute an RFC 6962 domain-separated binary Merkle root over sorted `(path, octal_mode, content_sha256)`.
 ///
-/// Pure function of rendered file content and canonical file modes — completely invariant across
+/// Pure function of rendered file content and canonical file modes 閳?completely invariant across
 /// `generator_version` bumps and build/render timestamps.
 pub fn compute_merkle_tree_digest_from_hashes(hashes: &BTreeMap<String, String>) -> String {
     if hashes.is_empty() {
@@ -57,7 +57,7 @@ pub fn compute_merkle_tree_digest_from_hashes(hashes: &BTreeMap<String, String>)
                 node.extend_from_slice(right.as_bytes());
                 next.push(digest_bytes(&node));
             } else {
-                // Odd node promoted per RFC 6962 §2.1 (prevents duplicate-leaf forgery).
+                // Odd node promoted per RFC 6962 鎼?.1 (prevents duplicate-leaf forgery).
                 next.push(left);
             }
         }
@@ -564,6 +564,7 @@ mod tests {
             reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
             reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
             reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),

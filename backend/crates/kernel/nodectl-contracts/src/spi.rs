@@ -151,6 +151,32 @@ pub struct HealthCheck {
     pub component: String,
     pub ok: bool,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_id: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, String>,
+}
+
+impl HealthCheck {
+    pub fn new(component: impl Into<String>, ok: bool, summary: impl Into<String>) -> Self {
+        Self {
+            component: component.into(),
+            ok,
+            summary: summary.into(),
+            check_id: None,
+            params: BTreeMap::new(),
+        }
+    }
+
+    pub fn with_check_id(mut self, check_id: impl Into<String>) -> Self {
+        self.check_id = Some(check_id.into());
+        self
+    }
+
+    pub fn with_param(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.params.insert(key.into(), value.into());
+        self
+    }
 }
 
 pub trait HealthContributor: Send + Sync {

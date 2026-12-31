@@ -425,20 +425,20 @@ fn check_webui_and_csp(
     shared_conf_path: &std::path::Path,
 ) -> nodectl_contracts::spi::HealthCheck {
     if !static_dir.is_dir() {
-        return nodectl_contracts::spi::HealthCheck {
-            component: "webui_manifest_and_csp".into(),
-            ok: !shared_console,
-            summary: format!("static directory `{}` absent", static_dir.display()),
-        };
+        return nodectl_contracts::spi::HealthCheck::new(
+            "webui_manifest_and_csp",
+            !shared_console,
+            format!("static directory `{}` absent", static_dir.display()),
+        );
     }
     let has_entry =
         static_dir.join("200.html").is_file() || static_dir.join("index.html").is_file();
     if !has_entry {
-        return nodectl_contracts::spi::HealthCheck {
-            component: "webui_manifest_and_csp".into(),
-            ok: false,
-            summary: format!("missing 200.html/index.html in `{}`", static_dir.display()),
-        };
+        return nodectl_contracts::spi::HealthCheck::new(
+            "webui_manifest_and_csp",
+            false,
+            format!("missing 200.html/index.html in `{}`", static_dir.display()),
+        );
     }
     let manifest_path = static_dir
         .parent()
@@ -454,84 +454,84 @@ fn check_webui_and_csp(
             .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
             .is_none()
     {
-        return nodectl_contracts::spi::HealthCheck {
-            component: "webui_manifest_and_csp".into(),
-            ok: false,
-            summary: format!("corrupt webui-manifest.json at `{}`", mp.display()),
-        };
+        return nodectl_contracts::spi::HealthCheck::new(
+            "webui_manifest_and_csp",
+            false,
+            format!("corrupt webui-manifest.json at `{}`", mp.display()),
+        );
     }
     let hashes = Assembly::compute_static_dir_csp_hashes(static_dir);
     if shared_console && shared_conf_path.is_file() {
         let Ok(conf_text) = std::fs::read_to_string(shared_conf_path) else {
-            return nodectl_contracts::spi::HealthCheck {
-                component: "webui_manifest_and_csp".into(),
-                ok: false,
-                summary: format!(
+            return nodectl_contracts::spi::HealthCheck::new(
+                "webui_manifest_and_csp",
+                false,
+                format!(
                     "unable to read shared console config `{}`",
                     shared_conf_path.display()
                 ),
-            };
+            );
         };
         let missing: Vec<&String> = hashes
             .iter()
             .filter(|h| !conf_text.contains(h.as_str()))
             .collect();
         if !missing.is_empty() {
-            return nodectl_contracts::spi::HealthCheck {
-                component: "webui_manifest_and_csp".into(),
-                ok: false,
-                summary: format!(
+            return nodectl_contracts::spi::HealthCheck::new(
+                "webui_manifest_and_csp",
+                false,
+                format!(
                     "CSP hash mismatch in {}: {} hash(es) missing",
                     shared_conf_path.display(),
                     missing.len()
                 ),
-            };
+            );
         }
     }
-    nodectl_contracts::spi::HealthCheck {
-        component: "webui_manifest_and_csp".into(),
-        ok: true,
-        summary: format!(
+    nodectl_contracts::spi::HealthCheck::new(
+        "webui_manifest_and_csp",
+        true,
+        format!(
             "static entry verified ({} CSP script hash(es))",
             hashes.len()
         ),
-    }
+    )
 }
 
 fn run_doctor(app: &Assembly, profile: CliDoctorProfile, json_out: bool) -> Result<()> {
     let mut checks: Vec<nodectl_contracts::spi::HealthCheck> = Vec::new();
-    checks.push(nodectl_contracts::spi::HealthCheck {
-        component: "binary".into(),
-        ok: true,
-        summary: format!("nodectl v{}", env!("CARGO_PKG_VERSION")),
-    });
+    checks.push(nodectl_contracts::spi::HealthCheck::new(
+        "binary",
+        true,
+        format!("nodectl v{}", env!("CARGO_PKG_VERSION")),
+    ));
 
     let cfg_path = app.store.config_dir.join("node.toml");
     let validated_cfg = if cfg_path.is_file() {
         match app.store.load_validated_inputs() {
             Ok(v) => {
-                checks.push(nodectl_contracts::spi::HealthCheck {
-                    component: "config_valid".into(),
-                    ok: true,
-                    summary: format!("valid node.toml for {}", v.config().node.domain),
-                });
+                checks.push(nodectl_contracts::spi::HealthCheck::new(
+                    "config_valid",
+                    true,
+                    format!("valid node.toml for {}", v.config().node.domain),
+                ));
                 Some(v)
             }
             Err(err) => {
-                checks.push(nodectl_contracts::spi::HealthCheck {
-                    component: "config_valid".into(),
-                    ok: false,
-                    summary: err.detail,
-                });
+                checks.push(nodectl_contracts::spi::HealthCheck::new(
+                    "config_valid",
+                    false,
+                    err.detail,
+                ));
                 None
             }
         }
     } else {
-        checks.push(nodectl_contracts::spi::HealthCheck {
-            component: "config_valid".into(),
-            ok: true,
-            summary: "uninitialized (no node.toml yet)".into(),
-        });
+        checks.push(nodectl_contracts::spi::HealthCheck::new(
+            "config_valid",
+            true,
+            "uninitialized (no node.toml yet)",
+        ));
         None
     };
 
@@ -543,14 +543,14 @@ fn run_doctor(app: &Assembly, profile: CliDoctorProfile, json_out: bool) -> Resu
         let admin_active = admin_status
             .as_ref()
             .is_ok_and(|s| s.active_state == "active");
-        checks.push(nodectl_contracts::spi::HealthCheck {
-            component: "admin_service".into(),
-            ok: admin_active,
-            summary: match admin_status {
+        checks.push(nodectl_contracts::spi::HealthCheck::new(
+            "admin_service",
+            admin_active,
+            match admin_status {
                 Ok(s) => format!("{} ({})", s.active_state, s.sub_state),
                 Err(e) => e.detail,
             },
-        });
+        ));
 
         let unit_path = std::path::Path::new("/etc/systemd/system/nodectl-admin.service");
         if let Ok(unit_raw) = std::fs::read_to_string(unit_path) {
@@ -580,11 +580,11 @@ fn run_doctor(app: &Assembly, profile: CliDoctorProfile, json_out: bool) -> Resu
                     std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2))
                         .is_ok()
                 });
-            checks.push(nodectl_contracts::spi::HealthCheck {
-                component: "admin_socket_and_unit".into(),
-                ok: dirs_match && socket_ok,
-                summary: format!("listen={listen} reachable={socket_ok} dirs_match={dirs_match}"),
-            });
+            checks.push(nodectl_contracts::spi::HealthCheck::new(
+                "admin_socket_and_unit",
+                dirs_match && socket_ok,
+                format!("listen={listen} reachable={socket_ok} dirs_match={dirs_match}"),
+            ));
         }
 
         if validated_cfg.is_some() && app.store.pointer_raw("current").ok().flatten().is_some() {
@@ -592,11 +592,11 @@ fn run_doctor(app: &Assembly, profile: CliDoctorProfile, json_out: bool) -> Resu
                 if let Ok(st) = app.systemd.status(svc)
                     && st.load_state == "loaded"
                 {
-                    checks.push(nodectl_contracts::spi::HealthCheck {
-                        component: format!("service:{svc}"),
-                        ok: st.active_state == "active",
-                        summary: format!("{} ({})", st.active_state, st.sub_state),
-                    });
+                    checks.push(nodectl_contracts::spi::HealthCheck::new(
+                        format!("service:{svc}"),
+                        st.active_state == "active",
+                        format!("{} ({})", st.active_state, st.sub_state),
+                    ));
                 }
             }
         }
@@ -620,11 +620,11 @@ fn run_doctor(app: &Assembly, profile: CliDoctorProfile, json_out: bool) -> Resu
         )
     {
         for res in suite.results {
-            checks.push(nodectl_contracts::spi::HealthCheck {
-                component: format!("probe:{}", res.probe),
-                ok: res.ok,
-                summary: res.summary,
-            });
+            checks.push(nodectl_contracts::spi::HealthCheck::new(
+                format!("probe:{}", res.probe),
+                res.ok,
+                res.summary,
+            ));
         }
     }
 

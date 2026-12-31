@@ -56,7 +56,7 @@ pub struct TransactionJournal {
     pub candidate_units: Vec<String>,
 }
 
-/// Backward-compatible legacy `deployment.json` (v1–v3) reader for crash recovery.
+/// Backward-compatible legacy `deployment.json` (v1閳ユ悧3) reader for crash recovery.
 #[derive(Clone, Debug, Default, Deserialize)]
 struct LegacyDeploymentJournal {
     #[serde(default)]
@@ -1363,6 +1363,7 @@ mod tests {
             reality_uuid: uuid::Uuid::new_v4().to_string(),
             reality_private_key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".into(),
             reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),

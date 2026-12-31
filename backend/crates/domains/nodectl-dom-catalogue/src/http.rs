@@ -4,8 +4,9 @@ use crate::{
         BuiltinInboundView, BuiltinOutboundView, CatalogueAppliedResource,
         CatalogueCapabilitiesResponse, CatalogueCommitRequest, CatalogueCommitResponse,
         CatalogueOverviewResponse, CataloguePreviewRequest, ClientExportData, ClientExportResponse,
-        InboundStackCapability, SeedDefaultHostsRequest, SeedDefaultHostsResponse, ShareLinkItem,
-        ShareLinksRequest, ShareLinksResponse, SwrrSlotShare,
+        InboundStackCapability, KeygenKind, KeygenRequest, KeygenResponse, SeedDefaultHostsRequest,
+        SeedDefaultHostsResponse, ShareLinkItem, ShareLinksRequest, ShareLinksResponse,
+        SwrrSlotShare,
     },
 };
 use axum::{
@@ -14,7 +15,10 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
+};
 use nodectl_contracts::{
     Config, FieldDiff, JobStepStatus, Secrets, ValidatedConfig,
     api_dto::{
@@ -41,6 +45,7 @@ use nodectl_tx::{
     ApplyHooks, ImpactAction, ReferenceClient, Transaction, collect_release_artifacts,
     compute_artifact_impact_plan,
 };
+use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::json;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 use utoipa::OpenApi;
@@ -300,29 +305,60 @@ fn build_overview(http: &HttpRuntime) -> Result<CatalogueOverviewResponse, Domai
     let using_implicit_hosts = false;
     let configured_upstream_credentials: Vec<Uuid> = secrets.upstreams.keys().copied().collect();
 
+    let active_xray_outbounds: BTreeSet<String> =
+        ValidatedConfig::try_new(cfg.clone(), secrets.clone())
+            .ok()
+            .and_then(|validated| {
+                nodectl_render::render_xray(
+                    &validated,
+                    &http.render_contributors,
+                    nodectl_render::TEMPLATE_VERSION,
+                )
+                .ok()
+            })
+            .and_then(|xray| {
+                xray.get("outbounds").and_then(|v| v.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|o| o.get("tag").and_then(|t| t.as_str()).map(str::to_owned))
+                        .collect()
+                })
+            })
+            .unwrap_or_else(|| {
+                let mut fallback = BTreeSet::from(["direct".to_owned(), "block".to_owned()]);
+                if cfg.routes_cn() {
+                    fallback.insert("cn-warp".to_owned());
+                }
+                fallback
+            });
+
+    let warp_active_in_xray = active_xray_outbounds.contains("warp");
     let builtin_outbounds = vec![
         BuiltinOutboundView {
             tag: "direct".to_owned(),
             kind: "freedom".to_owned(),
-            enabled: true,
+            enabled: active_xray_outbounds.contains("direct"),
             detail: "Direct host egress".to_owned(),
         },
         BuiltinOutboundView {
             tag: "block".to_owned(),
             kind: "blackhole".to_owned(),
-            enabled: true,
+            enabled: active_xray_outbounds.contains("block"),
             detail: "Drop matched traffic".to_owned(),
         },
         BuiltinOutboundView {
             tag: "warp".to_owned(),
             kind: "warp".to_owned(),
-            enabled: cfg.warp.enabled,
-            detail: cfg.warp.config_file.clone(),
+            enabled: warp_active_in_xray,
+            detail: if cfg.warp.enabled && !warp_active_in_xray {
+                format!("{} (host daemon only)", cfg.warp.config_file)
+            } else {
+                cfg.warp.config_file.clone()
+            },
         },
         BuiltinOutboundView {
             tag: "cn-warp".to_owned(),
             kind: "cn-warp".to_owned(),
-            enabled: cfg.routes_cn(),
+            enabled: active_xray_outbounds.contains("cn-warp"),
             detail: cfg
                 .cn_warp
                 .as_ref()
@@ -744,6 +780,153 @@ async fn exec_commit(
     }
 }
 
+fn fill_random_bytes(buf: &mut [u8]) -> Result<(), DomainError> {
+    let rng = SystemRandom::new();
+    rng.fill(buf)
+        .map_err(|_| DomainError::new(ErrorCode::Internal, "CSPRNG failure"))
+}
+
+pub(crate) fn generate_keygen(
+    kind: KeygenKind,
+    cfg: Option<&Config>,
+    key_generator: Option<&dyn nodectl_contracts::ports::KeyGeneratorPort>,
+) -> Result<KeygenResponse, DomainError> {
+    match kind {
+        KeygenKind::X25519 => {
+            let mut raw = [0u8; 32];
+            fill_random_bytes(&mut raw)?;
+            if raw == [0u8; 32] {
+                raw[0] = 1;
+            }
+            let secret = x25519_dalek::StaticSecret::from(raw);
+            let public = x25519_dalek::PublicKey::from(&secret);
+            Ok(KeygenResponse {
+                private_key: Some(URL_SAFE_NO_PAD.encode(raw)),
+                public_key: Some(URL_SAFE_NO_PAD.encode(public.as_bytes())),
+                ..Default::default()
+            })
+        }
+        KeygenKind::Wireguard => {
+            let mut raw = [0u8; 32];
+            fill_random_bytes(&mut raw)?;
+            if raw == [0u8; 32] {
+                raw[0] = 1;
+            }
+            let secret = x25519_dalek::StaticSecret::from(raw);
+            let public = x25519_dalek::PublicKey::from(&secret);
+            Ok(KeygenResponse {
+                private_key: Some(BASE64_STANDARD.encode(secret.to_bytes())),
+                public_key: Some(BASE64_STANDARD.encode(public.as_bytes())),
+                ..Default::default()
+            })
+        }
+        KeygenKind::Ss2022Aes128 => {
+            let mut raw = [0u8; 16];
+            fill_random_bytes(&mut raw)?;
+            Ok(KeygenResponse {
+                password: Some(BASE64_STANDARD.encode(raw)),
+                ..Default::default()
+            })
+        }
+        KeygenKind::Ss2022Aes256 => {
+            let mut raw = [0u8; 32];
+            fill_random_bytes(&mut raw)?;
+            Ok(KeygenResponse {
+                password: Some(BASE64_STANDARD.encode(raw)),
+                ..Default::default()
+            })
+        }
+        KeygenKind::ShortId => {
+            let mut raw = [0u8; 8];
+            fill_random_bytes(&mut raw)?;
+            Ok(KeygenResponse {
+                short_id: Some(hex::encode(raw)),
+                ..Default::default()
+            })
+        }
+        KeygenKind::Uuid => Ok(KeygenResponse {
+            uuid: Some(Uuid::new_v4().to_string()),
+            ..Default::default()
+        }),
+        KeygenKind::VlessEncryption => {
+            let Some(cfg) = cfg else {
+                return Err(DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "node configuration is required to locate Xray binary for VLESS ML-KEM-768 keygen",
+                ));
+            };
+            let Some(kg) = key_generator else {
+                return Err(DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "VLESS ML-KEM-768 key generator is unavailable",
+                ));
+            };
+            if !kg.is_available(cfg) {
+                return Err(DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "Xray binary must be installed to generate VLESS ML-KEM-768 encryption keys",
+                ));
+            }
+            let pair = kg.generate_vless_encryption_pair(cfg)?;
+            Ok(KeygenResponse {
+                decryption: Some(pair.decryption),
+                encryption: Some(pair.encryption),
+                ..Default::default()
+            })
+        }
+    }
+}
+
+async fn exec_keygen(state: DomainState<CatalogueDomain>, req: KeygenRequest) -> Response {
+    let http = Arc::clone(&state.http);
+    let domain = Arc::clone(&state.domain);
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let cfg = if req.kind == KeygenKind::VlessEncryption {
+                http.store.load_raw_inputs().ok().map(|(c, _)| c)
+            } else {
+                None
+            };
+            generate_keygen(req.kind, cfg.as_ref(), domain.key_generator.as_deref())
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/catalogue/keygen",
+    tag = "access",
+    security(("session" = []), ("csrf" = [])),
+    request_body = KeygenRequest,
+    responses(
+        (status = 200, body = KeygenResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 503, body = ApiErrorResponse)
+    )
+)]
+async fn handle_catalogue_keygen(
+    _auth: AuthedWrite,
+    State(state): State<DomainState<CatalogueDomain>>,
+    Json(req): Json<KeygenRequest>,
+) -> Response {
+    exec_keygen(state, req).await
+}
+
+async fn handle_peer_catalogue_keygen(
+    _peer: PeerAuthed,
+    State(state): State<DomainState<CatalogueDomain>>,
+    Json(req): Json<KeygenRequest>,
+) -> Response {
+    exec_keygen(state, req).await
+}
+
 #[utoipa::path(
     get,
     path = "/catalogue/overview",
@@ -1106,6 +1289,7 @@ async fn handle_clients_export(
     paths(
         handle_catalogue_overview,
         handle_catalogue_capabilities,
+        handle_catalogue_keygen,
         handle_catalogue_seed_defaults,
         handle_catalogue_share_links,
         handle_catalogue_commit,
@@ -1125,6 +1309,9 @@ async fn handle_clients_export(
         CatalogueOverviewResponse,
         InboundStackCapability,
         CatalogueCapabilitiesResponse,
+        KeygenKind,
+        KeygenRequest,
+        KeygenResponse,
         SeedDefaultHostsRequest,
         SeedDefaultHostsResponse,
         ShareLinksRequest,
@@ -1169,6 +1356,7 @@ impl DomainHttpContributor for CatalogueHttpContributor {
                 "/catalogue/capabilities",
                 get(handle_catalogue_capabilities),
             )
+            .route("/catalogue/keygen", post(handle_catalogue_keygen))
             .route(
                 "/catalogue/hosts/seed-defaults",
                 post(handle_catalogue_seed_defaults),
@@ -1197,6 +1385,7 @@ impl DomainHttpContributor for CatalogueHttpContributor {
                     "/catalogue/capabilities",
                     get(handle_peer_catalogue_capabilities),
                 )
+                .route("/catalogue/keygen", post(handle_peer_catalogue_keygen))
                 .route(
                     "/catalogue/hosts/seed-defaults",
                     post(handle_peer_catalogue_seed_defaults),
@@ -1307,6 +1496,7 @@ mod tests {
             reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
             reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
             reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),
@@ -1336,5 +1526,303 @@ mod tests {
             resp.links.iter().all(|l| l.inbound != ws_id.to_string()),
             "disabled ws inbound must be omitted from exec_share_links"
         );
+    }
+
+    struct MockKeygen(bool);
+    impl nodectl_contracts::ports::KeyGeneratorPort for MockKeygen {
+        fn is_available(&self, _config: &Config) -> bool {
+            self.0
+        }
+        fn generate_vless_encryption(
+            &self,
+            _config: &Config,
+        ) -> Result<nodectl_contracts::config::EncryptionSecrets, DomainError> {
+            let pair = nodectl_contracts::config::EncryptionPair {
+                decryption: format!(
+                    "mlkem768x25519plus.native.600s.{}",
+                    URL_SAFE_NO_PAD.encode([7u8; 64])
+                ),
+                encryption: format!(
+                    "mlkem768x25519plus.native.0rtt.{}",
+                    URL_SAFE_NO_PAD.encode([9u8; 1184])
+                ),
+            };
+            Ok(nodectl_contracts::config::EncryptionSecrets {
+                xhttp: pair.clone(),
+                ws: pair.clone(),
+                reality: pair,
+            })
+        }
+    }
+
+    #[test]
+    fn keygen_generates_valid_crypto_for_all_kinds() {
+        let x25519 = generate_keygen(KeygenKind::X25519, None, None).unwrap();
+        let priv_k = x25519.private_key.as_deref().unwrap();
+        let pub_k = x25519.public_key.as_deref().unwrap();
+        assert_eq!(
+            nodectl_contracts::config::public_key_from_private(priv_k).unwrap(),
+            pub_k
+        );
+
+        let wg = generate_keygen(KeygenKind::Wireguard, None, None).unwrap();
+        assert_eq!(
+            BASE64_STANDARD
+                .decode(wg.private_key.as_deref().unwrap())
+                .unwrap()
+                .len(),
+            32
+        );
+        assert_eq!(
+            BASE64_STANDARD
+                .decode(wg.public_key.as_deref().unwrap())
+                .unwrap()
+                .len(),
+            32
+        );
+
+        let ss128 = generate_keygen(KeygenKind::Ss2022Aes128, None, None).unwrap();
+        assert_eq!(
+            BASE64_STANDARD
+                .decode(ss128.password.as_deref().unwrap())
+                .unwrap()
+                .len(),
+            16
+        );
+
+        let ss256 = generate_keygen(KeygenKind::Ss2022Aes256, None, None).unwrap();
+        assert_eq!(
+            BASE64_STANDARD
+                .decode(ss256.password.as_deref().unwrap())
+                .unwrap()
+                .len(),
+            32
+        );
+
+        let sid = generate_keygen(KeygenKind::ShortId, None, None).unwrap();
+        let sid_str = sid.short_id.as_deref().unwrap();
+        assert_eq!(sid_str.len(), 16);
+        assert!(hex::decode(sid_str).is_ok());
+
+        let uid = generate_keygen(KeygenKind::Uuid, None, None).unwrap();
+        let parsed = Uuid::parse_str(uid.uuid.as_deref().unwrap()).unwrap();
+        assert!(!parsed.is_nil());
+
+        let mut fp = BTreeMap::new();
+        fp.insert("chrome".into(), 5);
+        let cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec![],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: fp,
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: None,
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+        };
+        let kg_ok = MockKeygen(true);
+        let vless = generate_keygen(KeygenKind::VlessEncryption, Some(&cfg), Some(&kg_ok)).unwrap();
+        assert!(
+            vless
+                .decryption
+                .as_deref()
+                .unwrap()
+                .starts_with("mlkem768x25519plus.native.600s.")
+        );
+        assert!(
+            vless
+                .encryption
+                .as_deref()
+                .unwrap()
+                .starts_with("mlkem768x25519plus.native.0rtt.")
+        );
+
+        let kg_missing = MockKeygen(false);
+        let err = generate_keygen(KeygenKind::VlessEncryption, Some(&cfg), Some(&kg_missing))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::DependencyMissing);
+    }
+
+    #[test]
+    fn overview_warp_builtin_outbound_reflects_compiled_xray_config() {
+        let tmp_dir = std::env::temp_dir().join(format!("nodectl-cat-warp-{}", Uuid::new_v4()));
+        let store =
+            nodectl_sys_store::ReleaseStore::new(tmp_dir.join("cfg"), tmp_dir.join("state"))
+                .unwrap();
+        let mut fp = BTreeMap::new();
+        fp.insert("chrome".into(), 5);
+        let cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec![],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: fp,
+            },
+            warp: Warp {
+                enabled: true,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: None,
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+        };
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
+            vless: None,
+            upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
+        };
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        store.save_inputs(&validated).unwrap();
+
+        let http = HttpRuntime::new(
+            store,
+            nodectl_contracts::OriginPolicy::SameHost { allow_http: true },
+            true,
+            Vec::new(),
+            "generic".into(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Arc::new(nodectl_http::StaticManagedUnits::new(Vec::new())),
+        );
+        let ov = build_overview(&http).unwrap();
+        let warp = ov
+            .builtin_outbounds
+            .iter()
+            .find(|o| o.tag == "warp")
+            .unwrap();
+        assert!(
+            !warp.enabled,
+            "warp must not be marked enabled when xray.json does not render a warp outbound"
+        );
+        let direct = ov
+            .builtin_outbounds
+            .iter()
+            .find(|o| o.tag == "direct")
+            .unwrap();
+        assert!(direct.enabled);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -960,6 +960,11 @@ pub fn adapt_legacy_v1_to_catalogue(c: &Config) -> Catalogue {
     let encrypted = c.encrypted();
     let default_flow = encrypted.then_some(VlessFlow::Vision);
 
+    let reality_server_names: Vec<String> =
+        c.sans().into_iter().filter(|s| !s.is_empty()).collect();
+    let reality_server_names = (!reality_server_names.is_empty()).then_some(reality_server_names);
+    let reality_target = Some(format!("127.0.0.1:{}", c.ports.https));
+
     let defaults = [
         (
             seed_inbound_uuid("xhttp"),
@@ -1042,8 +1047,8 @@ pub fn adapt_legacy_v1_to_catalogue(c: &Config) -> Catalogue {
                 sniffing: None,
                 tag: Some("vless-reality".to_owned()),
                 uds_socket: None,
-                reality_server_names: None,
-                reality_target: None,
+                reality_server_names,
+                reality_target,
                 xver: None,
                 listen: None,
                 sniffing_override: None,
@@ -1119,8 +1124,18 @@ impl Catalogue {
                 Security::Reality => ib
                     .reality_server_names
                     .as_ref()
-                    .and_then(|v| v.first())
-                    .cloned()
+                    .and_then(|v| {
+                        if builtin_slot_for_uuid(uid) == Some(BuiltinInboundKind::Reality)
+                            && v.contains(&c.node.reality_domain)
+                        {
+                            Some(c.node.reality_domain.clone())
+                        } else {
+                            v.iter()
+                                .find(|n| n.parse::<IpAddr>().is_err())
+                                .or_else(|| v.first())
+                                .cloned()
+                        }
+                    })
                     .unwrap_or_else(|| c.node.reality_domain.clone()),
                 Security::Tls => c.node.domain.clone(),
                 Security::None => String::new(),
@@ -1288,6 +1303,25 @@ impl CatalogueEdit {
                         ));
                     }
                     config.node.reality_domain = domain;
+                    let mut updated_sans = vec![
+                        config.node.domain.clone(),
+                        config.node.reality_domain.clone(),
+                    ];
+                    updated_sans.extend(config.node.aliases.clone());
+                    updated_sans.sort();
+                    updated_sans.dedup();
+                    if !config.node.ipv4.is_empty() {
+                        updated_sans.push(config.node.ipv4.clone());
+                    }
+                    if !config.node.ipv6.is_empty() {
+                        updated_sans.push(config.node.ipv6.clone());
+                    }
+                    updated_sans.retain(|s| !s.is_empty());
+                    if let Some(ib) = management.inbounds.get_mut(&slot_uid)
+                        && !updated_sans.is_empty()
+                    {
+                        ib.reality_server_names = Some(updated_sans);
+                    }
                 }
                 if let Some(w) = patch.weights {
                     let sum = u16::from(w.xhttp_weight)
@@ -1372,9 +1406,18 @@ fn generate_reality_key_and_short_id() -> (String, String) {
 }
 
 /// Derive deterministic 32-byte HMAC-SHA256 secret material for a custom managed inbound.
+///
+/// Prefers the immutable `secrets.master_seed` so rotating `reality_private_key` does not
+/// churn derived custom inbound credentials; falls back to `secrets.reality_private_key`
+/// only for legacy `secrets.json` files without `master_seed`.
 pub fn derive_inbound_secret_bytes(secrets: &Secrets, inbound_id: Uuid, purpose: &str) -> [u8; 32] {
+    let key_material = secrets
+        .master_seed
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&secrets.reality_private_key);
     let msg = format!("nodectl-catalogue:{purpose}:{inbound_id}");
-    hmac_sha256(secrets.reality_private_key.as_bytes(), msg.as_bytes())
+    hmac_sha256(key_material.as_bytes(), msg.as_bytes())
 }
 
 /// Derive canonical RFC 4122 v4-layout hyphenated UUID for a custom VLESS/VMess inbound.
@@ -2697,6 +2740,7 @@ mod tests {
             reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
             reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
             reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),
@@ -3108,5 +3152,83 @@ mod tests {
                 .expect("seeded host inbound ref must be canonical UUID");
             assert!(parsed == xh_id || parsed == ws_id);
         }
+    }
+
+    #[test]
+    fn materialize_populates_reality_target_and_server_names() {
+        let mut cfg = sample_cfg();
+        cfg.node.aliases = vec!["cdn.example.com".into()];
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+
+        let re = cfg
+            .management
+            .as_ref()
+            .unwrap()
+            .inbounds
+            .get(&seed_inbound_uuid("reality"))
+            .unwrap();
+        assert_eq!(re.reality_target.as_deref(), Some("127.0.0.1:443"));
+        assert_eq!(re.reality_server_names.as_ref(), Some(&cfg.sans()));
+
+        let spec = Catalogue::resolve_inbound_target(&cfg, "reality").unwrap();
+        assert_eq!(spec.default_sni, "files.example.com");
+    }
+
+    #[test]
+    fn master_seed_isolates_custom_inbound_kdf_from_reality_key_rotation() {
+        let custom_id = Uuid::new_v4();
+        let mut legacy = sample_secrets();
+        legacy.master_seed = None;
+        let legacy_uuid = derive_inbound_uuid(&legacy, custom_id);
+        let legacy_pw = derive_inbound_password(&legacy, custom_id);
+        let legacy_ss = derive_inbound_ss2022_key(&legacy, custom_id);
+        let legacy_rk = derive_inbound_reality_keys(&legacy, custom_id);
+
+        let mut seeded = sample_secrets();
+        seeded.master_seed = Some("stable-master-seed-v1-independent-of-reality-key".into());
+        let before_uuid = derive_inbound_uuid(&seeded, custom_id);
+        let before_pw = derive_inbound_password(&seeded, custom_id);
+        let before_ss = derive_inbound_ss2022_key(&seeded, custom_id);
+        let before_rk = derive_inbound_reality_keys(&seeded, custom_id);
+        assert_ne!(before_uuid, legacy_uuid);
+        assert_ne!(before_pw, legacy_pw);
+        assert_ne!(before_ss, legacy_ss);
+        assert_ne!(before_rk, legacy_rk);
+
+        // Rotating reality_private_key must NOT churn custom inbound secrets when master_seed is set.
+        seeded.reality_private_key = "CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg".into();
+        assert_eq!(derive_inbound_uuid(&seeded, custom_id), before_uuid);
+        assert_eq!(derive_inbound_password(&seeded, custom_id), before_pw);
+        assert_eq!(derive_inbound_ss2022_key(&seeded, custom_id), before_ss);
+        assert_eq!(derive_inbound_reality_keys(&seeded, custom_id), before_rk);
+    }
+
+    #[test]
+    fn materialized_config_validates_despite_untouched_legacy_ports_and_transport() {
+        let mut cfg = sample_cfg();
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+        // Simulate legacy fields being cleared, overlapping, or colliding after builtins were materialized.
+        cfg.ports.reality = 0;
+        cfg.transport.xhttp.path = String::new();
+        cfg.transport.ws.path = "/nc/".into();
+        cfg.transport.reality.path = "/nodes/".into();
+        cfg.transport.xhttp.mode = "auto".into();
+        cfg.transport.xhttp.socket = String::new();
+        cfg.transport.ws.socket = String::new();
+
+        crate::ValidatedConfig::try_new(cfg.clone(), sample_secrets())
+            .expect("materialized config must validate against management.inbounds, not stale legacy fields");
+
+        // Negative control: active SharedHttps inbound colliding with /nc/ must still fail validation.
+        let mut bad = cfg;
+        bad.shared_console = true;
+        bad.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&seed_inbound_uuid("xhttp"))
+            .unwrap()
+            .path = "/nc/hijack/".into();
+        assert!(crate::ValidatedConfig::try_new(bad, sample_secrets()).is_err());
     }
 }

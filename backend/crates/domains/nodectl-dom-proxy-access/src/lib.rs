@@ -840,15 +840,20 @@ impl HealthContributor for ProxyAccessHealth {
             return Ok(Vec::new());
         }
         let active_devices = db.devices.values().filter(|d| d.active).count();
-        Ok(vec![HealthCheck {
-            component: "proxy-access".into(),
-            ok: true,
-            summary: format!(
-                "{} account(s), {} active device(s)",
-                db.accounts.len(),
-                active_devices
-            ),
-        }])
+        Ok(vec![
+            HealthCheck::new(
+                "proxy-access",
+                true,
+                format!(
+                    "{} account(s), {} active device(s)",
+                    db.accounts.len(),
+                    active_devices
+                ),
+            )
+            .with_check_id("proxy_access_accounts")
+            .with_param("accounts", db.accounts.len().to_string())
+            .with_param("active_devices", active_devices.to_string()),
+        ])
     }
 }
 
@@ -1689,6 +1694,7 @@ mod tests {
             reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
             reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
             reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),

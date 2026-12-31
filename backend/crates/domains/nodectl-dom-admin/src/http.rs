@@ -113,13 +113,27 @@ fn persist_self_update_result(
     atomic_write(&state_dir.join("admin/self-update-result.json"), &bytes)
 }
 
+fn should_include_service(name: &str, load_state: &str, proxy_access_configured: bool) -> bool {
+    load_state == "loaded"
+        || matches!(name, "nginx" | "xray" | "nodectl-admin")
+        || (name == "nodectl-proxy-access" && proxy_access_configured)
+}
+
 fn collect_services(http: &HttpRuntime) -> Vec<ServiceInfo> {
     let mut services = Vec::new();
+    let raw_cfg = http.store.load_raw_inputs().ok().map(|(c, _)| c);
+    let proxy_access_configured = raw_cfg.as_ref().is_some_and(|c| {
+        c.auth_portal.is_some()
+            || http.health_contributors.iter().any(|hc| {
+                hc.check(c)
+                    .ok()
+                    .is_some_and(|list| list.iter().any(|item| item.component == "proxy-access"))
+            })
+    });
     if let Some(systemd) = &http.systemd {
         for name in http.managed_units.managed_units() {
             if let Ok(st) = systemd.status(&name)
-                && (st.load_state == "loaded"
-                    || matches!(name.as_str(), "nginx" | "xray" | "nodectl-admin"))
+                && should_include_service(&name, &st.load_state, proxy_access_configured)
             {
                 services.push(ServiceInfo {
                     name: st.name,
@@ -710,27 +724,44 @@ async fn handle_overview(
                 .and_then(|c| c.preset.clone())
                 .unwrap_or_else(|| http.default_preset.clone());
             let services = collect_services(&http);
-            let mut checks = vec![HealthCheck {
-                component: "configuration".into(),
-                ok: raw_cfg.is_some(),
-                summary: raw_cfg
+            let mut config_check = HealthCheck::new(
+                "configuration",
+                raw_cfg.is_some(),
+                raw_cfg
                     .as_ref()
                     .map(|c| c.node.domain.clone())
                     .unwrap_or_else(|| "not initialized".into()),
-            }];
+            )
+            .with_check_id(if raw_cfg.is_some() {
+                "config_loaded"
+            } else {
+                "config_uninitialized"
+            });
+            if let Some(cfg) = &raw_cfg {
+                config_check = config_check.with_param("domain", cfg.node.domain.clone());
+            }
+            let mut checks = vec![config_check];
             if let Some(cfg) = &raw_cfg {
                 let cert_ok = std::path::Path::new(&cfg.tls.domain_cert_dir)
                     .join("fullchain.pem")
                     .is_file();
-                checks.push(HealthCheck {
-                    component: "tls_certificate".into(),
-                    ok: cert_ok,
-                    summary: if cert_ok {
-                        cfg.tls.domain_cert_dir.clone()
+                checks.push(
+                    HealthCheck::new(
+                        "tls_certificate",
+                        cert_ok,
+                        if cert_ok {
+                            cfg.tls.domain_cert_dir.clone()
+                        } else {
+                            "pending issuance".into()
+                        },
+                    )
+                    .with_check_id(if cert_ok {
+                        "tls_cert_ready"
                     } else {
-                        "pending issuance".into()
-                    },
-                });
+                        "tls_cert_pending"
+                    })
+                    .with_param("cert_dir", cfg.tls.domain_cert_dir.clone()),
+                );
                 // Aggregate HealthContributor checks from ALL enabled domain modules!
                 for contributor in &http.health_contributors {
                     if let Ok(mut list) = contributor.check(cfg) {
@@ -741,25 +772,39 @@ async fn handle_overview(
                 for adapter in &http.runtime_adapters {
                     if adapter.is_active(cfg) {
                         let ok = adapter.verify_binary().is_ok();
-                        checks.push(HealthCheck {
-                            component: format!("adapter:{}", adapter.name()),
-                            ok,
-                            summary: if ok {
-                                "verified pinned binary".into()
+                        checks.push(
+                            HealthCheck::new(
+                                format!("adapter:{}", adapter.name()),
+                                ok,
+                                if ok {
+                                    "verified pinned binary"
+                                } else {
+                                    "adapter binary missing or digest mismatch"
+                                },
+                            )
+                            .with_check_id(if ok {
+                                "adapter_verified"
                             } else {
-                                "adapter binary missing or digest mismatch".into()
-                            },
-                        });
+                                "adapter_missing"
+                            })
+                            .with_param("adapter", adapter.name()),
+                        );
                     }
                 }
             }
             for svc in &services {
                 if matches!(svc.name.as_str(), "nginx" | "xray" | "nodectl-admin") {
-                    checks.push(HealthCheck {
-                        component: format!("service:{}", svc.name),
-                        ok: svc.active,
-                        summary: format!("{} ({})", svc.active_state, svc.sub_state),
-                    });
+                    checks.push(
+                        HealthCheck::new(
+                            format!("service:{}", svc.name),
+                            svc.active,
+                            format!("{} ({})", svc.active_state, svc.sub_state),
+                        )
+                        .with_check_id("service_status")
+                        .with_param("service", svc.name.clone())
+                        .with_param("active_state", svc.active_state.clone())
+                        .with_param("sub_state", svc.sub_state.clone()),
+                    );
                 }
             }
             let healthy = deployed.is_some()
@@ -2622,5 +2667,34 @@ impl DomainHttpContributor for AdminShellHttpContributor {
 
     fn openapi(&self) -> utoipa::openapi::OpenApi {
         AdminShellApiDoc::openapi()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collect_services_includes_proxy_access_when_configured() {
+        assert!(should_include_service("nginx", "not-found", false));
+        assert!(should_include_service("xray", "not-found", false));
+        assert!(should_include_service("nodectl-admin", "not-found", false));
+        assert!(should_include_service("usque-warp", "loaded", false));
+        assert!(!should_include_service("usque-warp", "not-found", false));
+        assert!(!should_include_service(
+            "nodectl-proxy-access",
+            "not-found",
+            false
+        ));
+        assert!(should_include_service(
+            "nodectl-proxy-access",
+            "not-found",
+            true
+        ));
+        assert!(should_include_service(
+            "nodectl-proxy-access",
+            "loaded",
+            false
+        ));
     }
 }

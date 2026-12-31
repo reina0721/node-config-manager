@@ -277,12 +277,15 @@ impl DeployDomain {
         }
         let mut short_bytes = [0u8; 8];
         rand::rngs::OsRng.fill_bytes(&mut short_bytes);
+        let mut master_seed_bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut master_seed_bytes);
         let mut secrets = Secrets {
             xhttp_uuid: Uuid::new_v4().to_string(),
             ws_uuid: Uuid::new_v4().to_string(),
             reality_uuid: Uuid::new_v4().to_string(),
             reality_private_key: URL_SAFE_NO_PAD.encode(priv_bytes),
             reality_short_id: hex::encode(short_bytes),
+            master_seed: Some(URL_SAFE_NO_PAD.encode(master_seed_bytes)),
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),
@@ -296,6 +299,15 @@ impl DeployDomain {
             } else {
                 config.vless = None;
             }
+        }
+
+        if config
+            .management
+            .as_ref()
+            .is_some_and(|m| m.materialized_builtins)
+        {
+            config.management = None;
+            nodectl_contracts::catalogue::materialize_legacy_v1_into_catalogue(&mut config);
         }
 
         let validated = ValidatedConfig::try_new(config.clone(), secrets)?;
@@ -910,6 +922,14 @@ impl SetupPort for DeployDomain {
             if let Some(p) = req.reality_port {
                 cfg.ports.reality = p;
             }
+            if cfg
+                .management
+                .as_ref()
+                .is_some_and(|m| m.materialized_builtins)
+            {
+                cfg.management = None;
+                nodectl_contracts::catalogue::materialize_legacy_v1_into_catalogue(&mut cfg);
+            }
             let validated = match ValidatedConfig::try_new(cfg.clone(), secrets) {
                 Ok(v) => v,
                 Err(err) => {
@@ -993,6 +1013,14 @@ impl SetupPort for DeployDomain {
             if seed.enable_vless_encryption && !plan.config.encrypted() {
                 let (mut cfg, mut secrets) = self.store.load_raw_inputs()?;
                 cfg.vless = Some(nodectl_contracts::config::Vless { encryption: true });
+                if cfg
+                    .management
+                    .as_ref()
+                    .is_some_and(|m| m.materialized_builtins)
+                {
+                    cfg.management = None;
+                    nodectl_contracts::catalogue::materialize_legacy_v1_into_catalogue(&mut cfg);
+                }
                 if let Err(err) = self
                     .ensure_vless_keys_if_needed(&cfg, &mut secrets)
                     .and_then(|()| ValidatedConfig::try_new(cfg.clone(), secrets))
@@ -1808,5 +1836,109 @@ mod tests {
             .merge_preset_defaults(&current, "nonexistent-preset")
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::NotFound);
+    }
+
+    struct MaterializedPreset;
+    impl PresetProvider for MaterializedPreset {
+        fn descriptor(&self) -> PresetDescriptor {
+            PresetDescriptor {
+                id: "mat".into(),
+                display_name: "Materialized Test Preset".into(),
+                summary: "Preset that materializes defaults during materialize()".into(),
+                default_active: true,
+                policy: SafetyPolicy::standard(),
+                wizard_defaults: self.wizard_defaults(),
+            }
+        }
+        fn wizard_defaults(&self) -> WizardDefaults {
+            FakePreset.wizard_defaults()
+        }
+        fn default_safety_policy(&self) -> SafetyPolicy {
+            SafetyPolicy::standard()
+        }
+        fn materialize(&self, seed: &PresetSeed) -> Config {
+            let mut cfg = FakePreset.materialize(seed);
+            cfg.transport.xhttp.path = "/assets/modules/0000000000000001/stream/".into();
+            cfg.transport.ws.path = "/api/events/0000000000000002/channel".into();
+            cfg.transport.reality.path = "/assets/modules/0000000000000003/stream/".into();
+            nodectl_contracts::catalogue::materialize_legacy_v1_into_catalogue(&mut cfg);
+            cfg
+        }
+    }
+
+    #[test]
+    fn fresh_setup_materialization_syncs_random_paths_custom_port_and_deferred_vless() {
+        use nodectl_contracts::catalogue::{seed_host_uuid, seed_inbound_uuid};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let net = Arc::new(FakeNetwork(DetectedHostIps {
+            ipv4: vec!["203.0.113.42".into()],
+            ipv6: vec![],
+        }));
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let dom = DeployDomain::new(
+            store.clone(),
+            vec![Arc::new(MaterializedPreset)],
+            vec![],
+            vec![],
+            Some(Arc::new(FakeKeygen { available: false })),
+            Some(net),
+            None,
+            None,
+        );
+
+        let observer = |_: &str, _: JobStepStatus, _: Option<&str>| {};
+        let res = dom
+            .execute_setup_stepwise(
+                &SetupInitRequest {
+                    domain: "example.com".into(),
+                    tls_mode: TlsBootstrapMode::ConfigOnly,
+                    reality_port: Some(9444),
+                    execute: true,
+                    ..Default::default()
+                },
+                &observer,
+            )
+            .unwrap();
+
+        let (cfg, secrets) = store.load_raw_inputs().unwrap();
+        assert!(
+            secrets
+                .master_seed
+                .as_deref()
+                .is_some_and(|s| !s.is_empty()),
+            "fresh setup must populate secrets.master_seed"
+        );
+        let m = cfg
+            .management
+            .as_ref()
+            .expect("materialized preset must populate management");
+        assert!(m.materialized_builtins);
+
+        let xh = m.inbounds.get(&seed_inbound_uuid("xhttp")).unwrap();
+        let ws = m.inbounds.get(&seed_inbound_uuid("ws")).unwrap();
+        let re = m.inbounds.get(&seed_inbound_uuid("reality")).unwrap();
+
+        assert_ne!(xh.path, "/assets/modules/0000000000000001/stream/");
+        assert_ne!(ws.path, "/api/events/0000000000000002/channel");
+        assert_ne!(re.path, "/assets/modules/0000000000000003/stream/");
+        assert_eq!(xh.path, cfg.transport.xhttp.path);
+        assert_eq!(ws.path, cfg.transport.ws.path);
+        assert_eq!(re.path, cfg.transport.reality.path);
+        assert_eq!(re.port, 9444);
+        assert_eq!(re.reality_target.as_deref(), Some("127.0.0.1:443"));
+        assert!(
+            re.reality_server_names
+                .as_ref()
+                .is_some_and(|names| names.contains(&cfg.node.reality_domain))
+        );
+        assert_eq!(xh.vless_encryption, Some(false));
+        assert_eq!(ws.vless_encryption, Some(false));
+        assert_eq!(re.vless_encryption, Some(false));
+
+        let re_host = m.hosts.get(&seed_host_uuid("reality:default")).unwrap();
+        assert_eq!(re_host.port, 9444);
+        assert_eq!(re_host.path, re.path);
+        assert_eq!(res.config.ports.reality, 9444);
     }
 }

@@ -218,11 +218,15 @@ impl HealthContributor for ShareDomain {
         if !config.distributes() {
             return Ok(Vec::new());
         }
-        Ok(vec![HealthCheck {
-            component: "share".into(),
-            ok: true,
-            summary: format!("protected /nodes/ UDS distribution configured ({SHARE_SOCKET})"),
-        }])
+        Ok(vec![
+            HealthCheck::new(
+                "share",
+                true,
+                format!("protected /nodes/ UDS distribution configured ({SHARE_SOCKET})"),
+            )
+            .with_check_id("share_uds_configured")
+            .with_param("socket", SHARE_SOCKET),
+        ])
     }
 }
 

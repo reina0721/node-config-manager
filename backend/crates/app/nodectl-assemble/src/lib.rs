@@ -265,9 +265,21 @@ impl Assembly {
                 Arc<dyn nodectl_contracts::ports::ProxyClientLookupPort>,
             > = None;
 
-            let dom = Arc::new(nodectl_dom_catalogue::CatalogueDomain::with_clients(
-                client_lookup,
-            ));
+            #[cfg(feature = "int-infra")]
+            let key_generator: Option<
+                Arc<dyn nodectl_contracts::ports::KeyGeneratorPort>,
+            > = Some(Arc::new(nodectl_int_infra::XrayKeyGenerator::new(
+                Arc::clone(&runner),
+            )));
+            #[cfg(not(feature = "int-infra"))]
+            let key_generator: Option<
+                Arc<dyn nodectl_contracts::ports::KeyGeneratorPort>,
+            > = None;
+
+            let dom = Arc::new(
+                nodectl_dom_catalogue::CatalogueDomain::with_clients(client_lookup)
+                    .with_key_generator(key_generator),
+            );
             collector.register(dom.as_ref());
             http_contributors.push(Arc::new(
                 nodectl_dom_catalogue::CatalogueHttpContributor::new(dom),
