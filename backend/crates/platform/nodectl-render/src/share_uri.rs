@@ -1,4 +1,4 @@
-use crate::client_export::render_qr_svg;
+use crate::{client_export::render_qr_svg, engine::format_host_remark};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
@@ -312,6 +312,14 @@ pub fn compile_share_uri(
             {
                 params.push(("pcs".into(), pcs.to_ascii_lowercase()));
             }
+            if eff_sec == Security::Tls
+                && let Some(ech) = &host.ech_config_list
+            {
+                params.push((
+                    "ech".into(),
+                    utf8_percent_encode(ech, URI_COMPONENT_SET).to_string(),
+                ));
+            }
 
             let net_type = transport_uri_type(target.stack.transport)?;
             params.push(("type".into(), net_type.into()));
@@ -335,6 +343,12 @@ pub fn compile_share_uri(
                         .or(target.xhttp_mode)
                         .unwrap_or(XhttpMode::Auto);
                     params.push(("mode".into(), xhttp_mode_str(mode).into()));
+                    if let Some(extra) = &host.xhttp_extra {
+                        params.push((
+                            "extra".into(),
+                            utf8_percent_encode(extra, URI_COMPONENT_SET).to_string(),
+                        ));
+                    }
                 }
                 Transport::Ws | Transport::Httpupgrade => {
                     if !eff_host_header.is_empty() {
@@ -437,6 +451,12 @@ pub fn compile_share_uri(
             if let Some(pcs) = &host.pinned_peer_cert_sha256 {
                 params.push(("pcs".into(), pcs.to_ascii_lowercase()));
             }
+            if let Some(ech) = &host.ech_config_list {
+                params.push((
+                    "ech".into(),
+                    utf8_percent_encode(ech, URI_COMPONENT_SET).to_string(),
+                ));
+            }
             let net_type = transport_uri_type(target.stack.transport)?;
             params.push(("type".into(), net_type.into()));
             match target.stack.transport {
@@ -511,6 +531,12 @@ pub fn compile_share_uri(
             if let Some(pcs) = &host.pinned_peer_cert_sha256 {
                 params.push(("pinSHA256".into(), pcs.to_ascii_lowercase()));
             }
+            if let Some(ech) = &host.ech_config_list {
+                params.push((
+                    "ech".into(),
+                    utf8_percent_encode(ech, URI_COMPONENT_SET).to_string(),
+                ));
+            }
             let query = if params.is_empty() {
                 String::new()
             } else {
@@ -562,14 +588,21 @@ pub fn compile_host_share_links(
     identity: &ShareClientIdentity,
     include_qr: bool,
 ) -> Result<Vec<CompiledShareLink>, DomainError> {
+    let target = Catalogue::resolve_inbound_target(c, &host.inbound)
+        .ok_or_else(|| DomainError::validation("host references an unknown inbound"))?;
+    let username = match identity {
+        ShareClientIdentity::NodeDefault => None,
+        ShareClientIdentity::Device { label, .. } => Some(label.as_str()),
+    };
     let multi = host.addresses.len() > 1;
     let mut out = Vec::with_capacity(host.addresses.len());
     for (idx, addr) in host.addresses.iter().enumerate() {
-        let remark = if multi {
+        let base_remark = if multi {
             format!("{}-{}", host.remark, idx + 1)
         } else {
             host.remark.clone()
         };
+        let remark = format_host_remark(c, host, &target, addr, &base_remark, username);
         out.push(compile_share_uri(
             c, s, host, addr, &remark, identity, include_qr,
         )?);
@@ -760,6 +793,7 @@ mod tests {
             expires: None,
             tunnel: None,
             tun: None,
+            sniffing: None,
         };
         let uid_vmess = "11111111-1111-4111-8111-111111111111".parse().unwrap();
         let uid_trojan = "22222222-2222-4222-8222-222222222222".parse().unwrap();
@@ -825,6 +859,10 @@ mod tests {
             reality_short_id: None,
             pinned_peer_cert_sha256: None,
             mux_enabled: None,
+            hidden: false,
+            remark_template: None,
+            xhttp_extra: None,
+            ech_config_list: None,
         };
 
         let vm = compile_host_share_links(
@@ -924,5 +962,34 @@ mod tests {
                 .uri
                 .starts_with("vless://bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb@")
         );
+    }
+
+    #[test]
+    fn share_uri_emits_xhttp_extra_ech_and_expands_remark_template() {
+        let (cfg, secrets) = golden_config_and_secrets();
+        let hosts: BTreeMap<_, _> = materialize_default_hosts(&cfg)
+            .into_iter()
+            .map(|(_, id, h)| (id, h))
+            .collect();
+        let mut h = hosts[&seed_host_uuid("xhttp:chrome")].clone();
+        h.remark_template = Some("{REMARK}-{PROTOCOL}-{USERNAME}-{PORT}".into());
+        h.xhttp_extra = Some(r#"{"noGRPCHeader":true}"#.into());
+        h.ech_config_list = Some("ech-config-v1".into());
+
+        let dev_identity = ShareClientIdentity::Device {
+            device_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
+            label: "macbook".into(),
+            transit_uuid: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(),
+        };
+        let links = compile_host_share_links(&cfg, &secrets, &h, &dev_identity, false).unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].remark, "xhttp-chrome-vless-macbook-443");
+        assert!(links[0].uri.contains("&ech=ech-config-v1"));
+        assert!(
+            links[0]
+                .uri
+                .contains("&extra=%7B%22noGRPCHeader%22%3Atrue%7D")
+        );
+        assert!(links[0].uri.ends_with("#xhttp-chrome-vless-macbook-443"));
     }
 }

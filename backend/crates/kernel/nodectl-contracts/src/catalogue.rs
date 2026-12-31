@@ -19,6 +19,22 @@ use uuid::Uuid;
 
 pub const LOCAL_NODE_ID: &str = "local";
 
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubSortMode {
+    #[default]
+    HostOrder,
+    InboundGrouped,
+}
+
+impl SubSortMode {
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::HostOrder)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Catalogue {
@@ -32,6 +48,8 @@ pub struct Catalogue {
     pub upstreams: BTreeMap<Uuid, Upstream>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub rules: BTreeMap<Uuid, Rule>,
+    #[serde(default, skip_serializing_if = "SubSortMode::is_default")]
+    pub sub_sort_mode: SubSortMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
@@ -102,6 +120,52 @@ pub enum XhttpMode {
     PacketUp,
     StreamUp,
     StreamOne,
+}
+
+impl XhttpMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::PacketUp => "packet-up",
+            Self::StreamUp => "stream-up",
+            Self::StreamOne => "stream-one",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BuiltinInboundKind {
+    Xhttp,
+    Ws,
+    Reality,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BuiltinWeightsPatch {
+    pub xhttp_weight: u8,
+    pub ws_weight: u8,
+    pub reality_weight: u8,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct BuiltinInboundPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xhttp_mode: Option<XhttpMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weights: Option<BuiltinWeightsPatch>,
+    #[serde(default)]
+    pub rotate_reality_keys: bool,
+    #[serde(default)]
+    pub rotate_client_uuid: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
@@ -451,6 +515,8 @@ pub struct Inbound {
     pub tunnel: Option<Tunnel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tun: Option<Tun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sniffing: Option<bool>,
 }
 
 impl Inbound {
@@ -674,6 +740,22 @@ pub struct Host {
     /// Optional per-Host client mux hint (`mux.enabled` in Xray / `smux.enabled` in Mihomo).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mux_enabled: Option<bool>,
+
+    /// When `true`, excludes this host from default subscription exports while still allowing explicit single-host share-link/QR inspection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+
+    /// Optional display remark template (`<= 160` chars) supporting `{REMARK}`, `{PROTOCOL}`, `{NODE}`, `{HOST}`, `{ADDRESS}`, `{PORT}`, `{USERNAME}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remark_template: Option<String>,
+
+    /// Optional raw JSON object string for Xray `xhttpSettings.extra` and Share URI `&extra=...` (`<= 2048` bytes; XHTTP transport only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xhttp_extra: Option<String>,
+
+    /// Optional TLS ECH config list (`<= 1024` non-whitespace ASCII chars; TLS security only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ech_config_list: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -759,7 +841,7 @@ pub struct Group {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
-#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CatalogueEdit {
     Inbound {
         id: Option<Uuid>,
@@ -784,6 +866,16 @@ pub enum CatalogueEdit {
     Rule {
         id: Option<Uuid>,
         value: Option<Rule>,
+    },
+    BuiltinInbound {
+        target: BuiltinInboundKind,
+        patch: BuiltinInboundPatch,
+    },
+    ReorderHosts {
+        order: Vec<Uuid>,
+    },
+    SubSortMode {
+        mode: SubSortMode,
     },
 }
 
@@ -938,8 +1030,122 @@ impl CatalogueEdit {
                 let (uid, deleted) = update(&mut management.rules, id, value)?;
                 ("rule".to_owned(), uid, deleted)
             }
+            Self::BuiltinInbound { target, patch } => {
+                if let Some(port) = patch.port {
+                    match target {
+                        BuiltinInboundKind::Xhttp | BuiltinInboundKind::Ws => {
+                            config.ports.https = port;
+                        }
+                        BuiltinInboundKind::Reality => {
+                            config.ports.reality = port;
+                        }
+                    }
+                }
+                if let Some(path) = patch.path {
+                    match target {
+                        BuiltinInboundKind::Xhttp => config.transport.xhttp.path = path,
+                        BuiltinInboundKind::Ws => config.transport.ws.path = path,
+                        BuiltinInboundKind::Reality => config.transport.reality.path = path,
+                    }
+                }
+                if let Some(mode) = patch.xhttp_mode {
+                    match target {
+                        BuiltinInboundKind::Xhttp => {
+                            config.transport.xhttp.mode = mode.as_str().to_owned();
+                        }
+                        BuiltinInboundKind::Reality => {
+                            config.transport.reality.mode = mode.as_str().to_owned();
+                        }
+                        BuiltinInboundKind::Ws => {
+                            return Err(DomainError::validation(
+                                "xhttp_mode is only valid on xhttp or reality built-in inbounds",
+                            ));
+                        }
+                    }
+                }
+                if let Some(domain) = patch.reality_domain {
+                    if target != BuiltinInboundKind::Reality {
+                        return Err(DomainError::validation(
+                            "reality_domain is only valid on reality built-in inbound",
+                        ));
+                    }
+                    config.node.reality_domain = domain;
+                }
+                if let Some(w) = patch.weights {
+                    let sum = u16::from(w.xhttp_weight)
+                        + u16::from(w.ws_weight)
+                        + u16::from(w.reality_weight);
+                    if sum != 100 {
+                        return Err(DomainError::validation("client weights must sum to 100"));
+                    }
+                    config.clients.xhttp_weight = u32::from(w.xhttp_weight);
+                    config.clients.ws_weight = u32::from(w.ws_weight);
+                    config.clients.reality_weight = u32::from(w.reality_weight);
+                }
+                if patch.rotate_reality_keys {
+                    if target != BuiltinInboundKind::Reality {
+                        return Err(DomainError::validation(
+                            "rotate_reality_keys is only valid on reality built-in inbound",
+                        ));
+                    }
+                    let (new_priv, new_sid) = generate_reality_key_and_short_id();
+                    secrets.reality_private_key = new_priv;
+                    secrets.reality_short_id = new_sid;
+                    secrets_changed = true;
+                }
+                if patch.rotate_client_uuid {
+                    let fresh = Uuid::new_v4().to_string();
+                    match target {
+                        BuiltinInboundKind::Xhttp => secrets.xhttp_uuid = fresh,
+                        BuiltinInboundKind::Ws => secrets.ws_uuid = fresh,
+                        BuiltinInboundKind::Reality => secrets.reality_uuid = fresh,
+                    }
+                    secrets_changed = true;
+                }
+                ("builtin_inbound".to_owned(), Uuid::nil(), false)
+            }
+            Self::ReorderHosts { order } => {
+                let mut seen = BTreeSet::new();
+                for hid in &order {
+                    if !seen.insert(*hid) {
+                        return Err(DomainError::validation("duplicate host id in reorder"));
+                    }
+                    if !management.hosts.contains_key(hid) {
+                        return Err(DomainError::new(
+                            ErrorCode::NotFound,
+                            "host not found in reorder",
+                        ));
+                    }
+                }
+                for (idx, hid) in order.iter().enumerate() {
+                    if let Some(host) = management.hosts.get_mut(hid) {
+                        host.order = ((idx + 1) * 10).min(u16::MAX as usize) as u16;
+                    }
+                }
+                ("reorder_hosts".to_owned(), Uuid::nil(), false)
+            }
+            Self::SubSortMode { mode } => {
+                management.sub_sort_mode = mode;
+                ("sub_sort_mode".to_owned(), Uuid::nil(), false)
+            }
         };
         Ok((kind, uid, deleted, secrets_changed))
+    }
+}
+
+fn generate_reality_key_and_short_id() -> (String, String) {
+    loop {
+        let mut seed = [0u8; 32];
+        seed[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+        seed[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+        let priv_bytes = hmac_sha256(&seed, b"nodectl-reality-private-key");
+        if priv_bytes == [0u8; 32] {
+            continue;
+        }
+        let sid_bytes = hmac_sha256(&seed, b"nodectl-reality-short-id");
+        let priv_b64 = URL_SAFE_NO_PAD.encode(priv_bytes);
+        let short_id = hex::encode(&sid_bytes[..8]);
+        return (priv_b64, short_id);
     }
 }
 
@@ -1078,6 +1284,10 @@ pub fn materialize_default_hosts(c: &Config) -> Vec<(String, Uuid, Host)> {
                 reality_short_id: None,
                 pinned_peer_cert_sha256: None,
                 mux_enabled: None,
+                hidden: false,
+                remark_template: None,
+                xhttp_extra: None,
+                ech_config_list: None,
             },
             SlotKind::Ws => Host {
                 remark: "ws".to_owned(),
@@ -1105,6 +1315,10 @@ pub fn materialize_default_hosts(c: &Config) -> Vec<(String, Uuid, Host)> {
                 reality_short_id: None,
                 pinned_peer_cert_sha256: None,
                 mux_enabled: None,
+                hidden: false,
+                remark_template: None,
+                xhttp_extra: None,
+                ech_config_list: None,
             },
             SlotKind::Reality => Host {
                 remark: "reality".to_owned(),
@@ -1132,6 +1346,10 @@ pub fn materialize_default_hosts(c: &Config) -> Vec<(String, Uuid, Host)> {
                 reality_short_id: None,
                 pinned_peer_cert_sha256: None,
                 mux_enabled: None,
+                hidden: false,
+                remark_template: None,
+                xhttp_extra: None,
+                ech_config_list: None,
             },
         };
         out.push((slot_key, det_uuid, host));
@@ -1493,6 +1711,39 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
                 ));
             }
         }
+        if let Some(tpl) = &host.remark_template
+            && (tpl.chars().count() > 160 || tpl.chars().any(char::is_control))
+        {
+            return Err(DomainError::validation("invalid host remark_template"));
+        }
+        if let Some(extra) = &host.xhttp_extra {
+            if target.stack.transport != Transport::Xhttp {
+                return Err(DomainError::validation(
+                    "xhttp_extra is only valid on xhttp transport",
+                ));
+            }
+            if extra.len() > 2048 {
+                return Err(DomainError::validation("xhttp_extra exceeds 2048 bytes"));
+            }
+            match serde_json::from_str::<Value>(extra) {
+                Ok(Value::Object(_)) => {}
+                _ => {
+                    return Err(DomainError::validation(
+                        "xhttp_extra must be a valid JSON object",
+                    ));
+                }
+            }
+        }
+        if let Some(ech) = &host.ech_config_list {
+            if eff_sec != Security::Tls {
+                return Err(DomainError::validation(
+                    "ech_config_list is only valid for TLS hosts",
+                ));
+            }
+            if ech.is_empty() || ech.len() > 1024 || !ech.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(DomainError::validation("invalid host ech_config_list"));
+            }
+        }
     }
 
     for (&id, group) in &m.groups {
@@ -1724,6 +1975,7 @@ mod tests {
                     expires: None,
                     tunnel: None,
                     tun: None,
+                    sniffing: None,
                 },
             )]),
             ..Default::default()
@@ -1817,6 +2069,7 @@ mod tests {
                     expires: None,
                     tunnel: None,
                     tun: None,
+                    sniffing: None,
                 },
             )]),
             hosts: BTreeMap::from([(
@@ -1847,6 +2100,10 @@ mod tests {
                     reality_short_id: None,
                     pinned_peer_cert_sha256: None,
                     mux_enabled: None,
+                    hidden: false,
+                    remark_template: None,
+                    xhttp_extra: None,
+                    ech_config_list: None,
                 },
             )]),
             ..Default::default()
@@ -1877,6 +2134,7 @@ mod tests {
                     expires: None,
                     tunnel: None,
                     tun: None,
+                    sniffing: None,
                 },
             )]),
             ..Default::default()
@@ -1904,10 +2162,222 @@ mod tests {
                     expires: None,
                     tunnel: None,
                     tun: None,
+                    sniffing: None,
                 },
             )]),
             ..Default::default()
         });
         assert!(validate_catalogue(&cfg2).is_err());
+    }
+
+    fn sample_secrets() -> Secrets {
+        Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn builtin_inbound_edit_updates_fields_and_rotates_reality_keys() {
+        let mut cfg = sample_cfg();
+        let mut secrets = sample_secrets();
+        let old_priv = secrets.reality_private_key.clone();
+        let old_sid = secrets.reality_short_id.clone();
+        let old_uuid = secrets.reality_uuid.clone();
+
+        let (kind, uid, deleted, secrets_changed) = CatalogueEdit::BuiltinInbound {
+            target: BuiltinInboundKind::Reality,
+            patch: BuiltinInboundPatch {
+                port: Some(9443),
+                path: Some("/assets/modules/1122334455667788/stream/".into()),
+                xhttp_mode: Some(XhttpMode::StreamOne),
+                reality_domain: Some("cdn-origin.example.com".into()),
+                weights: Some(BuiltinWeightsPatch {
+                    xhttp_weight: 70,
+                    ws_weight: 20,
+                    reality_weight: 10,
+                }),
+                rotate_reality_keys: true,
+                rotate_client_uuid: true,
+            },
+        }
+        .apply_returning_id(&mut cfg, &mut secrets)
+        .unwrap();
+
+        assert_eq!(kind, "builtin_inbound");
+        assert!(uid.is_nil());
+        assert!(!deleted);
+        assert!(secrets_changed);
+        assert_eq!(cfg.ports.reality, 9443);
+        assert_eq!(
+            cfg.transport.reality.path,
+            "/assets/modules/1122334455667788/stream/"
+        );
+        assert_eq!(cfg.node.reality_domain, "cdn-origin.example.com");
+        assert_eq!(cfg.clients.xhttp_weight, 70);
+        assert_eq!(cfg.clients.ws_weight, 20);
+        assert_eq!(cfg.clients.reality_weight, 10);
+        assert_ne!(secrets.reality_private_key, old_priv);
+        assert_ne!(secrets.reality_short_id, old_sid);
+        assert_ne!(secrets.reality_uuid, old_uuid);
+        assert_eq!(secrets.reality_short_id.len(), 16);
+        assert!(config::validate(&cfg, &secrets).is_ok());
+
+        // Reject invalid weights sum != 100
+        let err = CatalogueEdit::BuiltinInbound {
+            target: BuiltinInboundKind::Xhttp,
+            patch: BuiltinInboundPatch {
+                weights: Some(BuiltinWeightsPatch {
+                    xhttp_weight: 50,
+                    ws_weight: 20,
+                    reality_weight: 10,
+                }),
+                ..Default::default()
+            },
+        }
+        .apply(&mut cfg, &mut secrets)
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ValidationFailed);
+
+        // Reject rotate_reality_keys on non-reality target
+        assert!(
+            CatalogueEdit::BuiltinInbound {
+                target: BuiltinInboundKind::Ws,
+                patch: BuiltinInboundPatch {
+                    rotate_reality_keys: true,
+                    ..Default::default()
+                },
+            }
+            .apply(&mut cfg, &mut secrets)
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn reorder_hosts_and_sub_sort_mode_edits_work_and_validate() {
+        let mut cfg = sample_cfg();
+        let mut secrets = sample_secrets();
+        seed_default_hosts(&mut cfg, false);
+
+        let h_a = seed_host_uuid("xhttp:chrome");
+        let h_b = seed_host_uuid("ws:default");
+        let h_c = seed_host_uuid("reality:default");
+
+        CatalogueEdit::ReorderHosts {
+            order: vec![h_c, h_b, h_a],
+        }
+        .apply(&mut cfg, &mut secrets)
+        .unwrap();
+
+        let hosts = &cfg.management.as_ref().unwrap().hosts;
+        assert_eq!(hosts[&h_c].order, 10);
+        assert_eq!(hosts[&h_b].order, 20);
+        assert_eq!(hosts[&h_a].order, 30);
+
+        // Duplicate host UUID rejected
+        assert!(
+            CatalogueEdit::ReorderHosts {
+                order: vec![h_a, h_a],
+            }
+            .apply(&mut cfg, &mut secrets)
+            .is_err()
+        );
+
+        // Unknown host UUID rejected
+        assert!(
+            CatalogueEdit::ReorderHosts {
+                order: vec![Uuid::new_v4()],
+            }
+            .apply(&mut cfg, &mut secrets)
+            .is_err()
+        );
+
+        // SubSortMode edit
+        CatalogueEdit::SubSortMode {
+            mode: SubSortMode::InboundGrouped,
+        }
+        .apply(&mut cfg, &mut secrets)
+        .unwrap();
+        assert_eq!(
+            cfg.management.as_ref().unwrap().sub_sort_mode,
+            SubSortMode::InboundGrouped
+        );
+    }
+
+    #[test]
+    fn validate_catalogue_enforces_xhttp_extra_ech_and_remark_template_rules() {
+        let mut cfg = sample_cfg();
+        seed_default_hosts(&mut cfg, false);
+        let xhttp_id = seed_host_uuid("xhttp:chrome");
+        let ws_id = seed_host_uuid("ws:default");
+        let reality_id = seed_host_uuid("reality:default");
+
+        // Valid xhttp_extra, ech_config_list, remark_template
+        {
+            let h = cfg
+                .management
+                .as_mut()
+                .unwrap()
+                .hosts
+                .get_mut(&xhttp_id)
+                .unwrap();
+            h.remark_template = Some("[{PROTOCOL}] {REMARK}@{NODE}:{PORT}".into());
+            h.xhttp_extra = Some(r#"{"scMaxEachPostBytes":1000000,"noGRPCHeader":true}"#.into());
+            h.ech_config_list = Some("cloudflare-ech.com+https://1.1.1.1/dns-query".into());
+        }
+        validate_catalogue(&cfg).expect("valid xhttp_extra, ech_config_list, remark_template");
+
+        // Reject non-object JSON in xhttp_extra
+        let mut bad_json = cfg.clone();
+        bad_json
+            .management
+            .as_mut()
+            .unwrap()
+            .hosts
+            .get_mut(&xhttp_id)
+            .unwrap()
+            .xhttp_extra = Some("[1,2,3]".into());
+        assert!(validate_catalogue(&bad_json).is_err());
+
+        // Reject xhttp_extra on WS transport
+        let mut bad_transport = cfg.clone();
+        bad_transport
+            .management
+            .as_mut()
+            .unwrap()
+            .hosts
+            .get_mut(&ws_id)
+            .unwrap()
+            .xhttp_extra = Some(r#"{"a":1}"#.into());
+        assert!(validate_catalogue(&bad_transport).is_err());
+
+        // Reject ech_config_list on REALITY
+        let mut bad_ech = cfg.clone();
+        bad_ech
+            .management
+            .as_mut()
+            .unwrap()
+            .hosts
+            .get_mut(&reality_id)
+            .unwrap()
+            .ech_config_list = Some("ech-cfg".into());
+        assert!(validate_catalogue(&bad_ech).is_err());
+
+        // Reject control chars in remark_template
+        let mut bad_tpl = cfg.clone();
+        bad_tpl
+            .management
+            .as_mut()
+            .unwrap()
+            .hosts
+            .get_mut(&xhttp_id)
+            .unwrap()
+            .remark_template = Some("bad\nremark".into());
+        assert!(validate_catalogue(&bad_tpl).is_err());
     }
 }

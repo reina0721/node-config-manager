@@ -128,6 +128,7 @@ impl RenderContributor for CatalogueDomain {
             return Ok(());
         };
         let secrets = ctx.validated.secrets();
+        let stats_enabled = nodectl_render::xray_stats_enabled(ctx.template_version);
         let inbounds = xray_json["inbounds"].as_array_mut();
         let Some(inbounds) = inbounds else {
             return Ok(());
@@ -145,10 +146,17 @@ impl RenderContributor for CatalogueDomain {
             }
             let tag = format!("managed-{}", id.simple());
             let settings = match ib.protocol {
-                Protocol::Vless => json!({
-                    "clients": [{ "id": derive_inbound_uuid(secrets, *id).to_string() }],
-                    "decryption": "none"
-                }),
+                Protocol::Vless => {
+                    let mut client = json!({ "id": derive_inbound_uuid(secrets, *id).to_string() });
+                    if stats_enabled {
+                        client["email"] = json!(format!("node-default:{tag}"));
+                        client["level"] = json!(0);
+                    }
+                    json!({
+                        "clients": [client],
+                        "decryption": "none"
+                    })
+                }
                 Protocol::Vmess => {
                     json!({ "id": derive_inbound_uuid(secrets, *id).to_string() })
                 }
@@ -185,6 +193,12 @@ impl RenderContributor for CatalogueDomain {
                 }
                 Listener::Fallback | Listener::Namespace => {}
             }
+            if stats_enabled && ib.sniffing != Some(false) {
+                node["sniffing"] = json!({
+                    "enabled": true,
+                    "destOverride": ["http", "tls", "quic"]
+                });
+            }
             inbounds.push(node);
         }
         Ok(())
@@ -214,5 +228,193 @@ impl DomainModule for CatalogueDomain {
 
     fn lifecycle(&self) -> Option<Arc<dyn LifecycleContributor>> {
         Some(Arc::new(self.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodectl_contracts::{
+        ValidatedConfig,
+        catalogue::{Catalogue, Inbound, Security, SubSortMode},
+        config::{
+            Clients, Node, Ports, Reality, Runtime, Tls, Transport as CfgTransport, Warp, Website,
+            Ws, Xhttp,
+        },
+    };
+    use std::collections::BTreeMap;
+
+    fn sample_validated_with_managed_inbounds() -> ValidatedConfig {
+        let mut fp = BTreeMap::new();
+        fp.insert("chrome".into(), 5);
+        let ib_default_sniff = "11111111-1111-4111-8111-111111111111".parse().unwrap();
+        let ib_no_sniff = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+        let mut cat = Catalogue {
+            sub_sort_mode: SubSortMode::InboundGrouped,
+            ..Default::default()
+        };
+        cat.inbounds.insert(
+            ib_default_sniff,
+            Inbound {
+                remark: "vless-managed".into(),
+                protocol: Protocol::Vless,
+                path: "/assets/custom/stream/".into(),
+                port: 0,
+                enabled: true,
+                transport: Some(Transport::Xhttp),
+                security: Some(Security::Tls),
+                listener: Some(Listener::SharedHttps),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+            },
+        );
+        cat.inbounds.insert(
+            ib_no_sniff,
+            Inbound {
+                remark: "trojan-no-sniff".into(),
+                protocol: Protocol::Trojan,
+                path: String::new(),
+                port: 10443,
+                enabled: true,
+                transport: Some(Transport::Raw),
+                security: Some(Security::Tls),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: Some(false),
+            },
+        );
+        let cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec![],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: fp,
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: Some(cat),
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+        };
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: BTreeMap::new(),
+        };
+        ValidatedConfig::try_new(cfg, secrets).unwrap()
+    }
+
+    #[test]
+    fn contribute_xray_preserves_v5_parity_and_enables_v6_stats_and_sniffing() {
+        let validated = sample_validated_with_managed_inbounds();
+        let domain = Arc::new(CatalogueDomain::new());
+        let contributors: Vec<Arc<dyn RenderContributor>> = vec![domain];
+
+        let v5 = nodectl_render::render_xray(&validated, &contributors, "5").unwrap();
+        let v5_inbounds = v5["inbounds"].as_array().unwrap();
+        let v5_vless = v5_inbounds
+            .iter()
+            .find(|ib| ib["tag"] == "managed-11111111111141118111111111111111")
+            .unwrap();
+        assert!(v5_vless.get("sniffing").is_none());
+        assert!(v5_vless["settings"]["clients"][0].get("email").is_none());
+
+        let v6 = nodectl_render::render_xray(&validated, &contributors, "6").unwrap();
+        let v6_inbounds = v6["inbounds"].as_array().unwrap();
+        let v6_vless = v6_inbounds
+            .iter()
+            .find(|ib| ib["tag"] == "managed-11111111111141118111111111111111")
+            .unwrap();
+        assert_eq!(
+            v6_vless["settings"]["clients"][0]["email"],
+            "node-default:managed-11111111111141118111111111111111"
+        );
+        assert_eq!(v6_vless["settings"]["clients"][0]["level"], 0);
+        assert_eq!(
+            v6_vless["sniffing"],
+            json!({ "enabled": true, "destOverride": ["http", "tls", "quic"] })
+        );
+
+        let v6_no_sniff = v6_inbounds
+            .iter()
+            .find(|ib| ib["tag"] == "managed-22222222222242228222222222222222")
+            .unwrap();
+        assert!(
+            v6_no_sniff.get("sniffing").is_none(),
+            "managed inbound with sniffing=Some(false) must omit sniffing"
+        );
     }
 }

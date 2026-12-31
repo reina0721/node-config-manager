@@ -21,8 +21,9 @@ use nodectl_contracts::{
         ApiErrorResponse, ConfigPreviewResponse, FleetCopyPreviewRequest, GenericPayloadResponse,
     },
     catalogue::{
-        ALLOWED_ALPNS, ALLOWED_FINGERPRINTS, Catalogue, Host, HostSecurity, Protocol,
-        REALITY_FINGERPRINTS, Transport, materialize_default_hosts, seed_default_hosts,
+        ALLOWED_ALPNS, ALLOWED_FINGERPRINTS, BuiltinInboundKind, BuiltinInboundPatch,
+        BuiltinWeightsPatch, Catalogue, Host, HostSecurity, Protocol, REALITY_FINGERPRINTS,
+        SubSortMode, Transport, materialize_default_hosts, seed_default_hosts,
     },
     evaluate_mutation,
 };
@@ -301,6 +302,12 @@ fn build_overview(http: &HttpRuntime) -> Result<CatalogueOverviewResponse, Domai
     let mut builtin_inbounds = Vec::with_capacity(3);
     for (id, weight_percent) in builtin_defs {
         if let Some(spec) = Catalogue::resolve_inbound_target(&cfg, id) {
+            let xhttp_mode = match id {
+                "xhttp" => Some(cfg.transport.xhttp.mode.clone()),
+                "reality" => Some(cfg.transport.reality.mode.clone()),
+                _ => None,
+            };
+            let is_reality = id == "reality";
             builtin_inbounds.push(BuiltinInboundView {
                 id: spec.id,
                 remark: spec.remark,
@@ -313,7 +320,11 @@ fn build_overview(http: &HttpRuntime) -> Result<CatalogueOverviewResponse, Domai
                 sni: spec.default_sni,
                 weight_percent,
                 vless_encryption: spec.vless_encryption,
-                xhttp_mode: spec.xhttp_mode,
+                xhttp_mode,
+                reality_domain: is_reality.then(|| cfg.node.reality_domain.clone()),
+                reality_public_key: is_reality.then(|| secrets.public_key().ok()).flatten(),
+                reality_short_id: is_reality.then(|| secrets.reality_short_id.clone()),
+                sniffing: true,
             });
         }
     }
@@ -589,24 +600,30 @@ async fn exec_share_links(state: DomainState<CatalogueDomain>, req: ShareLinksRe
                 }
             };
 
-            let raw_hosts: Vec<(Option<Uuid>, Host)> =
-                if let Some(m) = cfg.management.as_ref().filter(|m| !m.hosts.is_empty()) {
-                    let mut list: Vec<(Uuid, &Host)> = m
-                        .hosts
-                        .iter()
-                        .filter(|(id, h)| h.enabled || explicit_host_filter.contains(id))
-                        .map(|(id, h)| (*id, h))
-                        .collect();
-                    list.sort_by_key(|(id, h)| (h.order, *id));
-                    list.into_iter()
-                        .map(|(id, h)| (Some(id), h.clone()))
-                        .collect()
-                } else {
-                    materialize_default_hosts(cfg)
-                        .into_iter()
-                        .map(|(_, _, h)| (None, h))
-                        .collect()
-                };
+            let raw_hosts: Vec<(Option<Uuid>, Host)> = if let Some(m) =
+                cfg.management.as_ref().filter(|m| !m.hosts.is_empty())
+            {
+                let mut list: Vec<(Uuid, &Host)> = m
+                    .hosts
+                    .iter()
+                    .filter(|(id, h)| (h.enabled && !h.hidden) || explicit_host_filter.contains(id))
+                    .map(|(id, h)| (*id, h))
+                    .collect();
+                match m.sub_sort_mode {
+                    SubSortMode::HostOrder => list.sort_by_key(|(id, h)| (h.order, *id)),
+                    SubSortMode::InboundGrouped => {
+                        list.sort_by_key(|(id, h)| (h.inbound.as_str(), h.order, *id));
+                    }
+                }
+                list.into_iter()
+                    .map(|(id, h)| (Some(id), h.clone()))
+                    .collect()
+            } else {
+                materialize_default_hosts(cfg)
+                    .into_iter()
+                    .map(|(_, _, h)| (None, h))
+                    .collect()
+            };
 
             let device_scoped = matches!(identity, ShareClientIdentity::Device { .. });
             let selected_hosts: Vec<(Option<Uuid>, Host)> = raw_hosts
@@ -1139,6 +1156,10 @@ async fn handle_clients_export(
         handle_clients_export,
     ),
     components(schemas(
+        BuiltinInboundKind,
+        BuiltinInboundPatch,
+        BuiltinWeightsPatch,
+        SubSortMode,
         BuiltinInboundView,
         BuiltinOutboundView,
         SwrrSlotShare,
