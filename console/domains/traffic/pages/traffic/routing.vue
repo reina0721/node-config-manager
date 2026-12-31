@@ -308,7 +308,7 @@ const columns = computed<DkTableColumn<RuleRow>[]>(() => [
   { key: 'matchers', label: t('traffic.routing.colMatchers'), minWidth: '210px' },
   { key: 'outbound', label: t('traffic.routing.colOutbound'), width: '148px' },
   { key: 'enabled', label: t('traffic.routing.colEnabled'), width: '76px' },
-  { key: 'actions', label: t('traffic.routing.colActions'), width: '116px', align: 'right' },
+  { key: 'actions', label: t('traffic.routing.colActions'), width: '116px', align: 'right', sticky: 'right' },
 ])
 
 // Drawer state

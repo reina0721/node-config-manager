@@ -193,7 +193,7 @@ const columns = computed<DkTableColumn<UpstreamRow>[]>(() => [
   { key: 'traffic', label: t('traffic.egress.colTraffic'), width: '132px' },
   { key: 'probe', label: t('traffic.egress.colProbe'), width: '136px' },
   { key: 'enabled', label: t('traffic.egress.colEnabled'), width: '72px' },
-  { key: 'actions', label: t('traffic.egress.colActions'), width: '88px', align: 'right' },
+  { key: 'actions', label: t('traffic.egress.colActions'), width: '88px', align: 'right', sticky: 'right' },
 ])
 
 // Editor drawer state

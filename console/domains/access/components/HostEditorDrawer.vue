@@ -140,7 +140,8 @@ const targetInbounds = computed<TargetInboundMeta[]>(() => {
     const listener: Listener = ib.listener ?? cap?.listener ?? 'dedicated'
     const defaultPort = listener === 'shared-https' ? 443 : (ib.port || 0)
     const portSuffix = listener === 'shared-https' ? ':443' : (ib.port ? `:${ib.port}` : '')
-    const defaultSni = sec === 'reality' ? props.overview.reality_domain : sec === 'tls' ? props.overview.domain : ''
+    const effSec: Security = listener === 'shared-https' ? 'tls' : sec
+    const defaultSni = effSec === 'reality' ? props.overview.reality_domain : effSec === 'tls' ? props.overview.domain : ''
     list.push({
       id,
       label: `${ib.remark} (${ib.protocol.toUpperCase()} · ${tr}${portSuffix ? ` · ${portSuffix}` : ''})`,
@@ -212,6 +213,7 @@ const securityOptions = computed<DkSegmentOption[]>(() => {
 
 const effectiveSecurity = computed<Security>(() => {
   if (security.value === 'same') {
+    if (selectedTarget.value?.listener === 'shared-https') return 'tls'
     return selectedTarget.value?.security ?? 'none'
   }
   return security.value
@@ -235,7 +237,7 @@ const alpnChoices = computed(() => props.capabilities?.alpns ?? ['h3', 'h2', 'ht
 
 const supportsHostHeader = computed(() => {
   const tr = selectedTarget.value?.transport
-  return tr === 'xhttp' || tr === 'ws' || tr === 'httpupgrade' || tr === 'raw'
+  return tr === 'xhttp' || tr === 'ws' || tr === 'httpupgrade' || tr === 'raw' || tr === 'grpc'
 })
 
 const supportsPath = computed(() => {
@@ -335,6 +337,8 @@ function resetFromProps() {
   submitted.value = false
   dryRunResult.value = null
   validationBanner.value = null
+  addressInputRef.value?.reset()
+  tagsInputRef.value?.reset()
 
   const h = props.initialHost
   if (h) {
@@ -449,7 +453,12 @@ function validateBeforeSubmit(): boolean {
     validationBanner.value = t('access.hosts.errRemarkRequired')
     return false
   }
-  if (!addrCommitted || addresses.value.length === 0) {
+  if (!addrCommitted) {
+    activeTab.value = 'basic'
+    validationBanner.value = t('access.hosts.errInvalidAddress')
+    return false
+  }
+  if (addresses.value.length === 0) {
     activeTab.value = 'basic'
     validationBanner.value = t('access.hosts.errAddressesRequired')
     return false

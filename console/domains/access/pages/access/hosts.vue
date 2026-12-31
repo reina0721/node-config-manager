@@ -99,9 +99,9 @@ function resolveInboundMeta(inboundRef: string): { label: string; security: Secu
         && (!custom.transport || c.transport === custom.transport)
         && (!custom.listener || c.listener === custom.listener),
     )
-    const sec: Security = custom.security
-      ?? cap?.security
-      ?? (custom.listener === 'shared-https' ? 'tls' : 'none')
+    const sec: Security = custom.listener === 'shared-https'
+      ? 'tls'
+      : (custom.security ?? cap?.security ?? 'none')
     const port = custom.listener === 'shared-https' ? 443 : (custom.port || 0)
     return {
       label: custom.remark,

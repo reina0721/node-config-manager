@@ -307,7 +307,9 @@ const parentRows = computed<UnifiedInboundTableRow[]>(() => {
       ? `:443 · ${ib.path || '/'}`
       : ib.port > 0
         ? `${listenPrefix}${ib.port}${ib.path ? ` · ${ib.path}` : ''}`
-        : (ib.path || '-')
+        : ib.uds_socket
+          ? `${ib.uds_socket}${ib.path ? ` · ${ib.path}` : ''}`
+          : (ib.path || '-')
     const traffic = resolveTrafficCounter(id, ib)
     const mounted = hostEntries.filter(h => h.host.inbound === id)
     const isMultiUser = MULTI_USER_PROTOCOLS.has(ib.protocol)

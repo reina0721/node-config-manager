@@ -287,7 +287,12 @@ function focus() {
   void fieldRef.value?.focus()
 }
 
-defineExpose({ commitPending, focus })
+function reset() {
+  draft.value = ''
+  localError.value = null
+}
+
+defineExpose({ commitPending, focus, reset })
 </script>
 
 <template>

@@ -174,7 +174,7 @@ const congestionOptions = computed<DkSelectOption[]>(() => [
         <DkField
           v-model="sockopt.trusted_x_forwarded_for"
           :label="t('access.inbounds.sockoptTrustedXffLabel')"
-          placeholder="127.0.0.1, ::1"
+          placeholder="CF-Connecting-IP, X-Forwarded-For"
         />
 
         <div class="nc-grid-2">
