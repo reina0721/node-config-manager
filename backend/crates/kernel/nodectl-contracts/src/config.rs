@@ -336,6 +336,20 @@ impl Default for XrayRuntimeConfig {
     }
 }
 
+fn valid_go_duration(s: &str) -> bool {
+    let Some(digits) = s
+        .strip_suffix("ms")
+        .or_else(|| s.strip_suffix('s'))
+        .or_else(|| s.strip_suffix('m'))
+        .or_else(|| s.strip_suffix('h'))
+    else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && digits.parse::<u64>().is_ok_and(|v| v > 0)
+}
+
 pub fn validate_xray_runtime(c: &Config) -> Result<(), DomainError> {
     let Some(xray) = &c.xray else {
         return Ok(());
@@ -354,6 +368,14 @@ pub fn validate_xray_runtime(c: &Config) -> Result<(), DomainError> {
             }
         }
     }
+    if let Some(policy) = &xray.policy
+        && let Some(buf) = policy.buffer_size
+        && buf > 65536
+    {
+        return Err(DomainError::validation(
+            "xray.policy.buffer_size must be <= 65536 KB",
+        ));
+    }
     if let Some(fakedns) = &xray.fakedns {
         if fakedns.pools.len() > 8 {
             return Err(DomainError::validation(
@@ -362,14 +384,28 @@ pub fn validate_xray_runtime(c: &Config) -> Result<(), DomainError> {
         }
         for pool in &fakedns.pools {
             let trimmed = pool.ip_pool.trim();
-            if !trimmed.contains('/') || crate::egress::read_cidr(trimmed).is_none() {
+            let Some((addr, prefix)) = trimmed
+                .contains('/')
+                .then(|| crate::egress::read_cidr(trimmed))
+                .flatten()
+            else {
                 return Err(DomainError::validation(
                     "xray.fakedns pool ip_pool must be a valid CIDR",
                 ));
-            }
-            if pool.pool_size == 0 {
+            };
+            let max_pool_size: u64 = match addr {
+                IpAddr::V4(_) => (1u64 << (32 - prefix)).min(65535),
+                IpAddr::V6(_) => {
+                    if prefix >= 112 {
+                        (1u64 << (128 - prefix)).min(65535)
+                    } else {
+                        65535
+                    }
+                }
+            };
+            if pool.pool_size == 0 || u64::from(pool.pool_size) > max_pool_size {
                 return Err(DomainError::validation(
-                    "xray.fakedns pool_size must be nonzero",
+                    "xray.fakedns pool_size must be in 1..=65535 and within CIDR capacity",
                 ));
             }
         }
@@ -391,12 +427,7 @@ pub fn validate_xray_runtime(c: &Config) -> Result<(), DomainError> {
         }
         if let Some(iv) = &obs.probe_interval {
             let trimmed = iv.trim();
-            if !trimmed.is_empty()
-                && (trimmed.len() > 32
-                    || trimmed
-                        .chars()
-                        .any(|ch| ch.is_whitespace() || ch.is_control()))
-            {
+            if !trimmed.is_empty() && (trimmed.len() > 32 || !valid_go_duration(trimmed)) {
                 return Err(DomainError::validation(
                     "invalid xray.observatory.probe_interval",
                 ));

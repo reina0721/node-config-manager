@@ -270,7 +270,7 @@ pub fn render_xray(
                 .iter()
                 .map(|p| {
                     json!({
-                        "ipPool": p.ip_pool,
+                        "ipPool": p.ip_pool.trim(),
                         "poolSize": p.pool_size
                     })
                 })
@@ -388,7 +388,29 @@ pub fn render_xray(
         {
             obj.remove("stats");
             obj.remove("api");
-            obj.remove("policy");
+            let has_level0_policy = xray_cfg.policy.as_ref().is_some_and(|p| {
+                p.handshake.is_some()
+                    || p.conn_idle.is_some()
+                    || p.uplink_only.is_some()
+                    || p.downlink_only.is_some()
+                    || p.buffer_size.is_some()
+            });
+            if has_level0_policy {
+                if let Some(pol_obj) = obj.get_mut("policy").and_then(Value::as_object_mut) {
+                    pol_obj.remove("system");
+                    if let Some(lvl0) = pol_obj
+                        .get_mut("levels")
+                        .and_then(|v| v.get_mut("0"))
+                        .and_then(Value::as_object_mut)
+                    {
+                        lvl0.remove("statsUserUplink");
+                        lvl0.remove("statsUserDownlink");
+                        lvl0.remove("statsUserOnline");
+                    }
+                }
+            } else {
+                obj.remove("policy");
+            }
         }
         if rendered["routing"].is_object() {
             rendered["routing"]["domainStrategy"] = json!(xray_cfg.domain_strategy.as_str());
@@ -2347,5 +2369,150 @@ mod tests {
             rendered["dns"]["servers"][1]["unexpectedIPs"],
             json!(["geoip:cn"])
         );
+    }
+
+    #[test]
+    fn stats_disabled_preserves_level0_policy_and_omits_stats_fields() {
+        use nodectl_contracts::config::{
+            XrayFakeDnsConfig, XrayFakeDnsPool, XrayObservatoryConfig, XrayPolicyConfig,
+            XrayRuntimeConfig,
+        };
+
+        let base_cfg = sample_generic_config();
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
+            vless: None,
+            upstreams: Default::default(),
+            inbounds: Default::default(),
+        };
+
+        // 1. stats_enabled: false + policy.conn_idle: Some(120) keeps policy.levels["0"]["connIdle"]
+        //    while omitting stats, api, policy.system, and statsUser* flags.
+        let mut cfg = base_cfg.clone();
+        cfg.xray = Some(XrayRuntimeConfig {
+            stats_enabled: false,
+            policy: Some(XrayPolicyConfig {
+                conn_idle: Some(120),
+                ..Default::default()
+            }),
+            fakedns: Some(XrayFakeDnsConfig {
+                enabled: true,
+                pools: vec![XrayFakeDnsPool {
+                    ip_pool: " 198.18.0.0/15 ".into(),
+                    pool_size: 256,
+                }],
+            }),
+            ..Default::default()
+        });
+        let val = ValidatedConfig::try_new(cfg, secrets.clone()).unwrap();
+        let rendered = render_xray(&val, &[], "8").unwrap();
+        assert!(rendered.get("stats").is_none());
+        assert!(rendered.get("api").is_none());
+        assert!(rendered["policy"].get("system").is_none());
+        assert_eq!(rendered["policy"]["levels"]["0"]["connIdle"], 120);
+        assert!(
+            rendered["policy"]["levels"]["0"]
+                .get("statsUserUplink")
+                .is_none()
+        );
+        assert!(
+            rendered["policy"]["levels"]["0"]
+                .get("statsUserDownlink")
+                .is_none()
+        );
+        assert!(
+            rendered["policy"]["levels"]["0"]
+                .get("statsUserOnline")
+                .is_none()
+        );
+        assert_eq!(rendered["fakedns"][0]["ipPool"], "198.18.0.0/15");
+
+        // 2. stats_enabled: false + policy: None removes policy entirely.
+        let mut cfg_no_pol = base_cfg.clone();
+        cfg_no_pol.xray = Some(XrayRuntimeConfig {
+            stats_enabled: false,
+            policy: None,
+            ..Default::default()
+        });
+        let val_no_pol = ValidatedConfig::try_new(cfg_no_pol, secrets.clone()).unwrap();
+        let rendered_no_pol = render_xray(&val_no_pol, &[], "8").unwrap();
+        assert!(rendered_no_pol.get("stats").is_none());
+        assert!(rendered_no_pol.get("api").is_none());
+        assert!(rendered_no_pol.get("policy").is_none());
+
+        // 3. Negative controls for P2 #1, #2, #3:
+        // pool_size exceeding CIDR capacity (/24 -> max 256)
+        let mut bad_pool_cap = base_cfg.clone();
+        bad_pool_cap.xray = Some(XrayRuntimeConfig {
+            fakedns: Some(XrayFakeDnsConfig {
+                enabled: true,
+                pools: vec![XrayFakeDnsPool {
+                    ip_pool: "198.18.0.0/24".into(),
+                    pool_size: 257,
+                }],
+            }),
+            ..Default::default()
+        });
+        assert!(ValidatedConfig::try_new(bad_pool_cap, secrets.clone()).is_err());
+
+        // pool_size exceeding 65535
+        let mut bad_pool_max = base_cfg.clone();
+        bad_pool_max.xray = Some(XrayRuntimeConfig {
+            fakedns: Some(XrayFakeDnsConfig {
+                enabled: true,
+                pools: vec![XrayFakeDnsPool {
+                    ip_pool: "198.18.0.0/15".into(),
+                    pool_size: 65536,
+                }],
+            }),
+            ..Default::default()
+        });
+        assert!(ValidatedConfig::try_new(bad_pool_max, secrets.clone()).is_err());
+
+        // buffer_size > 65536
+        let mut bad_buf = base_cfg.clone();
+        bad_buf.xray = Some(XrayRuntimeConfig {
+            policy: Some(XrayPolicyConfig {
+                buffer_size: Some(65537),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!(ValidatedConfig::try_new(bad_buf, secrets.clone()).is_err());
+
+        // invalid Go duration in probe_interval
+        for bad_iv in ["0s", "0ms", "30", "30d", "-5s", "abc", "1.5s"] {
+            let mut bad_obs = base_cfg.clone();
+            bad_obs.xray = Some(XrayRuntimeConfig {
+                observatory: Some(XrayObservatoryConfig {
+                    probe_interval: Some(bad_iv.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            assert!(
+                ValidatedConfig::try_new(bad_obs, secrets.clone()).is_err(),
+                "probe_interval `{bad_iv}` must be rejected"
+            );
+        }
+        for good_iv in ["500ms", "30s", "5m", "1h"] {
+            let mut good_obs = base_cfg.clone();
+            good_obs.xray = Some(XrayRuntimeConfig {
+                observatory: Some(XrayObservatoryConfig {
+                    probe_interval: Some(good_iv.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            assert!(
+                ValidatedConfig::try_new(good_obs, secrets.clone()).is_ok(),
+                "probe_interval `{good_iv}` must be accepted"
+            );
+        }
     }
 }

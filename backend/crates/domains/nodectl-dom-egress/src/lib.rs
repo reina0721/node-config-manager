@@ -2261,6 +2261,18 @@ mod tests {
             .reality_mldsa65_verify = Some("A".repeat(43));
         assert!(ValidatedConfig::try_new(bad_mldsa, secrets.clone()).is_err());
 
+        // Negative control: unknown balancer_tag must fail validation
+        let mut bad_btag = cfg.clone();
+        bad_btag
+            .management
+            .as_mut()
+            .unwrap()
+            .rules
+            .get_mut(&rule_id)
+            .unwrap()
+            .balancer_tag = Some("balancer-nonexistent".into());
+        assert!(ValidatedConfig::try_new(bad_btag, secrets.clone()).is_err());
+
         // Route matcher evaluates source_ip, source_port, user
         let m_hit = EgressDomain::match_route(
             &cfg,
