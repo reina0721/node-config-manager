@@ -65,4 +65,12 @@ Do NOT blindly copy these legacy fields from old panels; reject with structured 
 
 ## 3. Wave Execution & Live Dual-Panel QA Log
 - **Phase 1 Recon**: COMPLETED (4-way parallel: 5-agent `run_workflow` codebase inventory + real `3x-ui v3.9.0` browser recon + live `nodectl v0.34.0` browser recon + `Carbon Medium` `Xray-core v26.12.22`/`3x-ui`/`Stalwart` primary-source audit).
-- **Wave F (`v0.35.0`)**: Architecting contracts & capability matrix...
+- **Wave F (`v0.35.0`, `6c43e52`) — COMPLETED, AUDITED & LIVE VERIFIED**:
+  - Backend Stage 0 (`13a6446`) + Stage 1 (`57fe712`) + `rust-arch-auditor` P0/P1/P2 fixes (`fb217ac`, 2 P0s + 5 P1s caught & resolved: `mkcp-aes128gcm`/`header-*`, non-stream `streamSettings` omission, `ech_server_keys` moved to `Secrets`, `fallback.dest`/`hy2_masquerade` hardening, `singbox_config_doc_for_client` filter, WireGuard distinct client IP + auto-registered peer, `hy2_udphop` on client exporters).
+  - Console Layout Fixes (`c10f916`) + Capability-Driven 6-Tab Inbound Editor (`5502fec`) + `console-craft-reviewer` P1/P2 fixes (`6a94b39`).
+  - **Live VPS Upgrade (`v0.34.0 -> v0.35.0`) & Adversarial QA**: Cosign OIDC upgrade PASS; all 15 protocols, 6 transports, `Sockopt`, `Sniffing`, `ML-DSA-65` keygen HTTP 200, and all 4 viewport layout fixes VERIFIED LIVE; caught 4 bare-metal/upstream bugs (`xray tls ech` 2-line stdout format, `http`/`mixed` needing `Security::None`, `domain_cert_dir` `0700` causing `xray.service` `permission denied`, and long keygen label vertical wrap) -> all 4 fixed in `00c4325`.
+- **Wave G (`v0.36.0`, `b95ae59`) — COMPLETED, AUDITED & BUILDING FOR FINAL LIVE DUAL-PANEL QA**:
+  - Backend G0 (`2aa5f53`) + `rust-arch-auditor` P1/P2 fixes (`0eb2279`): Global Xray `Log`/`Policy`/`FakeDNS`/`DNS`/`Observatory`, Outbounds `allowInsecure` removed + `pcs`/`vcn`/REALITY/`sockopt`/`settings.multiplex`/WireGuard, Routing `source_ips`/`source_ports`/`users`/`balancer_tag`, `distribution.enabled` policy allowlist, `subscription_access`, `cn_warp_defaults`, `MAX_COMMIT_EDITS = 128`.
+  - Console G1 (`dbd1b61`) + G2 (`fe56c7d`) + G3 (`64fb80c`) + `console-craft-reviewer` P0/P1/P2 fixes (`a12501a`) + Live QA Hotfixes (`00c4325`).
+  - Durable skill codified in `.agents/skills/proxy-panel-resource-modeling/SKILL.md`.
+  - Pending: `v0.36.0` live VPS upgrade & final adversarial dual-panel QA (`3x-ui` vs `nodectl v0.36.0`).

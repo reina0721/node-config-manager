@@ -77,4 +77,8 @@ disable-slash-command: true
 ## 单端口快捷建站与跨模块协同
 
 - **正交落盘与一步建站兼顾**：拆分 `Inbound` 与 `Host` 解开了多入口复用耦合；针对“仅需新建一个公网直连端口（如 `8443` REALITY）”的高频单步场景，在入站编辑器 `Basic` 分页提供“同步创建同名默认 `Host`（`security = same`）”原子快捷开关，使底层继续落盘正交分离的 `Inbound` 与 `Host` 记录，表层操作保持一步闭环。
+- **后端单一权威 `ProtocolCapabilityMatrix` 与上游一手版本演进防漂移**：
+  - 所有协议支持的传输层、按传输层约束的安全层（例如 `Xray-core v26` 严格限定 `REALITY` 仅允许 `raw | xhttp | grpc`，`Hysteria2` 绑定 `tls`，`http`/`mixed` 默认允许 `none` 与 `tls`）、流控/回落/嗅探/Sockopt 支持态、以及各订阅格式（`xray` / `mihomo` / `sing-box` / `uri`）导出支持矩阵，统一在后端契约层声明并经 OpenAPI 导出至控制台消费，杜绝前后端双份硬编码表漂移。
+  - 新增协议或升级代理内核前，必须直接核查锁定版本的一手源码（而非沿用旧面板惯性字段）：对上游已移除项（如 `Xray-core v26` 移除的 `allowInsecure`、`echForceQuery`、`security=xtls`、`h2`/`quic`/`domainsocket` 传输、`vmess.alterId`/`detour`、`shadowsocks:none`/`ivCheck`、`inbound.allocate`、`outbound.proxySettings`/`mux`、以及 `mKCP` 旧内联加密迁至 `finalmask.udp` `mkcp-aes128gcm`/`mkcp-original` + `header-*`）建立负向对照单测，并在入站/出站渲染器中零输出；同时对非流式入站（`wireguard`/`tunnel`/`tun`）省略 `streamSettings.network`，对非对称密钥材料（`mldsa65_seed`、`ech_server_keys`）统一落入加密 `Secrets`（`0600`）而绝不写入明文 `node.toml`。
+  - 非特权 `User=xray, Group=<nginx_user>` 守护进程若需加载宿主机独占端口 TLS 证书，须在运行期前置准备与 `renew-hook` 中将证书目录对齐为 `0750`、证书与私钥对齐为 `0640 root:<nginx_user>`，避免 `xray run -test`（root）通过而 `systemd` 实机启动 `permission denied` 的盲区。
 - **关联准则**：宿主机策略路由、UDS 权限边界与两阶段事务回滚见 [master-networking-proxy-ops](../master-networking-proxy-ops/SKILL.md)；加载边界边缘适配与单点状态写主权见 [control-plane-reconciliation-and-actuation](../control-plane-reconciliation-and-actuation/SKILL.md)；单一 OpenAPI 契约派生与零手写影子 DTO 见 [api-contract-and-usage-design](../api-contract-and-usage-design/SKILL.md)；高密度运维工作台主表与扫视节奏见 [master-design-karri-jobs](../master-design-karri-jobs/SKILL.md)。
