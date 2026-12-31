@@ -407,7 +407,16 @@ function toggleOptionalBlock(block: 'vless' | 'cn_warp' | 'web_services' | 'dist
     return
   }
   if (block === 'vless') draft.value.vless = { encryption: true }
-  else if (block === 'distribution') draft.value.distribution = { enabled: true }
+  else if (block === 'distribution') {
+    draft.value.distribution = {
+      enabled: true,
+      profile_title: null,
+      update_interval_hours: null,
+      default_format: null,
+      public_base_url: null,
+      support_url: null,
+    }
+  }
   else if (block === 'auth_portal') draft.value.auth_portal = { root_domain: draft.value.node.domain, prefix: 'auth' }
 }
 
