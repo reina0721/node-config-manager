@@ -35,6 +35,8 @@
       "unitMeta": "State: {active} ({sub}) · Boot enabled: {enabled}",
       "unitBootMeta": "Boot enabled: {enabled}",
       "unitSubMeta": "Sub-state: {sub} · Boot enabled: {enabled}",
+      "optionalPortalRole": "Self-Service Portal (Optional)",
+      "optionalPortalStoppedHint": "Self-Service Portal (Optional) — direct subscriptions operate normally without it",
       "logsAction": "Logs",
       "logsDrawerTitle": "Service Logs · {name}",
       "logsEmptyTitle": "No log lines available",

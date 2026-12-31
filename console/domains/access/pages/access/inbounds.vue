@@ -335,13 +335,13 @@ const tableRows = computed<UnifiedInboundTableRow[]>(() => {
   return out
 })
 
-// Clean 1280px/1440px-safe column budget (total <= 744px with checkbox -> zero horizontal overflow)
+// Clean 1280px/1440px-safe column budget (total <= 690px with checkbox; sticky right actions)
 const columns = computed<DkTableColumn<UnifiedInboundTableRow>[]>(() => [
-  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '56px' },
-  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '168px' },
-  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '132px' },
-  { key: 'clients', label: t('access.inbounds.colClients'), width: '84px' },
-  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '150px' },
+  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '52px' },
+  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '148px' },
+  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '120px' },
+  { key: 'clients', label: t('access.inbounds.colClients'), width: '76px' },
+  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '140px' },
   { key: 'actions', label: t('access.inbounds.colActions'), width: '92px', align: 'right' },
 ])
 

@@ -303,6 +303,20 @@ async function onConfirmBatchDelete() {
       </DkButton>
     </template>
 
+    <div class="nc-filter-toolbar">
+      <DkField
+        v-model="search"
+        type="search"
+        class="nc-filter-toolbar__search"
+        :placeholder="t('access.groups.searchPlaceholder')"
+        :aria-label="t('access.groups.searchPlaceholder')"
+      />
+      <DkSelect v-model="statusFilter" :options="statusFilterOptions" />
+      <DkButton v-if="hasFilters" variant="text" size="sm" icon="rotate-ccw" @click="clearFilters">
+        {{ t('access.common.resetFilters') }}
+      </DkButton>
+    </div>
+
     <DkAsyncBoundary
       :loading="overviewQuery.isPending.value || overviewQuery.isFetching.value"
       :has-data="Boolean(overview)"
@@ -311,20 +325,6 @@ async function onConfirmBatchDelete() {
       show-progress
       @retry="overviewQuery.refetch()"
     >
-      <div class="nc-filter-toolbar">
-        <DkField
-          v-model="search"
-          type="search"
-          class="nc-filter-toolbar__search"
-          :placeholder="t('access.groups.searchPlaceholder')"
-          :aria-label="t('access.groups.searchPlaceholder')"
-        />
-        <DkSelect v-model="statusFilter" :options="statusFilterOptions" />
-        <DkButton v-if="hasFilters" variant="text" size="sm" icon="rotate-ccw" @click="clearFilters">
-          {{ t('access.common.resetFilters') }}
-        </DkButton>
-      </div>
-
       <DkDataTable
         :rows="filteredRows"
         :columns="columns"
@@ -486,18 +486,27 @@ async function onConfirmBatchDelete() {
 <style scoped>
 .nc-filter-toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  padding: 10px 14px;
+  padding: 8px 12px;
   border-radius: var(--dk-radius-lg);
   background: var(--dk-surface-card);
 }
 .nc-filter-toolbar__search {
-  flex: 1 1 220px;
-  min-width: min(100%, 11rem);
+  flex: 1 1 200px;
+  min-width: 140px;
   max-width: 340px;
+}
+@media (max-width: 699px) {
+  .nc-filter-toolbar {
+    flex-wrap: wrap;
+  }
+  .nc-filter-toolbar__search {
+    flex: 1 1 100%;
+    max-width: none;
+  }
 }
 .nc-stack-cell {
   display: flex;

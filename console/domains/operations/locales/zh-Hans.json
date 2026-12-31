@@ -35,6 +35,8 @@
       "unitMeta": "状态：{active} ({sub}) · 开机自启：{enabled}",
       "unitBootMeta": "开机自启：{enabled}",
       "unitSubMeta": "子状态：{sub} · 开机自启：{enabled}",
+      "optionalPortalRole": "自助设备门户 (可选)",
+      "optionalPortalStoppedHint": "自助设备门户 (可选) — 未启用不影响直连订阅正常使用",
       "logsAction": "日志",
       "logsDrawerTitle": "服务日志 · {name}",
       "logsEmptyTitle": "暂无日志输出",

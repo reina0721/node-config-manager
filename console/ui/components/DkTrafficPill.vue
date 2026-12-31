@@ -68,8 +68,8 @@ const barFillWidth = computed(() => Number((quotaRatio.value * 100).toFixed(2)))
 
 const quotaTone = computed<'neutral' | 'primary' | 'warning' | 'danger'>(() => {
   if (!hasQuota.value) return 'neutral'
-  if (totalBytes.value >= (props.quotaBytes as number)) return 'danger'
-  if (quotaRatio.value >= 0.8) return 'warning'
+  if (quotaRatio.value >= 0.95) return 'danger'
+  if (quotaRatio.value >= 0.75) return 'warning'
   return 'primary'
 })
 
@@ -247,10 +247,6 @@ const resolvedAriaLabel = computed(() => {
   block-size: 4px;
   overflow: hidden;
   border-radius: var(--dk-radius-pill);
-}
-
-.dk-traffic-pill--compact .dk-traffic-pill__bar {
-  block-size: 3px;
 }
 
 .dk-traffic-pill__bar-track {

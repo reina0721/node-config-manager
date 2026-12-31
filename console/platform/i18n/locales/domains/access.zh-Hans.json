@@ -153,9 +153,12 @@
       "batchShareSelectedAction": "分享 / QR"
     },
     "clients": {
-      "gatewayStripLabel": "接入网关",
+      "gatewayStripLabel": "客户端接入",
       "directModeBadge": "直连凭据模式",
       "directModePortalOffBadge": "直连运行中（自助门户未启）",
+      "directReadyBadge": "直连订阅就绪",
+      "portalRunningBadge": "自助设备门户：运行中",
+      "portalOptionalOffBadge": "自助设备门户 (可选)：未启用",
       "passwordPlaceholder": "至少 6 位字符",
       "downloadMihomoAction": "下载 Mihomo 配置",
       "subQrLabel": "订阅链接二维码",

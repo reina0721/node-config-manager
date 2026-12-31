@@ -208,14 +208,14 @@ function clearFilters() {
   statusFilter.value = ''
 }
 
-// 1280px- and 1440px-safe column layout (total <= 754px -> zero horizontal overflow with expanded sidebar)
+// 1280px- and 1440px-safe column layout (total <= 704px -> zero horizontal overflow; sticky right actions)
 const columns = computed<DkTableColumn<HostRow>[]>(() => [
-  { key: 'order', label: t('access.hosts.colOrder'), width: '76px' },
-  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '112px' },
-  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '140px' },
-  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '164px' },
-  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '60px' },
-  { key: 'actions', label: t('access.hosts.colActions'), width: '140px', align: 'right' },
+  { key: 'order', label: t('access.hosts.colOrder'), width: '70px' },
+  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '104px' },
+  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '130px' },
+  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '148px' },
+  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '54px' },
+  { key: 'actions', label: t('access.hosts.colActions'), width: '136px', align: 'right' },
 ])
 
 function openCreate() {
@@ -781,31 +781,49 @@ function securityLabel(sec: Security): string {
 <style scoped>
 .nc-filter-toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  padding: 10px 14px;
+  padding: 8px 12px;
   border-radius: var(--dk-radius-lg);
   background: var(--dk-surface-card);
 }
 .nc-filter-toolbar__search {
-  flex: 1 1 200px;
-  min-width: min(100%, 11rem);
-  max-width: 300px;
+  flex: 1 1 130px;
+  min-width: 110px;
+  max-width: 240px;
 }
 .nc-filter-toolbar__controls {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 8px;
-  flex: 1 1 auto;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.nc-filter-toolbar__controls > * {
+  min-width: 0;
+  max-width: 136px;
 }
 .nc-filter-toolbar__right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
   margin-inline-start: auto;
+}
+@media (max-width: 699px) {
+  .nc-filter-toolbar {
+    flex-wrap: wrap;
+  }
+  .nc-filter-toolbar__search {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .nc-filter-toolbar__controls {
+    flex-wrap: wrap;
+  }
 }
 .nc-order-cell {
   display: flex;

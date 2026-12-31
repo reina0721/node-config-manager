@@ -153,9 +153,12 @@
       "batchShareSelectedAction": "Share / QR"
     },
     "clients": {
-      "gatewayStripLabel": "Access Gateway",
+      "gatewayStripLabel": "Client Access",
       "directModeBadge": "Direct Mode",
       "directModePortalOffBadge": "Direct Active (Portal Off)",
+      "directReadyBadge": "Direct Subscriptions Ready",
+      "portalRunningBadge": "Self-Service Portal: Running",
+      "portalOptionalOffBadge": "Self-Service Portal (Optional): Stopped",
       "passwordPlaceholder": "Min 6 characters",
       "downloadMihomoAction": "Download Mihomo Profile",
       "subQrLabel": "Subscription URL QR code",

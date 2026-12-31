@@ -88,7 +88,19 @@ function serviceSubStateLabel(sub: string): string {
   return KNOWN_SUB_STATES.has(key) ? t(`operations.services.subState.${key}`) : sub
 }
 
-function serviceDescription(svc: { active_state: string; sub_state?: string | null; enabled: boolean }): string {
+function isOptionalPortalService(name: string): boolean {
+  const normalized = name.trim().toLowerCase()
+  return normalized === 'nodectl-proxy-access' || normalized === 'nodectl-proxy-access.service'
+}
+
+function serviceBadgeTone(svc: { name: string; active: boolean; active_state: string }): 'success' | 'danger' | 'warning' | 'neutral' {
+  if (svc.active) return 'success'
+  if (normalizeStateToken(svc.active_state) === 'failed') return 'danger'
+  if (isOptionalPortalService(svc.name)) return 'neutral'
+  return 'warning'
+}
+
+function serviceDescription(svc: { name: string; active: boolean; active_state: string; sub_state?: string | null; enabled: boolean }): string {
   const enabledText = svc.enabled ? t('operations.common.yes') : t('operations.common.no')
   const normActive = normalizeStateToken(svc.active_state)
   const normSub = svc.sub_state?.trim().toLowerCase() ?? ''
@@ -96,10 +108,16 @@ function serviceDescription(svc: { active_state: string; sub_state?: string | nu
     || (normActive === 'active' && normSub === 'running')
     || (normActive === 'inactive' && normSub === 'dead')
     || normSub === normActive
-  if (redundantSub) {
-    return t('operations.services.unitBootMeta', { enabled: enabledText })
+  const baseMeta = redundantSub
+    ? t('operations.services.unitBootMeta', { enabled: enabledText })
+    : t('operations.services.unitSubMeta', { sub: serviceSubStateLabel(svc.sub_state ?? ''), enabled: enabledText })
+  if (isOptionalPortalService(svc.name)) {
+    const roleHint = svc.active
+      ? t('operations.services.optionalPortalRole')
+      : t('operations.services.optionalPortalStoppedHint')
+    return `${roleHint} · ${baseMeta}`
   }
-  return t('operations.services.unitSubMeta', { sub: serviceSubStateLabel(svc.sub_state ?? ''), enabled: enabledText })
+  return baseMeta
 }
 
 const actionDialogMeta = computed(() => {
@@ -193,7 +211,10 @@ async function confirmServiceAction() {
             :description="serviceDescription(svc)"
           >
             <div class="nc-row-actions">
-              <DkBadge :tone="svc.active ? 'success' : svc.active_state === 'failed' ? 'danger' : 'warning'" size="sm">
+              <DkBadge v-if="isOptionalPortalService(svc.name) && !svc.active" tone="neutral" size="sm">
+                {{ t('operations.services.optionalPortalRole') }}
+              </DkBadge>
+              <DkBadge :tone="serviceBadgeTone(svc)" size="sm">
                 {{ serviceStateLabel(svc.active_state) }}
               </DkBadge>
               <DkButton
