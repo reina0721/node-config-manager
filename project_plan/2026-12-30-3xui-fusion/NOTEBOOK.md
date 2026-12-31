@@ -46,4 +46,6 @@ Legacy routes (`/access/hosts`, `/access/groups`, `/access/share`, `/access/clie
   - `console-craft-reviewer` (Neon High): PASS after fixing 2 P1s (`hasVersionsRoute` checking `commands` + `NavContribution.matchPaths` for `/access/*` secondary tabs).
   - `rust-arch-auditor` (Neon High): PASS after fixing 1 P1 (`uds_server.rs` `base64`/`v2ray`/`links` export now reads `cfg.management.hosts` with `enabled && !hidden`, `device_groups`, and `sub_sort_mode`).
   - Pruned unused deps: `prost`, `httparse`, `maxminddb`, `serde_urlencoded` (Rust), `zod` (Console).
-  - Ready for full verification gates, `v0.28.0` tag push, GitHub Actions signed release, live panel upgrade, and browser E2E walkthrough.
+  - `v0.28.0` (`43a74cd`) tagged and pushed; pipelined **Wave D** (`v0.28.1` version-hop):
+    - `feat/w5-live-quota-reconciler` (`2e595c3`): `PolicyReconcilerPort` + `ReleaseStore::try_lock` + `PolicyReconcileTracker` closed-loop live quota/expiry eviction.
+    - `feat/w5-console-sse-and-batch` (`02e62b6`): Live SSE log streaming (`/diagnostics/logs/stream`), Hosts `DkBatchTaskBar` multi-select atomic actions, and Clients JSON export.
