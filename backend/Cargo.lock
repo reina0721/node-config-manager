@@ -928,12 +928,18 @@ dependencies = [
 name = "nodectl-dom-web-services"
 version = "0.30.0"
 dependencies = [
+ "axum",
  "nodectl-contracts",
+ "nodectl-http",
  "nodectl-kernel",
  "nodectl-render",
  "nodectl-sys-host",
+ "nodectl-sys-store",
+ "nodectl-tx",
  "serde",
  "serde_json",
+ "utoipa",
+ "uuid",
 ]
 
 [[package]]

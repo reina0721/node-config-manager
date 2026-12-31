@@ -5,6 +5,15 @@
 //! Owns its colocated static assets (`assets/*`) and unit templates (`templates/*`) so removing
 //! this domain leaves zero orphaned files in the repository or rendered releases.
 
+pub mod dto;
+pub mod http;
+
+pub use dto::{
+    NginxCertificatesSummary, NginxOverviewResponse, NginxRenderedQuery, NginxRenderedResponse,
+    NginxSitesCommitRequest, NginxSitesCommitResponse, NginxTestRequest, NginxTestResponse,
+};
+pub use http::{WebServicesApiDoc, WebServicesHttpContributor};
+
 use nodectl_contracts::{
     Config, DomainDescriptor, DomainModule, HealthCheck, HealthContributor, LifecycleContributor,
     RenderContributor,
@@ -93,6 +102,9 @@ impl RenderContributor for WebServicesDomain {
         ctx: &RenderContext<'_>,
         out: &mut NginxFragments,
     ) -> Result<(), DomainError> {
+        if nodectl_render::edge_sites_enabled(ctx.template_version) {
+            return Ok(());
+        }
         let c = ctx.validated.config();
         let Some(web) = c.web_services.as_ref().filter(|w| w.enabled) else {
             return Ok(());
@@ -297,7 +309,7 @@ impl DomainModule for WebServicesDomain {
             depends_on: &["sys.store"],
             owned_state_paths: &[],
             managed_systemd_units: &["librespeed", "openlist"],
-            config_sections: &["web_services"],
+            config_sections: &["web_services", "edge"],
         }
     }
 
@@ -317,6 +329,7 @@ impl DomainModule for WebServicesDomain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use utoipa::OpenApi;
     use nodectl_contracts::{
         Secrets, ValidatedConfig,
         config::{
@@ -399,6 +412,8 @@ mod tests {
             shared_console: true,
             preset: Some("dmit".into()),
             policy: None,
+            edge: None,
+            xray: None,
         };
         let secrets = Secrets {
             xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
@@ -464,5 +479,31 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn v8_skips_legacy_nginx_fragments_and_exposes_all_4_openapi_endpoints() {
+        let (cfg, secrets) = sample_config(true);
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let contributors: Vec<Arc<dyn RenderContributor>> =
+            vec![Arc::new(WebServicesDomain::new())];
+        let files = nodectl_render::render_files(&validated, &contributors, "8").unwrap();
+        let nginx = String::from_utf8(files["nginx.conf"].clone()).unwrap();
+        assert!(nginx.contains("server_name speedtest.example.com;"));
+        assert!(nginx.contains("server_name files.example.com;"));
+        assert!(!nginx.contains("alias "));
+
+        let doc = WebServicesApiDoc::openapi();
+        for path in [
+            "/web/nginx/overview",
+            "/web/nginx/sites/commit",
+            "/web/nginx/rendered",
+            "/web/nginx/test",
+        ] {
+            assert!(
+                doc.paths.paths.contains_key(path),
+                "OpenAPI missing expected path {path}"
+            );
+        }
     }
 }

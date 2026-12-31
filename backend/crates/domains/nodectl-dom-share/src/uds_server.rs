@@ -552,6 +552,8 @@ mod tests {
             management: None,
             preset: None,
             policy: None,
+            edge: None,
+            xray: None,
         };
         let secrets = Secrets {
             xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),

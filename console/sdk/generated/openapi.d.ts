@@ -134,6 +134,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/catalogue/egress/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_catalogue_egress_probe"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/catalogue/hosts/seed-defaults": {
         parameters: {
             query?: never;
@@ -1366,6 +1382,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/web/nginx/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_nginx_overview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/web/nginx/rendered": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_nginx_rendered"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/web/nginx/sites/commit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_nginx_sites_commit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/web/nginx/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_nginx_test"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/xray": {
         parameters: {
             query?: never;
@@ -1716,6 +1796,7 @@ export interface components {
             clients: components["schemas"]["Clients"];
             cn_warp?: null | components["schemas"]["CnWarp"];
             distribution?: null | components["schemas"]["Distribution"];
+            edge?: null | components["schemas"]["EdgeConfig"];
             management?: null | components["schemas"]["Catalogue"];
             node: components["schemas"]["Node"];
             policy?: null | components["schemas"]["SafetyPolicy"];
@@ -1735,6 +1816,7 @@ export interface components {
             warp: components["schemas"]["Warp"];
             web_services?: null | components["schemas"]["WebServices"];
             website: components["schemas"]["Website"];
+            xray?: null | components["schemas"]["XrayRuntimeConfig"];
         };
         ConfigApplyRequest: {
             confirm: string;
@@ -1971,6 +2053,211 @@ export interface components {
             id: string;
             managed_systemd_units: string[];
             owned_state_paths: string[];
+        };
+        EdgeBackend: {
+            attachment_filename?: string | null;
+            cache_control?: string | null;
+            disable_gzip?: boolean;
+            /** @description Optional single file relative to `root` (valid ONLY when `match_kind == Exact`). */
+            file?: string | null;
+            index?: string;
+            /** @enum {string} */
+            kind: "static-dir";
+            /** Format: int32 */
+            max_ranges?: number | null;
+            root: string;
+            spa_fallback?: boolean;
+        } | {
+            /** @enum {string} */
+            kind: "loopback-proxy";
+            /**
+             * Format: int32
+             * @description `Some(0)` -> `client_max_body_size 0;` (unlimited); `None` -> default `64m`.
+             */
+            max_body_mib?: number | null;
+            profile?: components["schemas"]["LoopbackProxyProfile"];
+            /**
+             * Format: int32
+             * @description Clamped to `5..=3600` seconds.
+             */
+            read_timeout_secs?: number | null;
+            streaming?: boolean;
+            strip_prefix?: boolean;
+            /** Format: int32 */
+            upstream_port: number;
+            websocket?: boolean;
+        } | {
+            /** @enum {string} */
+            kind: "redirect";
+            /**
+             * Format: int32
+             * @description Allowed values: `301`, `302`, `307`, `308`.
+             */
+            status: number;
+            /** @description Strictly validated `https://...` or absolute `/...` URL (zero whitespace/quotes/semicolons/newlines). */
+            target_url: string;
+        } | {
+            body?: string | null;
+            /**
+             * Format: int32
+             * @description Allowed values: `200`, `204`, `403`, `404`, `410`, `421`, `451`, `503`.
+             */
+            code: number;
+            content_type?: string | null;
+            /** @enum {string} */
+            kind: "status";
+        };
+        /** @enum {string} */
+        EdgeCertRef: "domain" | "ip" | "reject-handshake";
+        EdgeConfig: {
+            /**
+             * @description Once `true`, default primary/companion/IP sites have been materialized into `sites`
+             *     and deleted default sites/locations are never resurrected.
+             * @default false
+             */
+            materialized_edge: boolean;
+            /**
+             * @description Ordered list of declarative HTTPS virtual hosts rendered into `nginx.conf`.
+             * @default []
+             */
+            sites: components["schemas"]["EdgeSite"][];
+        };
+        EdgeEdit: {
+            /** @enum {string} */
+            kind: "upsert-site";
+            site: components["schemas"]["EdgeSite"];
+        } | {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "delete-site";
+        } | {
+            enabled: boolean;
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "toggle-site";
+        } | {
+            /** @enum {string} */
+            kind: "reorder-sites";
+            order: string[];
+        } | {
+            /** @enum {string} */
+            kind: "upsert-location";
+            location: components["schemas"]["EdgeLocation"];
+            /** Format: uuid */
+            site_id: string;
+        } | {
+            /** @enum {string} */
+            kind: "delete-location";
+            /** Format: uuid */
+            location_id: string;
+            /** Format: uuid */
+            site_id: string;
+        } | {
+            /** @enum {string} */
+            kind: "reset-defaults";
+        } | {
+            enabled: boolean;
+            /** @enum {string} */
+            kind: "set-web-services-enabled";
+        };
+        EdgeLocation: {
+            backend: components["schemas"]["EdgeBackend"];
+            enabled: boolean;
+            /** Format: uuid */
+            id: string;
+            match_kind: components["schemas"]["EdgeMatchKind"];
+            /** @description Normalized absolute URL path starting with `/` (e.g. `/`, `/app/`, `/api/health`). */
+            path: string;
+        };
+        /** @enum {string} */
+        EdgeLogPolicy: "standard" | "safe" | "off";
+        /** @enum {string} */
+        EdgeMatchKind: "exact" | "prefix-priority" | "prefix";
+        EdgeSite: {
+            /** @description When `true`, mounts all enabled `Listener::SharedHttps` Xray UDS transport locations on this server block. */
+            attach_shared_inbounds: boolean;
+            certificate_ref: components["schemas"]["EdgeCertRef"];
+            enabled: boolean;
+            /** @description Lowercase DNS hostnames (or `["_"]` exclusively for `EdgeSiteKind::IpDefault`). */
+            hostnames: string[];
+            /** @description When `true` and `config.tls.http3` is enabled, emits `Alt-Svc: h3=":443"; ma=...`. */
+            http3_alt_svc: boolean;
+            /** Format: uuid */
+            id: string;
+            locations?: components["schemas"]["EdgeLocation"][];
+            log_policy?: components["schemas"]["EdgeLogPolicy"];
+            name: string;
+            site_kind: components["schemas"]["EdgeSiteKind"];
+        };
+        /** @enum {string} */
+        EdgeSiteKind: "primary" | "companion" | "custom" | "ip-default";
+        Effective443Route: {
+            enabled: boolean;
+            hostname: string;
+            /** Format: uuid */
+            inbound_id?: string | null;
+            /** Format: uuid */
+            location_id?: string | null;
+            /** @description `true` for Tier-1 system routes (`/nc/`, `/.well-known/`, `/nodes/`, `SharedHttps` UDS mounts, `auth_portal`). */
+            locked: boolean;
+            match_kind: components["schemas"]["EdgeMatchKind"];
+            path: string;
+            /**
+             * Format: int32
+             * @description Lower number = higher Nginx evaluation precedence (`1 = Exact`, `2 = PrefixPriority`, `3 = Prefix`, `4 = Fallback /`).
+             */
+            priority_rank: number;
+            /** Format: uuid */
+            site_id?: string | null;
+            site_name: string;
+            source: components["schemas"]["EffectiveRouteSource"];
+            /** @description Concise machine-friendly target descriptor. */
+            target_summary: string;
+        };
+        Effective443RouteMap: {
+            conflicts: components["schemas"]["RouteConflict"][];
+            /** Format: int32 */
+            http_port: number;
+            /** Format: int32 */
+            https_port: number;
+            routes: components["schemas"]["Effective443Route"][];
+        };
+        /** @enum {string} */
+        EffectiveRouteSource: "system-console" | "system-acme" | "system-share" | "system-auth-portal" | "shared-inbound" | "edge-location" | "site-default-fallback";
+        EgressProbeRequest: {
+            /** @description Optional probe host for built-in targets (allowlisted: `"1.1.1.1"`, `"www.gstatic.com"`, `"cp.cloudflare.com"`). */
+            probe_host?: string | null;
+            /**
+             * Format: int32
+             * @description Optional probe port for built-in targets (`80` or `443`, default `443`).
+             */
+            probe_port?: number | null;
+            target: components["schemas"]["EgressProbeTarget"];
+            /** Format: int32 */
+            timeout_ms?: number | null;
+        };
+        EgressProbeResponse: {
+            error_code?: string | null;
+            /** Format: int64 */
+            probed_at: number;
+            protocol: string;
+            reachable: boolean;
+            resolved_ip?: string | null;
+            target_label: string;
+            /** Format: int64 */
+            tcp_latency_ms?: number | null;
+        };
+        EgressProbeTarget: {
+            /** @enum {string} */
+            kind: "builtin";
+            tag: string;
+        } | {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "upstream";
         };
         /** @enum {string} */
         EgressProtocol: "socks5" | "socks5-tls" | "https-connect" | "vless" | "vmess" | "trojan" | "shadowsocks" | "shadowsocks-2022" | "hysteria2" | "round-robin";
@@ -2264,6 +2551,8 @@ export interface components {
             idle_timeout: number;
         };
         /** @enum {string} */
+        LoopbackProxyProfile: "standard" | "librespeed" | "openlist";
+        /** @enum {string} */
         Network: "tcp" | "udp";
         NetworkData: {
             cn_warp_enabled: boolean;
@@ -2282,6 +2571,82 @@ export interface components {
         };
         NetworkResponse: {
             data: components["schemas"]["NetworkData"];
+        };
+        NginxCertificatesSummary: {
+            domain_cert_dir: string;
+            domain_cert_info?: null | components["schemas"]["TlsCertInfo"];
+            domain_cert_present: boolean;
+            ip_cert_dir: string;
+            ip_cert_info?: null | components["schemas"]["TlsCertInfo"];
+            ip_cert_present: boolean;
+        };
+        NginxOverviewResponse: {
+            aliases: string[];
+            /** Format: int32 */
+            alt_svc_max_age: number;
+            certificates: components["schemas"]["NginxCertificatesSummary"];
+            distribution_enabled: boolean;
+            domain: string;
+            edge: components["schemas"]["EdgeConfig"];
+            http2: boolean;
+            http3: boolean;
+            /** Format: int32 */
+            http_port: number;
+            /** Format: int32 */
+            https_port: number;
+            nginx_service_active: boolean;
+            reality_domain: string;
+            revision: string;
+            route_map: components["schemas"]["Effective443RouteMap"];
+            shared_console: boolean;
+            template_version: string;
+            web_services_enabled: boolean;
+        };
+        NginxRenderedQuery: {
+            /** Format: uuid */
+            site_id?: string | null;
+        };
+        NginxRenderedResponse: {
+            line_count: number;
+            nginx_conf: string;
+            redacted: boolean;
+            release: string;
+            sha256: string;
+            template_version: string;
+        };
+        NginxSitesCommitRequest: {
+            base_revision?: string | null;
+            dry_run?: boolean;
+            /** @description Between 1 and 32 atomic edits applied sequentially against the materialized `EdgeConfig`. */
+            edits: components["schemas"]["EdgeEdit"][];
+        };
+        NginxSitesCommitResponse: {
+            changes: components["schemas"]["FieldDiff"][];
+            diff: string;
+            dry_run: boolean;
+            edge: components["schemas"]["EdgeConfig"];
+            impact_actions: string[];
+            job?: string | null;
+            revision: string;
+            route_map: components["schemas"]["Effective443RouteMap"];
+        };
+        NginxTestRequest: {
+            draft_edge?: null | components["schemas"]["EdgeConfig"];
+        };
+        NginxTestResponse: {
+            conflicts: components["schemas"]["RouteConflict"][];
+            /** Format: int64 */
+            duration_ms: number;
+            /** Format: int32 */
+            exit_code: number;
+            nginx_binary: string;
+            ok: boolean;
+            skipped: boolean;
+            /** @description `"active"` or `"draft"`. */
+            source: string;
+            stderr: string;
+            stdout: string;
+            summary: string;
         };
         Node: {
             aliases: string[];
@@ -2500,6 +2865,20 @@ export interface components {
         RevokeSessionResponse: {
             revoked: number;
         };
+        RouteConflict: {
+            /** @description Stable i18n code (e.g. `"edge.conflict.path_shadowed"`) — zero hardcoded Chinese prose. */
+            detail_code: string;
+            hostname: string;
+            kind: components["schemas"]["RouteConflictKind"];
+            path: string;
+            severity: components["schemas"]["RouteConflictSeverity"];
+            source_a: string;
+            source_b: string;
+        };
+        /** @enum {string} */
+        RouteConflictKind: "path-shadowed" | "duplicate-hostname" | "reserved-path-collision" | "missing-primary-site" | "orphaned-shared-inbound" | "certificate-mismatch";
+        /** @enum {string} */
+        RouteConflictSeverity: "error" | "warning";
         RoutingMatchRequest: {
             domain?: string;
             inbound: string;
@@ -3019,6 +3398,55 @@ export interface components {
         };
         /** @enum {string} */
         XhttpMode: "auto" | "packet-up" | "stream-up" | "stream-one";
+        XrayDnsConfig: {
+            /** @default false */
+            disable_cache: boolean;
+            /** @default false */
+            disable_fallback: boolean;
+            /** @default false */
+            disable_fallback_if_match: boolean;
+            /** @default false */
+            enabled: boolean;
+            /** @default {} */
+            hosts: {
+                [key: string]: string;
+            };
+            /** @default UseIP */
+            query_strategy: components["schemas"]["XrayDnsQueryStrategy"];
+            /** @default [] */
+            servers: components["schemas"]["XrayDnsServer"][];
+            /** @default null */
+            tag: string | null;
+        };
+        /** @enum {string} */
+        XrayDnsQueryStrategy: "UseIP" | "UseIPv4" | "UseIPv6" | "UseSystem";
+        XrayDnsServer: {
+            /** @description IP (`1.1.1.1`), DoH (`https://1.1.1.1/dns-query`), DoT (`tls://1.1.1.1`), or `"localhost"`. */
+            address: string;
+            domains?: string[];
+            expect_ips?: string[];
+            /** Format: int32 */
+            port?: number | null;
+            skip_fallback?: boolean;
+        };
+        /** @enum {string} */
+        XrayDomainMatcher: "hybrid" | "linear";
+        /** @enum {string} */
+        XrayDomainStrategy: "AsIs" | "IPIfNonMatch" | "IPOnDemand";
+        /** @enum {string} */
+        XrayLogLevel: "debug" | "info" | "warning" | "error" | "none";
+        XrayRuntimeConfig: {
+            /** @default null */
+            dns: null | components["schemas"]["XrayDnsConfig"];
+            /** @default hybrid */
+            domain_matcher: components["schemas"]["XrayDomainMatcher"];
+            /** @default IPIfNonMatch */
+            domain_strategy: components["schemas"]["XrayDomainStrategy"];
+            /** @default warning */
+            log_level: components["schemas"]["XrayLogLevel"];
+            /** @default true */
+            stats_enabled: boolean;
+        };
         XraySnapshotResponse: {
             browser_access: boolean;
             configuration: unknown;
@@ -3314,6 +3742,45 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_catalogue_egress_probe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EgressProbeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EgressProbeResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5946,6 +6413,132 @@ export interface operations {
                 };
             };
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_nginx_overview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NginxOverviewResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_nginx_rendered: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                site_id: string | null;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NginxRenderedResponse"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_nginx_sites_commit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NginxSitesCommitRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NginxSitesCommitResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_nginx_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NginxTestRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NginxTestResponse"];
+                };
+            };
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };

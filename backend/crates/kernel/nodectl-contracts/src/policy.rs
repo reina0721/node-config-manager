@@ -54,7 +54,9 @@ impl SafetyPolicy {
                             .strip_prefix(&prefix)
                             .is_some_and(|tail| tail.starts_with('.'))
                 });
-        is_catalogue || self.safe_editable_fields.iter().any(|f| f == field)
+        let is_edge = field == "edge" || field.starts_with("edge.");
+        let is_xray = field == "xray" || field.starts_with("xray.");
+        is_catalogue || is_edge || is_xray || self.safe_editable_fields.iter().any(|f| f == field)
     }
 }
 

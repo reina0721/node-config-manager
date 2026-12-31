@@ -59,6 +59,8 @@ impl DmitPreset {
         cfg.management = None;
         cfg.preset = None;
         cfg.policy = None;
+        cfg.edge = None;
+        cfg.xray = None;
         cfg
     }
 }
@@ -178,8 +180,11 @@ impl PresetProvider for DmitPreset {
             shared_console: seed.enable_shared_console,
             preset: Some(PRESET_ID.into()),
             policy: Some(Self::safety_policy()),
+            edge: None,
+            xray: None,
         };
         nodectl_contracts::catalogue::materialize_legacy_v1_into_catalogue(&mut cfg);
+        nodectl_contracts::edge::materialize_legacy_v1_into_edge(&mut cfg);
         cfg
     }
 }
@@ -235,7 +240,9 @@ impl PresetProvider for GenericPreset {
         cfg.preset = Some("generic".into());
         cfg.policy = Some(SafetyPolicy::standard());
         cfg.management = None;
+        cfg.edge = None;
         nodectl_contracts::catalogue::materialize_legacy_v1_into_catalogue(&mut cfg);
+        nodectl_contracts::edge::materialize_legacy_v1_into_edge(&mut cfg);
         cfg
     }
 }

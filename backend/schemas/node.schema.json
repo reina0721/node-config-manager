@@ -47,6 +47,17 @@
         }
       ]
     },
+    "edge": {
+      "description": "Optional declarative Nginx edge virtual hosts & routes (template v8+).",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/EdgeConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "management": {
       "anyOf": [
         {
@@ -123,6 +134,17 @@
     },
     "website": {
       "$ref": "#/definitions/Website"
+    },
+    "xray": {
+      "description": "Optional Xray runtime tuning overrides (log level, routing strategy, DNS, stats).",
+      "anyOf": [
+        {
+          "$ref": "#/definitions/XrayRuntimeConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "additionalProperties": false,
@@ -273,6 +295,402 @@
         }
       },
       "additionalProperties": false
+    },
+    "EdgeBackend": {
+      "oneOf": [
+        {
+          "description": "Serves static files strictly under `/var/www/...` via safe `root` + `try_files` (never prefix `alias`).",
+          "type": "object",
+          "required": [
+            "kind",
+            "root"
+          ],
+          "properties": {
+            "attachment_filename": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cache_control": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "disable_gzip": {
+              "type": "boolean"
+            },
+            "file": {
+              "description": "Optional single file relative to `root` (valid ONLY when `match_kind == Exact`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "index": {
+              "default": "index.html",
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "static-dir"
+              ]
+            },
+            "max_ranges": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint8",
+              "minimum": 0.0
+            },
+            "root": {
+              "type": "string"
+            },
+            "spa_fallback": {
+              "default": false,
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Reverse-proxies strictly to `http://127.0.0.1:<upstream_port>` (zero external SSRF hosts).",
+          "type": "object",
+          "required": [
+            "kind",
+            "upstream_port"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "loopback-proxy"
+              ]
+            },
+            "max_body_mib": {
+              "description": "`Some(0)` -> `client_max_body_size 0;` (unlimited); `None` -> default `64m`.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "profile": {
+              "default": "standard",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/LoopbackProxyProfile"
+                }
+              ]
+            },
+            "read_timeout_secs": {
+              "description": "Clamped to `5..=3600` seconds.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "streaming": {
+              "type": "boolean"
+            },
+            "strip_prefix": {
+              "type": "boolean"
+            },
+            "upstream_port": {
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0.0
+            },
+            "websocket": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Emits `return <status> <target_url>;`.",
+          "type": "object",
+          "required": [
+            "kind",
+            "status",
+            "target_url"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "redirect"
+              ]
+            },
+            "status": {
+              "description": "Allowed values: `301`, `302`, `307`, `308`.",
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0.0
+            },
+            "target_url": {
+              "description": "Strictly validated `https://...` or absolute `/...` URL (zero whitespace/quotes/semicolons/newlines).",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "description": "Emits `return <code>;` or `default_type <ct>; return <code> '<escaped_body>';`.",
+          "type": "object",
+          "required": [
+            "code",
+            "kind"
+          ],
+          "properties": {
+            "body": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "code": {
+              "description": "Allowed values: `200`, `204`, `403`, `404`, `410`, `421`, `451`, `503`.",
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0.0
+            },
+            "content_type": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "status"
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "EdgeCertRef": {
+      "oneOf": [
+        {
+          "description": "Uses `config.tls.domain_cert_dir/{fullchain,privkey}.pem`.",
+          "type": "string",
+          "enum": [
+            "domain"
+          ]
+        },
+        {
+          "description": "Uses `config.tls.ip_cert_dir/{fullchain,privkey}.pem`.",
+          "type": "string",
+          "enum": [
+            "ip"
+          ]
+        },
+        {
+          "description": "Emits `ssl_reject_handshake on; return 421;` (no TLS cert presented).",
+          "type": "string",
+          "enum": [
+            "reject-handshake"
+          ]
+        }
+      ]
+    },
+    "EdgeConfig": {
+      "type": "object",
+      "properties": {
+        "materialized_edge": {
+          "description": "Once `true`, default primary/companion/IP sites have been materialized into `sites` and deleted default sites/locations are never resurrected.",
+          "type": "boolean"
+        },
+        "sites": {
+          "description": "Ordered list of declarative HTTPS virtual hosts rendered into `nginx.conf`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/EdgeSite"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "EdgeLocation": {
+      "type": "object",
+      "required": [
+        "backend",
+        "enabled",
+        "id",
+        "match_kind",
+        "path"
+      ],
+      "properties": {
+        "backend": {
+          "$ref": "#/definitions/EdgeBackend"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "match_kind": {
+          "$ref": "#/definitions/EdgeMatchKind"
+        },
+        "path": {
+          "description": "Normalized absolute URL path starting with `/` (e.g. `/`, `/app/`, `/api/health`).",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "EdgeLogPolicy": {
+      "oneOf": [
+        {
+          "description": "Standard Nginx access/error logging under `config.runtime.log_root`.",
+          "type": "string",
+          "enum": [
+            "standard"
+          ]
+        },
+        {
+          "description": "Query-stripping `node_safe` access log format + `error_log /dev/null;`.",
+          "type": "string",
+          "enum": [
+            "safe"
+          ]
+        },
+        {
+          "description": "`access_log off; error_log /dev/null;`.",
+          "type": "string",
+          "enum": [
+            "off"
+          ]
+        }
+      ]
+    },
+    "EdgeMatchKind": {
+      "oneOf": [
+        {
+          "description": "`location = <path>` (highest precedence).",
+          "type": "string",
+          "enum": [
+            "exact"
+          ]
+        },
+        {
+          "description": "`location ^~ <path>` (prefix priority, stops regex evaluation).",
+          "type": "string",
+          "enum": [
+            "prefix-priority"
+          ]
+        },
+        {
+          "description": "`location <path>` (standard prefix / fallback `/`).",
+          "type": "string",
+          "enum": [
+            "prefix"
+          ]
+        }
+      ]
+    },
+    "EdgeSite": {
+      "type": "object",
+      "required": [
+        "attach_shared_inbounds",
+        "certificate_ref",
+        "enabled",
+        "hostnames",
+        "http3_alt_svc",
+        "id",
+        "name",
+        "site_kind"
+      ],
+      "properties": {
+        "attach_shared_inbounds": {
+          "description": "When `true`, mounts all enabled `Listener::SharedHttps` Xray UDS transport locations on this server block.",
+          "type": "boolean"
+        },
+        "certificate_ref": {
+          "$ref": "#/definitions/EdgeCertRef"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "hostnames": {
+          "description": "Lowercase DNS hostnames (or `[\"_\"]` exclusively for `EdgeSiteKind::IpDefault`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "http3_alt_svc": {
+          "description": "When `true` and `config.tls.http3` is enabled, emits `Alt-Svc: h3=\":443\"; ma=...`.",
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "locations": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/EdgeLocation"
+          }
+        },
+        "log_policy": {
+          "default": "standard",
+          "allOf": [
+            {
+              "$ref": "#/definitions/EdgeLogPolicy"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "site_kind": {
+          "$ref": "#/definitions/EdgeSiteKind"
+        }
+      },
+      "additionalProperties": false
+    },
+    "EdgeSiteKind": {
+      "oneOf": [
+        {
+          "description": "Primary node domain virtual host (carries `/nc/` anti-lockout when `shared_console` is true).",
+          "type": "string",
+          "enum": [
+            "primary"
+          ]
+        },
+        {
+          "description": "Companion virtual host (e.g. secondary `reality_domain` OpenList site).",
+          "type": "string",
+          "enum": [
+            "companion"
+          ]
+        },
+        {
+          "description": "Operator-added virtual host sharing port 443 via SNI.",
+          "type": "string",
+          "enum": [
+            "custom"
+          ]
+        },
+        {
+          "description": "Catch-all IP / unknown-SNI `default_server` block (owns single `quic reuseport` per address family).",
+          "type": "string",
+          "enum": [
+            "ip-default"
+          ]
+        }
+      ]
     },
     "EgressProtocol": {
       "type": "string",
@@ -755,6 +1173,31 @@
         "dedicated",
         "fallback",
         "namespace"
+      ]
+    },
+    "LoopbackProxyProfile": {
+      "oneOf": [
+        {
+          "description": "Hardened standard HTTP/1.1 loopback reverse proxy (`127.0.0.1:<port>`).",
+          "type": "string",
+          "enum": [
+            "standard"
+          ]
+        },
+        {
+          "description": "Hardened LibreSpeed profile (`limit_conn`, `gzip off`, `no-store`, `/getIP*` privacy 404 guards).",
+          "type": "string",
+          "enum": [
+            "librespeed"
+          ]
+        },
+        {
+          "description": "Hardened OpenList profile (web-guard 503 check, sandboxed download CSP sub-locations, auth rate-limit).",
+          "type": "string",
+          "enum": [
+            "openlist"
+          ]
+        }
       ]
     },
     "Network": {
@@ -1372,6 +1815,165 @@
         "stream-up",
         "stream-one"
       ]
+    },
+    "XrayDnsConfig": {
+      "type": "object",
+      "properties": {
+        "disable_cache": {
+          "type": "boolean"
+        },
+        "disable_fallback": {
+          "type": "boolean"
+        },
+        "disable_fallback_if_match": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "hosts": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "query_strategy": {
+          "default": "UseIP",
+          "allOf": [
+            {
+              "$ref": "#/definitions/XrayDnsQueryStrategy"
+            }
+          ]
+        },
+        "servers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/XrayDnsServer"
+          }
+        },
+        "tag": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "XrayDnsQueryStrategy": {
+      "type": "string",
+      "enum": [
+        "UseIP",
+        "UseIPv4",
+        "UseIPv6",
+        "UseSystem"
+      ]
+    },
+    "XrayDnsServer": {
+      "type": "object",
+      "required": [
+        "address"
+      ],
+      "properties": {
+        "address": {
+          "description": "IP (`1.1.1.1`), DoH (`https://1.1.1.1/dns-query`), DoT (`tls://1.1.1.1`), or `\"localhost\"`.",
+          "type": "string"
+        },
+        "domains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "expect_ips": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
+        },
+        "skip_fallback": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "XrayDomainMatcher": {
+      "type": "string",
+      "enum": [
+        "hybrid",
+        "linear"
+      ]
+    },
+    "XrayDomainStrategy": {
+      "type": "string",
+      "enum": [
+        "AsIs",
+        "IPIfNonMatch",
+        "IPOnDemand"
+      ]
+    },
+    "XrayLogLevel": {
+      "type": "string",
+      "enum": [
+        "debug",
+        "info",
+        "warning",
+        "error",
+        "none"
+      ]
+    },
+    "XrayRuntimeConfig": {
+      "type": "object",
+      "properties": {
+        "dns": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/XrayDnsConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "domain_matcher": {
+          "default": "hybrid",
+          "allOf": [
+            {
+              "$ref": "#/definitions/XrayDomainMatcher"
+            }
+          ]
+        },
+        "domain_strategy": {
+          "default": "IPIfNonMatch",
+          "allOf": [
+            {
+              "$ref": "#/definitions/XrayDomainStrategy"
+            }
+          ]
+        },
+        "log_level": {
+          "default": "warning",
+          "allOf": [
+            {
+              "$ref": "#/definitions/XrayLogLevel"
+            }
+          ]
+        },
+        "stats_enabled": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

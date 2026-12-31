@@ -8,12 +8,18 @@ repository.workspace = true
 description = "Quadrant 3 autonomous domain: optional Landing Page, LibreSpeed, and OpenList lifecycle with colocated static assets and systemd templates"
 
 [dependencies]
+axum.workspace = true
 nodectl-contracts.workspace = true
+nodectl-http.workspace = true
 nodectl-kernel.workspace = true
 nodectl-render.workspace = true
 nodectl-sys-host.workspace = true
+nodectl-sys-store.workspace = true
+nodectl-tx.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true
