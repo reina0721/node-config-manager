@@ -1,3 +1,4 @@
+use nodectl_contracts::ports::{ClientResetCycle, ProxyAuthMode};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -6,6 +7,21 @@ use uuid::Uuid;
 pub struct ProxyAccountSummary {
     pub id: Uuid,
     pub username: String,
+    #[serde(default)]
+    pub auth_mode: ProxyAuthMode,
+    pub uuid: Uuid,
+    pub password: String,
+    pub sub_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_ip: Option<u32>,
+    #[serde(default)]
+    pub start_after_first_use: bool,
+    #[serde(default)]
+    pub reset_cycle: ClientResetCycle,
     pub disabled: bool,
     pub device_limit: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -21,7 +37,11 @@ pub struct ProxyAccountSummary {
     #[serde(default)]
     pub effective_status: String,
     #[serde(default)]
+    pub inbounds: Vec<Uuid>,
+    #[serde(default)]
     pub groups: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_links: Vec<String>,
     pub device_count: usize,
     pub active_sessions: usize,
 }
@@ -61,12 +81,34 @@ pub struct ProxyAccessResponse {
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct BatchAccountInput {
     pub username: String,
+    #[serde(default)]
+    pub auth_mode: ProxyAuthMode,
     #[serde(default = "default_device_limit")]
     pub device_limit: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_ip: Option<u32>,
+    #[serde(default)]
+    pub start_after_first_use: bool,
+    #[serde(default)]
+    pub reset_cycle: ClientResetCycle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    #[serde(default)]
+    pub inbounds: Vec<Uuid>,
+    #[serde(default)]
+    pub groups: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_links: Vec<String>,
 }
 
 fn default_device_limit() -> u32 {
@@ -116,10 +158,20 @@ pub struct DeviceLinksData {
     pub id: Uuid,
     pub account_id: Uuid,
     pub label: String,
+    #[serde(default)]
+    pub auth_mode: ProxyAuthMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_id: Option<String>,
     pub url: String,
+    #[serde(default)]
+    pub base64_url: String,
     pub mihomo_url: String,
     pub mihomo_weighted_url: String,
+    #[serde(default)]
+    pub singbox_url: String,
     pub xray_url: String,
+    #[serde(default)]
+    pub html_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qr_svg: Option<String>,
 }

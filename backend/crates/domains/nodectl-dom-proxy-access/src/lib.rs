@@ -18,10 +18,14 @@ use crate::dto::{
 };
 use nodectl_contracts::{
     Config, DomainDescriptor, DomainModule, DowngradeFloorContributor, HealthCheck,
-    HealthContributor, LifecycleContributor, RenderContributor,
+    HealthContributor, LifecycleContributor, RenderContributor, ValidatedConfig,
+    catalogue::{
+        Catalogue, Protocol, adapt_legacy_v1_to_catalogue, derive_ss2022_user_key,
+        resolve_inbound_ss_method, seed_inbound_uuid,
+    },
     ports::{
-        EnrolledClientView, EnrollmentPort, ProxyClientLookupPort, TrafficLedgerView,
-        TrafficMeterPort, UpgradeStatusPort,
+        ClientResetCycle, EnrolledClientView, EnrollmentPort, ProxyAuthMode, ProxyClientLookupPort,
+        SubscriptionClientView, TrafficLedgerView, TrafficMeterPort, UpgradeStatusPort,
     },
     spi::RenderContext,
 };
@@ -35,7 +39,7 @@ use ring::pbkdf2;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -51,6 +55,10 @@ const MIN_TTL_SECONDS: u64 = 60;
 const MAX_TTL_SECONDS: u64 = 90 * 86_400;
 const DEFAULT_TTL_SECONDS: u64 = 7 * 86_400;
 const CLAIM_TTL_SECONDS: u64 = 600;
+const MAX_EXTERNAL_LINKS: usize = 64;
+const MAX_EXTERNAL_LINK_LEN: usize = 4096;
+const URL_SAFE_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -59,22 +67,143 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
+fn generate_url_safe_token(len: usize) -> String {
+    let mut raw = vec![0u8; len];
+    rand::rngs::OsRng.fill_bytes(&mut raw);
+    raw.into_iter()
+        .map(|b| URL_SAFE_ALPHABET[(b & 0x3f) as usize] as char)
+        .collect()
+}
+
+fn generate_sub_id() -> String {
+    generate_url_safe_token(20)
+}
+
+fn generate_client_password() -> String {
+    generate_url_safe_token(24)
+}
+
+fn generate_unique_sub_id(db: &ProxyAccessDb) -> String {
+    loop {
+        let candidate = generate_sub_id();
+        if !db.accounts.values().any(|a| a.sub_id == candidate) {
+            return candidate;
+        }
+    }
+}
+
+fn validate_sub_id(raw: &str) -> Result<String, DomainError> {
+    let trimmed = raw.trim();
+    if !(8..=64).contains(&trimmed.len())
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(DomainError::validation(
+            "sub_id must be 8..=64 URL-safe ASCII characters (A-Z, a-z, 0-9, -, _)",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_client_password(raw: &str) -> Result<String, DomainError> {
+    if raw.is_empty() || raw.len() > 128 || raw.chars().any(char::is_control) {
+        return Err(DomainError::validation(
+            "client password must be 1..=128 characters without control characters",
+        ));
+    }
+    Ok(raw.to_owned())
+}
+
+fn validate_flow(raw: Option<&str>) -> Result<Option<String>, DomainError> {
+    let Some(s) = raw else {
+        return Ok(None);
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    if matches!(trimmed, "xtls-rprx-vision" | "xtls-rprx-vision-udp443") {
+        return Ok(Some(trimmed.to_owned()));
+    }
+    Err(DomainError::validation(format!(
+        "unsupported VLESS flow `{trimmed}`"
+    )))
+}
+
+fn validate_external_links(links: &[String]) -> Result<Vec<String>, DomainError> {
+    if links.len() > MAX_EXTERNAL_LINKS {
+        return Err(DomainError::validation(format!(
+            "external_links cannot exceed {MAX_EXTERNAL_LINKS} entries"
+        )));
+    }
+    let mut out = Vec::with_capacity(links.len());
+    for link in links {
+        if link.chars().any(char::is_control) {
+            return Err(DomainError::validation(
+                "external_links must not contain control characters",
+            ));
+        }
+        let trimmed = link.trim();
+        if trimmed.is_empty() || trimmed.len() > MAX_EXTERNAL_LINK_LEN {
+            return Err(DomainError::validation(
+                "external_links entries must be non-empty and <= 4096 characters",
+            ));
+        }
+        out.push(trimmed.to_owned());
+    }
+    Ok(out)
+}
+
+fn default_legacy_auth_mode() -> ProxyAuthMode {
+    ProxyAuthMode::DeviceClaim
+}
+
+fn default_device_limit() -> u32 {
+    2
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProxyAccount {
     pub id: Uuid,
     pub username: String,
+    #[serde(default = "default_legacy_auth_mode")]
+    pub auth_mode: ProxyAuthMode,
+    #[serde(default)]
     pub password_salt: String,
+    #[serde(default)]
     pub password_hash: String,
     #[serde(default = "default_pbkdf2_iterations")]
     pub iterations: u32,
+    #[serde(default)]
     pub disabled: bool,
+    #[serde(default = "default_device_limit")]
     pub device_limit: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    #[serde(default = "Uuid::new_v4")]
+    pub uuid: Uuid,
+    #[serde(default = "generate_client_password")]
+    pub password: String,
+    #[serde(default = "generate_sub_id")]
+    pub sub_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_ip: Option<u32>,
     #[serde(default)]
-    pub groups: Vec<Uuid>,
+    pub start_after_first_use: bool,
+    #[serde(default)]
+    pub reset_cycle: ClientResetCycle,
+    #[serde(default)]
+    pub inbounds: BTreeSet<Uuid>,
+    #[serde(default)]
+    pub groups: BTreeSet<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_links: Vec<String>,
 }
 
 fn default_pbkdf2_iterations() -> u32 {
@@ -153,6 +282,14 @@ fn aggregate_account_usage(
     ledger: &TrafficLedgerView,
 ) -> BTreeMap<Uuid, (u64, u64)> {
     let mut usage: BTreeMap<Uuid, (u64, u64)> = BTreeMap::new();
+    for acct in db.accounts.values() {
+        let client_key = format!("client:{}", acct.uuid);
+        if let Some(counter) = ledger.devices.get(&client_key) {
+            let entry = usage.entry(acct.id).or_default();
+            entry.0 = entry.0.saturating_add(counter.up_bytes);
+            entry.1 = entry.1.saturating_add(counter.down_bytes);
+        }
+    }
     for dev in db.devices.values() {
         if let Some(counter) = ledger.devices.get(&dev.id.to_string()) {
             let entry = usage.entry(dev.account_id).or_default();
@@ -190,29 +327,44 @@ impl ProxyAccessDomain {
             .unwrap_or_default()
     }
 
-    /// Deterministic SHA-256 fingerprint of the currently eligible active `transit_uuid` set
+    /// Deterministic SHA-256 fingerprint of the currently eligible active client/device set
     /// evaluated at `now_unix` using the single `is_account_eligible` predicate and current
     /// `TrafficMeterPort` usage.
     pub fn eligible_active_fingerprint_at(&self, now_unix: u64) -> Result<String, DomainError> {
         let db = self.load()?;
-        if !db.enabled {
-            return Ok(digest_bytes(b"proxy-access:disabled"));
-        }
         let ledger = self.traffic_snapshot(now_unix);
         let account_usage = aggregate_account_usage(&db, &ledger);
-        let mut eligible_uuids = std::collections::BTreeSet::new();
-        for dev in db.devices.values() {
-            if !dev.active {
+        let mut eligible_uuids = BTreeSet::new();
+
+        for acct in db.accounts.values() {
+            if acct.auth_mode != ProxyAuthMode::Direct {
                 continue;
             }
-            let Some(acct) = db.accounts.get(&dev.account_id) else {
-                continue;
-            };
             let (up, down) = account_usage.get(&acct.id).copied().unwrap_or((0, 0));
             if is_account_eligible(acct, up.saturating_add(down), now_unix) {
-                eligible_uuids.insert(dev.transit_uuid.to_string());
+                eligible_uuids.insert(format!("client:{}", acct.uuid));
             }
         }
+
+        if db.enabled {
+            for dev in db.devices.values() {
+                if !dev.active {
+                    continue;
+                }
+                let Some(acct) = db.accounts.get(&dev.account_id) else {
+                    continue;
+                };
+                let (up, down) = account_usage.get(&acct.id).copied().unwrap_or((0, 0));
+                if is_account_eligible(acct, up.saturating_add(down), now_unix) {
+                    eligible_uuids.insert(dev.transit_uuid.to_string());
+                }
+            }
+        }
+
+        if !db.enabled && eligible_uuids.is_empty() {
+            return Ok(digest_bytes(b"proxy-access:disabled"));
+        }
+
         let mut payload = String::from("proxy-access:enabled\n");
         for uuid in eligible_uuids {
             payload.push_str(&uuid);
@@ -241,6 +393,22 @@ impl ProxyAccessDomain {
         })?;
         if db.ttl_seconds == 0 {
             db.ttl_seconds = DEFAULT_TTL_SECONDS;
+        }
+        let mut seen_sub_ids = BTreeSet::new();
+        for acct in db.accounts.values_mut() {
+            if acct.uuid.is_nil() {
+                acct.uuid = Uuid::new_v4();
+            }
+            if acct.password.is_empty() {
+                acct.password = generate_client_password();
+            }
+            if acct.sub_id.is_empty() || !seen_sub_ids.insert(acct.sub_id.clone()) {
+                let mut candidate = generate_sub_id();
+                while !seen_sub_ids.insert(candidate.clone()) {
+                    candidate = generate_sub_id();
+                }
+                acct.sub_id = candidate;
+            }
         }
         Ok(db)
     }
@@ -297,11 +465,13 @@ impl ProxyAccessDomain {
         }
         let (password_salt, password_hash, iterations) = Self::hash_password(password);
         let id = Uuid::new_v4();
+        let sub_id = generate_unique_sub_id(&db);
         db.accounts.insert(
             id,
             ProxyAccount {
                 id,
                 username: clean.to_owned(),
+                auth_mode: ProxyAuthMode::Direct,
                 password_salt,
                 password_hash,
                 iterations,
@@ -309,7 +479,17 @@ impl ProxyAccessDomain {
                 device_limit: device_limit.max(1),
                 quota_bytes,
                 expires_at: None,
-                groups: Vec::new(),
+                uuid: Uuid::new_v4(),
+                password: validate_client_password(password)
+                    .unwrap_or_else(|_| generate_client_password()),
+                sub_id,
+                flow: None,
+                limit_ip: None,
+                start_after_first_use: false,
+                reset_cycle: ClientResetCycle::None,
+                inbounds: BTreeSet::new(),
+                groups: BTreeSet::new(),
+                external_links: Vec::new(),
             },
         );
         self.save(&db)?;
@@ -378,6 +558,12 @@ impl ProxyAccessDomain {
         let db = self.load()?;
         let now = now_secs();
         let ledger = self.traffic_snapshot(now);
+        let cfg_domain = self
+            .store
+            .load_raw_inputs()
+            .ok()
+            .map(|(c, _)| c.node.domain)
+            .unwrap_or_default();
         let active_sessions: BTreeMap<Uuid, &DeviceSession> = db
             .sessions
             .iter()
@@ -393,6 +579,14 @@ impl ProxyAccessDomain {
                 let mut used_up_bytes = 0u64;
                 let mut used_down_bytes = 0u64;
                 let mut online_devices = 0u32;
+                let client_key = format!("client:{}", a.uuid);
+                if let Some(counter) = ledger.devices.get(&client_key) {
+                    used_up_bytes = used_up_bytes.saturating_add(counter.up_bytes);
+                    used_down_bytes = used_down_bytes.saturating_add(counter.down_bytes);
+                    if counter.online {
+                        online_devices = online_devices.saturating_add(1);
+                    }
+                }
                 for d in db.devices.values().filter(|d| d.account_id == a.id) {
                     if d.active {
                         device_count += 1;
@@ -420,9 +614,25 @@ impl ProxyAccessDomain {
                     "active"
                 }
                 .to_owned();
+                let sub_url = if a.sub_id.is_empty() {
+                    None
+                } else if cfg_domain.trim().is_empty() {
+                    Some(format!("/nodes/sub/{}", a.sub_id))
+                } else {
+                    Some(format!("https://{cfg_domain}/nodes/sub/{}", a.sub_id))
+                };
                 ProxyAccountSummary {
                     id: a.id,
                     username: a.username.clone(),
+                    auth_mode: a.auth_mode,
+                    uuid: a.uuid,
+                    password: a.password.clone(),
+                    sub_id: a.sub_id.clone(),
+                    sub_url,
+                    flow: a.flow.clone(),
+                    limit_ip: a.limit_ip,
+                    start_after_first_use: a.start_after_first_use,
+                    reset_cycle: a.reset_cycle,
                     disabled: a.disabled,
                     device_limit: a.device_limit,
                     quota_bytes: a.quota_bytes,
@@ -431,7 +641,9 @@ impl ProxyAccessDomain {
                     used_down_bytes,
                     online_devices,
                     effective_status,
-                    groups: a.groups.clone(),
+                    inbounds: a.inbounds.iter().copied().collect(),
+                    groups: a.groups.iter().copied().collect(),
+                    external_links: a.external_links.clone(),
                     device_count,
                     active_sessions: acct_sessions,
                 }
@@ -499,27 +711,139 @@ impl ProxyAccessDomain {
                 self.save(&db)?;
             }
             "create_account" => {
-                let username = payload["username"].as_str().unwrap_or_default();
-                let password = payload["password"].as_str().unwrap_or_default();
+                let mut db = self.load()?;
+                let username = payload["username"].as_str().unwrap_or_default().trim();
+                if username.is_empty()
+                    || username.len() > 64
+                    || db.accounts.values().any(|a| a.username == username)
+                {
+                    return Err(DomainError::validation(
+                        "invalid or duplicate proxy-access username",
+                    ));
+                }
+                let auth_mode: ProxyAuthMode = match payload.get("auth_mode") {
+                    Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                        .map_err(|_| DomainError::validation("invalid auth_mode"))?,
+                    _ => ProxyAuthMode::Direct,
+                };
+                let uuid: Uuid = match payload.get("uuid") {
+                    Some(v) if !v.is_null() => {
+                        let parsed: Uuid = serde_json::from_value(v.clone())
+                            .map_err(|_| DomainError::validation("invalid account uuid"))?;
+                        if parsed.is_nil() {
+                            return Err(DomainError::validation("account uuid cannot be nil"));
+                        }
+                        parsed
+                    }
+                    _ => Uuid::new_v4(),
+                };
+                let sub_id = match payload.get("sub_id").and_then(Value::as_str) {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        let valid = validate_sub_id(raw)?;
+                        if db.accounts.values().any(|a| a.sub_id == valid) {
+                            return Err(DomainError::validation("duplicate proxy-access sub_id"));
+                        }
+                        valid
+                    }
+                    _ => generate_unique_sub_id(&db),
+                };
+                let raw_password = payload["password"].as_str().unwrap_or_default();
+                let (password_salt, password_hash, iterations, client_password) = match auth_mode {
+                    ProxyAuthMode::Direct => {
+                        if raw_password.is_empty() {
+                            (
+                                String::new(),
+                                String::new(),
+                                PBKDF2_ITERATIONS,
+                                generate_client_password(),
+                            )
+                        } else {
+                            let valid_pass = validate_client_password(raw_password)?;
+                            if raw_password.len() >= 6 {
+                                let (salt, hash, iters) = Self::hash_password(raw_password);
+                                (salt, hash, iters, valid_pass)
+                            } else {
+                                (String::new(), String::new(), PBKDF2_ITERATIONS, valid_pass)
+                            }
+                        }
+                    }
+                    ProxyAuthMode::DeviceClaim => {
+                        if raw_password.len() < 6 {
+                            return Err(DomainError::validation(
+                                "device_claim account requires a portal password of at least 6 characters",
+                            ));
+                        }
+                        let (salt, hash, iters) = Self::hash_password(raw_password);
+                        let proto_pass = payload
+                            .get("protocol_password")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(validate_client_password)
+                            .transpose()?
+                            .unwrap_or_else(generate_client_password);
+                        (salt, hash, iters, proto_pass)
+                    }
+                };
+                let flow = validate_flow(payload.get("flow").and_then(Value::as_str))?;
+                let limit_ip = payload
+                    .get("limit_ip")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| (v > 0).then_some(v as u32));
+                let start_after_first_use =
+                    payload["start_after_first_use"].as_bool().unwrap_or(false);
+                let reset_cycle: ClientResetCycle = match payload.get("reset_cycle") {
+                    Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                        .map_err(|_| DomainError::validation("invalid reset_cycle"))?,
+                    _ => ClientResetCycle::None,
+                };
                 let device_limit = payload["device_limit"].as_u64().unwrap_or(2) as u32;
                 let quota_bytes = payload["quota_bytes"].as_u64();
                 let expires_at = payload["expires_at"].as_u64();
-                let groups: Vec<Uuid> = match payload.get("groups") {
+                let inbounds: BTreeSet<Uuid> = match payload.get("inbounds") {
+                    Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                        .map_err(|_| DomainError::validation("invalid inbounds list"))?,
+                    _ => BTreeSet::new(),
+                };
+                let groups: BTreeSet<Uuid> = match payload.get("groups") {
                     Some(v) if !v.is_null() => serde_json::from_value(v.clone())
                         .map_err(|_| DomainError::validation("invalid groups list"))?,
+                    _ => BTreeSet::new(),
+                };
+                let external_links = match payload.get("external_links") {
+                    Some(v) if !v.is_null() => {
+                        let raw_links: Vec<String> = serde_json::from_value(v.clone())
+                            .map_err(|_| DomainError::validation("invalid external_links list"))?;
+                        validate_external_links(&raw_links)?
+                    }
                     _ => Vec::new(),
                 };
-                let id = self.create_account(username, password, device_limit, quota_bytes)?;
-                if !groups.is_empty() || expires_at.is_some() {
-                    let mut db = self.load()?;
-                    if let Some(acct) = db.accounts.get_mut(&id) {
-                        if !groups.is_empty() {
-                            acct.groups = groups;
-                        }
-                        acct.expires_at = expires_at;
-                    }
-                    self.save(&db)?;
-                }
+                let id = Uuid::new_v4();
+                db.accounts.insert(
+                    id,
+                    ProxyAccount {
+                        id,
+                        username: username.to_owned(),
+                        auth_mode,
+                        password_salt,
+                        password_hash,
+                        iterations,
+                        disabled: false,
+                        device_limit: device_limit.max(1),
+                        quota_bytes,
+                        expires_at,
+                        uuid,
+                        password: client_password,
+                        sub_id,
+                        flow,
+                        limit_ip,
+                        start_after_first_use,
+                        reset_cycle,
+                        inbounds,
+                        groups,
+                        external_links,
+                    },
+                );
+                self.save(&db)?;
                 created_id = Some(id);
             }
             "batch_import" => {
@@ -544,22 +868,77 @@ impl ProxyAccessDomain {
                             "invalid or duplicate username `{clean}` in batch import"
                         )));
                     }
-                    let pass = item.password.as_deref().unwrap_or("123456");
-                    let (salt, hash, iters) = Self::hash_password(pass);
+                    let uuid = match item.uuid {
+                        Some(u) if u.is_nil() => {
+                            return Err(DomainError::validation(
+                                "account uuid cannot be nil in batch import",
+                            ));
+                        }
+                        Some(u) => u,
+                        None => Uuid::new_v4(),
+                    };
+                    let sub_id = match item.sub_id.as_deref() {
+                        Some(raw) if !raw.trim().is_empty() => {
+                            let valid = validate_sub_id(raw)?;
+                            if db.accounts.values().any(|a| a.sub_id == valid) {
+                                return Err(DomainError::validation(format!(
+                                    "duplicate sub_id `{valid}` in batch import"
+                                )));
+                            }
+                            valid
+                        }
+                        _ => generate_unique_sub_id(&db),
+                    };
+                    let flow = validate_flow(item.flow.as_deref())?;
+                    let external_links = validate_external_links(&item.external_links)?;
+                    let (salt, hash, iters, client_pass) = match item.auth_mode {
+                        ProxyAuthMode::Direct => match item.password.as_deref() {
+                            Some(p) if !p.is_empty() => {
+                                let valid_pass = validate_client_password(p)?;
+                                if p.len() >= 6 {
+                                    let (s, h, i) = Self::hash_password(p);
+                                    (s, h, i, valid_pass)
+                                } else {
+                                    (String::new(), String::new(), PBKDF2_ITERATIONS, valid_pass)
+                                }
+                            }
+                            _ => (
+                                String::new(),
+                                String::new(),
+                                PBKDF2_ITERATIONS,
+                                generate_client_password(),
+                            ),
+                        },
+                        ProxyAuthMode::DeviceClaim => {
+                            let pass = item.password.as_deref().unwrap_or("123456");
+                            let (s, h, i) = Self::hash_password(pass);
+                            (s, h, i, generate_client_password())
+                        }
+                    };
                     let id = Uuid::new_v4();
                     db.accounts.insert(
                         id,
                         ProxyAccount {
                             id,
                             username: clean.to_owned(),
+                            auth_mode: item.auth_mode,
                             password_salt: salt,
                             password_hash: hash,
                             iterations: iters,
                             disabled: false,
                             device_limit: item.device_limit.max(1),
-                            quota_bytes: None,
+                            quota_bytes: item.quota_bytes,
                             expires_at: item.expires_at,
-                            groups: Vec::new(),
+                            uuid,
+                            password: client_pass,
+                            sub_id,
+                            flow,
+                            limit_ip: item.limit_ip.filter(|v| *v > 0),
+                            start_after_first_use: item.start_after_first_use,
+                            reset_cycle: item.reset_cycle,
+                            inbounds: item.inbounds.into_iter().collect(),
+                            groups: item.groups.into_iter().collect(),
+                            external_links,
                         },
                     );
                     count += 1;
@@ -571,9 +950,100 @@ impl ProxyAccessDomain {
                 let id: Uuid = serde_json::from_value(payload["id"].clone())
                     .map_err(|_| DomainError::validation("invalid account id"))?;
                 let mut db = self.load()?;
+                if !db.accounts.contains_key(&id) {
+                    return Err(DomainError::new(
+                        ErrorCode::NotFound,
+                        "proxy-access account not found",
+                    ));
+                }
+                if let Some(raw_username) = payload.get("username").and_then(Value::as_str) {
+                    let clean = raw_username.trim();
+                    if clean.is_empty()
+                        || clean.len() > 64
+                        || db
+                            .accounts
+                            .iter()
+                            .any(|(other_id, a)| *other_id != id && a.username == clean)
+                    {
+                        return Err(DomainError::validation(
+                            "invalid or duplicate proxy-access username",
+                        ));
+                    }
+                    if let Some(acct) = db.accounts.get_mut(&id) {
+                        acct.username = clean.to_owned();
+                    }
+                }
+                if let Some(raw_sub_id) = payload.get("sub_id").and_then(Value::as_str) {
+                    let valid = validate_sub_id(raw_sub_id)?;
+                    if db
+                        .accounts
+                        .iter()
+                        .any(|(other_id, a)| *other_id != id && a.sub_id == valid)
+                    {
+                        return Err(DomainError::validation("duplicate proxy-access sub_id"));
+                    }
+                    if let Some(acct) = db.accounts.get_mut(&id) {
+                        acct.sub_id = valid;
+                    }
+                } else if payload["rotate_sub_id"].as_bool() == Some(true) {
+                    let fresh = generate_unique_sub_id(&db);
+                    if let Some(acct) = db.accounts.get_mut(&id) {
+                        acct.sub_id = fresh;
+                    }
+                }
+
                 let acct = db.accounts.get_mut(&id).ok_or_else(|| {
                     DomainError::new(ErrorCode::NotFound, "proxy-access account not found")
                 })?;
+                if let Some(mode_val) = payload.get("auth_mode")
+                    && !mode_val.is_null()
+                {
+                    let mode: ProxyAuthMode = serde_json::from_value(mode_val.clone())
+                        .map_err(|_| DomainError::validation("invalid auth_mode"))?;
+                    acct.auth_mode = mode;
+                }
+                if let Some(uuid_val) = payload.get("uuid")
+                    && !uuid_val.is_null()
+                {
+                    let parsed: Uuid = serde_json::from_value(uuid_val.clone())
+                        .map_err(|_| DomainError::validation("invalid account uuid"))?;
+                    if parsed.is_nil() {
+                        return Err(DomainError::validation("account uuid cannot be nil"));
+                    }
+                    acct.uuid = parsed;
+                }
+                if let Some(pass_str) = payload.get("password").and_then(Value::as_str)
+                    && !pass_str.is_empty()
+                {
+                    acct.password = validate_client_password(pass_str)?;
+                }
+                if payload["clear_flow"].as_bool() == Some(true) {
+                    acct.flow = None;
+                } else if let Some(flow_val) = payload.get("flow") {
+                    if flow_val.is_null() {
+                        acct.flow = None;
+                    } else {
+                        acct.flow = validate_flow(flow_val.as_str())?;
+                    }
+                }
+                if let Some(limit_val) = payload.get("limit_ip") {
+                    if limit_val.is_null() {
+                        acct.limit_ip = None;
+                    } else if let Some(n) = limit_val.as_u64() {
+                        acct.limit_ip = (n > 0).then_some(n as u32);
+                    } else {
+                        return Err(DomainError::validation("invalid limit_ip"));
+                    }
+                }
+                if let Some(safu) = payload["start_after_first_use"].as_bool() {
+                    acct.start_after_first_use = safu;
+                }
+                if let Some(cycle_val) = payload.get("reset_cycle")
+                    && !cycle_val.is_null()
+                {
+                    acct.reset_cycle = serde_json::from_value(cycle_val.clone())
+                        .map_err(|_| DomainError::validation("invalid reset_cycle"))?;
+                }
                 if let Some(disabled) = payload["disabled"].as_bool() {
                     acct.disabled = disabled;
                     if disabled {
@@ -591,12 +1061,26 @@ impl ProxyAccessDomain {
                 } else if payload.get("expires_at").is_some() {
                     acct.expires_at = payload["expires_at"].as_u64();
                 }
+                if let Some(inbounds_val) = payload.get("inbounds")
+                    && !inbounds_val.is_null()
+                {
+                    let inbounds: BTreeSet<Uuid> = serde_json::from_value(inbounds_val.clone())
+                        .map_err(|_| DomainError::validation("invalid inbounds list"))?;
+                    acct.inbounds = inbounds;
+                }
                 if let Some(groups_val) = payload.get("groups")
                     && !groups_val.is_null()
                 {
-                    let groups: Vec<Uuid> = serde_json::from_value(groups_val.clone())
+                    let groups: BTreeSet<Uuid> = serde_json::from_value(groups_val.clone())
                         .map_err(|_| DomainError::validation("invalid groups list"))?;
                     acct.groups = groups;
+                }
+                if let Some(links_val) = payload.get("external_links")
+                    && !links_val.is_null()
+                {
+                    let raw_links: Vec<String> = serde_json::from_value(links_val.clone())
+                        .map_err(|_| DomainError::validation("invalid external_links list"))?;
+                    acct.external_links = validate_external_links(&raw_links)?;
                 }
                 self.save(&db)?;
             }
@@ -660,18 +1144,16 @@ impl ProxyAccessDomain {
                 let id: Uuid = serde_json::from_value(payload["id"].clone())
                     .map_err(|_| DomainError::validation("invalid account id"))?;
                 let db = self.load()?;
-                if !db.accounts.contains_key(&id) {
-                    return Err(DomainError::new(
-                        ErrorCode::NotFound,
-                        "proxy-access account not found",
-                    ));
-                }
-                let device_ids: Vec<String> = db
+                let acct = db.accounts.get(&id).ok_or_else(|| {
+                    DomainError::new(ErrorCode::NotFound, "proxy-access account not found")
+                })?;
+                let mut device_ids: Vec<String> = db
                     .devices
                     .values()
                     .filter(|d| d.account_id == id)
                     .map(|d| d.id.to_string())
                     .collect();
+                device_ids.push(format!("client:{}", acct.uuid));
                 if let Some(meter) = self.traffic_meter.as_ref() {
                     meter.reset_devices(&device_ids)?;
                 }
@@ -737,10 +1219,107 @@ struct ProxyAccessRenderer {
     traffic_meter: Option<Arc<dyn TrafficMeterPort>>,
 }
 
+fn vless_inbound_supports_vision_flow(inbound: &Value) -> bool {
+    let network = inbound
+        .get("streamSettings")
+        .and_then(|s| s.get("network"))
+        .and_then(Value::as_str)
+        .unwrap_or("raw");
+    if !matches!(network, "raw" | "tcp") {
+        return false;
+    }
+    let security = inbound
+        .get("streamSettings")
+        .and_then(|s| s.get("security"))
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    matches!(security, "tls" | "reality")
+}
+
+/// Resolve the set of Catalogue inbound UUIDs an account is bound to.
+///
+/// Returns `None` when both `acct.inbounds` and `acct.groups` are empty, indicating wildcard
+/// binding to ALL enabled inbounds.
+fn resolve_account_bound_inbounds(
+    acct: &ProxyAccount,
+    catalogue: Option<&Catalogue>,
+) -> Option<BTreeSet<Uuid>> {
+    if acct.inbounds.is_empty() && acct.groups.is_empty() {
+        return None;
+    }
+    let mut bound = acct.inbounds.clone();
+    if let Some(cat) = catalogue {
+        for group_id in &acct.groups {
+            if let Some(group) = cat.groups.get(group_id)
+                && group.enabled
+            {
+                bound.extend(group.inbounds.iter().copied());
+            }
+        }
+    }
+    Some(bound)
+}
+
+fn build_tag_to_inbound_map(catalogue: &Catalogue) -> BTreeMap<String, (Uuid, Protocol)> {
+    let mut map = BTreeMap::new();
+    for (ib_id, ib) in &catalogue.inbounds {
+        let id_simple = ib_id.simple().to_string();
+        let tag = ib
+            .tag
+            .clone()
+            .unwrap_or_else(|| format!("managed-{id_simple}"));
+        map.insert(tag.clone(), (*ib_id, ib.protocol));
+        map.insert(format!("{tag}-ipv6"), (*ib_id, ib.protocol));
+    }
+    for (legacy_tag, slot, proto) in [
+        ("vless-xhttp", "xhttp", Protocol::Xhttp),
+        ("vless-ws", "ws", Protocol::Ws),
+        ("vless-reality", "reality", Protocol::Reality),
+    ] {
+        let seed_id = seed_inbound_uuid(slot);
+        map.entry(legacy_tag.to_owned()).or_insert((seed_id, proto));
+        map.entry(format!("{legacy_tag}-ipv6"))
+            .or_insert((seed_id, proto));
+    }
+    map
+}
+
+fn resolve_xray_ss_method(
+    inbound: &Value,
+    protocol: &str,
+    validated: Option<&ValidatedConfig>,
+    inbound_meta: Option<(Uuid, Protocol)>,
+) -> String {
+    if let Some(method) = inbound["settings"]["method"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+    {
+        return method.to_owned();
+    }
+    if let (Some(v), Some((ib_id, ib_proto))) = (validated, inbound_meta) {
+        return resolve_inbound_ss_method(v.secrets(), ib_id, ib_proto);
+    }
+    if protocol.contains("2022") {
+        "2022-blake3-aes-128-gcm".to_owned()
+    } else {
+        "chacha20-ietf-poly1305".to_owned()
+    }
+}
+
 impl ProxyAccessRenderer {
+    #[cfg(test)]
     fn contribute_xray_with_version(
         &self,
         template_version: &str,
+        xray_json: &mut Value,
+    ) -> Result<(), DomainError> {
+        self.contribute_xray_with_context(template_version, None, xray_json)
+    }
+
+    fn contribute_xray_with_context(
+        &self,
+        template_version: &str,
+        validated: Option<&ValidatedConfig>,
         xray_json: &mut Value,
     ) -> Result<(), DomainError> {
         let dom = ProxyAccessDomain::new(self.store.clone(), None)
@@ -748,57 +1327,248 @@ impl ProxyAccessRenderer {
         let Ok(db) = dom.load() else {
             return Ok(());
         };
-        if !db.enabled {
-            return Ok(());
-        }
         let now = now_secs();
         let ledger = dom.traffic_snapshot(now);
         let account_usage = aggregate_account_usage(&db, &ledger);
-        let active_devices: Vec<(&ProxyDevice, &ProxyAccount)> = db
-            .devices
+
+        let active_direct_accounts: Vec<&ProxyAccount> = db
+            .accounts
             .values()
-            .filter(|d| d.active)
-            .filter_map(|d| {
-                db.accounts
-                    .get(&d.account_id)
-                    .filter(|a| {
-                        let (up, down) = account_usage.get(&a.id).copied().unwrap_or((0, 0));
-                        is_account_eligible(a, up.saturating_add(down), now)
-                    })
-                    .map(|a| (d, a))
+            .filter(|a| a.auth_mode == ProxyAuthMode::Direct)
+            .filter(|a| {
+                let (up, down) = account_usage.get(&a.id).copied().unwrap_or((0, 0));
+                is_account_eligible(a, up.saturating_add(down), now)
             })
             .collect();
-        if active_devices.is_empty() {
+
+        let active_devices: Vec<(&ProxyDevice, &ProxyAccount)> = if db.enabled {
+            db.devices
+                .values()
+                .filter(|d| d.active)
+                .filter_map(|d| {
+                    db.accounts
+                        .get(&d.account_id)
+                        .filter(|a| {
+                            let (up, down) = account_usage.get(&a.id).copied().unwrap_or((0, 0));
+                            is_account_eligible(a, up.saturating_add(down), now)
+                        })
+                        .map(|a| (d, a))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        if active_direct_accounts.is_empty() && active_devices.is_empty() {
             return Ok(());
         }
+
+        let catalogue = validated.map(|v| adapt_legacy_v1_to_catalogue(v.config()));
+        let tag_to_inbound = catalogue
+            .as_ref()
+            .map(build_tag_to_inbound_map)
+            .unwrap_or_default();
+
+        let direct_bindings: Vec<(&ProxyAccount, Option<BTreeSet<Uuid>>)> = active_direct_accounts
+            .into_iter()
+            .map(|acct| {
+                (
+                    acct,
+                    resolve_account_bound_inbounds(acct, catalogue.as_ref()),
+                )
+            })
+            .collect();
+        let device_bindings: Vec<(&ProxyDevice, &ProxyAccount, Option<BTreeSet<Uuid>>)> =
+            active_devices
+                .into_iter()
+                .map(|(dev, acct)| {
+                    (
+                        dev,
+                        acct,
+                        resolve_account_bound_inbounds(acct, catalogue.as_ref()),
+                    )
+                })
+                .collect();
+
         let Some(inbounds) = xray_json["inbounds"].as_array_mut() else {
             return Ok(());
         };
         let stats_enabled = nodectl_render::xray_stats_enabled(template_version);
+
         for inbound in inbounds {
-            if inbound["protocol"].as_str() != Some("vless") {
+            let protocol = inbound["protocol"]
+                .as_str()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if !matches!(
+                protocol.as_str(),
+                "vless"
+                    | "vmess"
+                    | "trojan"
+                    | "shadowsocks"
+                    | "shadowsocks2022"
+                    | "shadowsocks-2022"
+            ) {
                 continue;
             }
-            if let Some(clients) = inbound["settings"]["clients"].as_array_mut() {
-                let template_flow = clients.first().and_then(|c| c.get("flow").cloned());
-                for (dev, acct) in &active_devices {
-                    let mut entry = if stats_enabled {
-                        json!({
-                            "id": dev.transit_uuid.to_string(),
-                            "email": format!("device:{}", dev.id),
-                            "level": 0,
-                        })
-                    } else {
-                        json!({
-                            "id": dev.transit_uuid.to_string(),
-                            "email": format!("{}#{}", acct.username, dev.id.simple()),
-                        })
-                    };
-                    if let Some(flow) = &template_flow {
-                        entry["flow"] = flow.clone();
-                    }
-                    clients.push(entry);
+
+            let inbound_meta = inbound["tag"]
+                .as_str()
+                .and_then(|tag| tag_to_inbound.get(tag).copied());
+            let inbound_id = inbound_meta.map(|(id, _)| id);
+
+            let supports_vision =
+                protocol == "vless" && vless_inbound_supports_vision_flow(inbound);
+            let is_ss = matches!(
+                protocol.as_str(),
+                "shadowsocks" | "shadowsocks2022" | "shadowsocks-2022"
+            );
+            let ss_method = if is_ss {
+                Some(resolve_xray_ss_method(
+                    inbound,
+                    &protocol,
+                    validated,
+                    inbound_meta,
+                ))
+            } else {
+                None
+            };
+
+            if is_ss {
+                if !inbound["settings"].is_object() {
+                    inbound["settings"] = json!({});
                 }
+                if !inbound["settings"]["clients"].is_array() {
+                    inbound["settings"]["clients"] = json!([]);
+                }
+            }
+
+            let Some(clients) = inbound["settings"]["clients"].as_array_mut() else {
+                continue;
+            };
+            let template_flow = clients.first().and_then(|c| c.get("flow").cloned());
+            let mut existing_emails: BTreeSet<String> = clients
+                .iter()
+                .filter_map(|c| c.get("email").and_then(Value::as_str).map(str::to_owned))
+                .collect();
+
+            for (acct, bound_opt) in &direct_bindings {
+                let bound = match bound_opt {
+                    None => true,
+                    Some(set) => inbound_id.is_some_and(|id| set.contains(&id)),
+                };
+                if !bound {
+                    continue;
+                }
+                let email = format!("client:{}", acct.uuid);
+                if !existing_emails.insert(email.clone()) {
+                    continue;
+                }
+                let mut entry = match protocol.as_str() {
+                    "vless" => {
+                        let mut e = json!({
+                            "id": acct.uuid.to_string(),
+                            "email": email,
+                        });
+                        if supports_vision {
+                            if let Some(flow) = acct.flow.as_deref().filter(|f| !f.is_empty()) {
+                                e["flow"] = json!(flow);
+                            } else if let Some(flow) = &template_flow {
+                                e["flow"] = flow.clone();
+                            }
+                        }
+                        e
+                    }
+                    "vmess" => json!({
+                        "id": acct.uuid.to_string(),
+                        "email": email,
+                    }),
+                    "trojan" => json!({
+                        "password": acct.password,
+                        "email": email,
+                    }),
+                    "shadowsocks" | "shadowsocks2022" | "shadowsocks-2022" => {
+                        let method = ss_method.as_deref().unwrap_or("chacha20-ietf-poly1305");
+                        if method.starts_with("2022-blake3-") {
+                            let user_key = derive_ss2022_user_key(&acct.password, method);
+                            json!({
+                                "password": user_key,
+                                "email": email,
+                            })
+                        } else {
+                            json!({
+                                "password": acct.password,
+                                "method": method,
+                                "email": email,
+                            })
+                        }
+                    }
+                    _ => continue,
+                };
+                if stats_enabled {
+                    entry["level"] = json!(0);
+                }
+                clients.push(entry);
+            }
+
+            for (dev, acct, bound_opt) in &device_bindings {
+                let bound = match bound_opt {
+                    None => true,
+                    Some(set) => inbound_id.is_some_and(|id| set.contains(&id)),
+                };
+                if !bound {
+                    continue;
+                }
+                let email = if stats_enabled {
+                    format!("device:{}", dev.id)
+                } else {
+                    format!("{}#{}", acct.username, dev.id.simple())
+                };
+                if !existing_emails.insert(email.clone()) {
+                    continue;
+                }
+                let mut entry = match protocol.as_str() {
+                    "vless" => {
+                        let mut e = json!({
+                            "id": dev.transit_uuid.to_string(),
+                            "email": email,
+                        });
+                        if supports_vision && let Some(flow) = &template_flow {
+                            e["flow"] = flow.clone();
+                        }
+                        e
+                    }
+                    "vmess" => json!({
+                        "id": dev.transit_uuid.to_string(),
+                        "email": email,
+                    }),
+                    "trojan" => json!({
+                        "password": dev.transit_uuid.to_string(),
+                        "email": email,
+                    }),
+                    "shadowsocks" | "shadowsocks2022" | "shadowsocks-2022" => {
+                        let method = ss_method.as_deref().unwrap_or("chacha20-ietf-poly1305");
+                        let dev_secret = dev.transit_uuid.to_string();
+                        if method.starts_with("2022-blake3-") {
+                            let user_key = derive_ss2022_user_key(&dev_secret, method);
+                            json!({
+                                "password": user_key,
+                                "email": email,
+                            })
+                        } else {
+                            json!({
+                                "password": dev_secret,
+                                "method": method,
+                                "email": email,
+                            })
+                        }
+                    }
+                    _ => continue,
+                };
+                if stats_enabled {
+                    entry["level"] = json!(0);
+                }
+                clients.push(entry);
             }
         }
         Ok(())
@@ -815,7 +1585,7 @@ impl RenderContributor for ProxyAccessRenderer {
         ctx: &RenderContext<'_>,
         xray_json: &mut Value,
     ) -> Result<(), DomainError> {
-        self.contribute_xray_with_version(ctx.template_version, xray_json)
+        self.contribute_xray_with_context(ctx.template_version, Some(ctx.validated), xray_json)
     }
 }
 
@@ -1089,6 +1859,33 @@ impl DowngradeFloorContributor for ProxyAccessDomain {
     }
 }
 
+fn build_subscription_client_view(
+    acct: &ProxyAccount,
+    account_usage: &BTreeMap<Uuid, (u64, u64)>,
+    now: u64,
+) -> SubscriptionClientView {
+    let (used_up_bytes, used_down_bytes) = account_usage.get(&acct.id).copied().unwrap_or((0, 0));
+    let active = is_account_eligible(acct, used_up_bytes.saturating_add(used_down_bytes), now);
+    SubscriptionClientView {
+        account_id: acct.id,
+        name: acct.username.clone(),
+        auth_mode: acct.auth_mode,
+        uuid: acct.uuid,
+        password: acct.password.clone(),
+        flow: acct.flow.clone(),
+        sub_id: acct.sub_id.clone(),
+        enabled: !acct.disabled,
+        active,
+        groups: acct.groups.iter().copied().collect(),
+        inbounds: acct.inbounds.iter().copied().collect(),
+        used_up_bytes,
+        used_down_bytes,
+        quota_bytes: acct.quota_bytes,
+        expires_at: acct.expires_at,
+        external_links: acct.external_links.clone(),
+    }
+}
+
 impl ProxyClientLookupPort for ProxyAccessDomain {
     fn list_active_clients(&self) -> Result<Vec<EnrolledClientView>, DomainError> {
         let db = self.load()?;
@@ -1115,7 +1912,7 @@ impl ProxyClientLookupPort for ProxyAccessDomain {
                 label: dev.label.clone(),
                 transit_uuid: dev.transit_uuid,
                 active: true,
-                groups: acct.groups.clone(),
+                groups: acct.groups.iter().copied().collect(),
                 used_up_bytes,
                 used_down_bytes,
                 quota_bytes: acct.quota_bytes,
@@ -1147,7 +1944,7 @@ impl ProxyClientLookupPort for ProxyAccessDomain {
                 let eligible = is_account_eligible(acct, up.saturating_add(down), now);
                 (
                     acct.username.clone(),
-                    acct.groups.clone(),
+                    acct.groups.iter().copied().collect(),
                     eligible,
                     up,
                     down,
@@ -1170,6 +1967,43 @@ impl ProxyClientLookupPort for ProxyAccessDomain {
             quota_bytes,
             expires_at,
         }))
+    }
+
+    fn get_client_by_sub_id(
+        &self,
+        sub_id: &str,
+    ) -> Result<Option<SubscriptionClientView>, DomainError> {
+        let trimmed = sub_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let db = self.load()?;
+        let now = now_secs();
+        let ledger = self.traffic_snapshot(now);
+        let account_usage = aggregate_account_usage(&db, &ledger);
+        let found = db
+            .accounts
+            .values()
+            .find(|acct| bool::from(acct.sub_id.as_bytes().ct_eq(trimmed.as_bytes())));
+        Ok(found.map(|acct| build_subscription_client_view(acct, &account_usage, now)))
+    }
+
+    fn get_account_client(
+        &self,
+        account_id: Uuid,
+    ) -> Result<Option<SubscriptionClientView>, DomainError> {
+        let db = self.load()?;
+        let Some(acct) = db.accounts.get(&account_id) else {
+            return Ok(None);
+        };
+        let now = now_secs();
+        let ledger = self.traffic_snapshot(now);
+        let account_usage = aggregate_account_usage(&db, &ledger);
+        Ok(Some(build_subscription_client_view(
+            acct,
+            &account_usage,
+            now,
+        )))
     }
 }
 
@@ -1296,7 +2130,7 @@ mod tests {
         let active_id = dom
             .execute_action(
                 "create_account",
-                &json!({ "username": "active_u", "password": "password123", "quota_bytes": 1000 }),
+                &json!({ "username": "active_u", "auth_mode": "device_claim", "password": "password123", "quota_bytes": 1000 }),
             )
             .unwrap()
             .id
@@ -1306,7 +2140,7 @@ mod tests {
         let expired_id = dom
             .execute_action(
                 "create_account",
-                &json!({ "username": "expired_u", "password": "password123", "expires_at": 1 }),
+                &json!({ "username": "expired_u", "auth_mode": "device_claim", "password": "password123", "expires_at": 1 }),
             )
             .unwrap()
             .id
@@ -1316,7 +2150,7 @@ mod tests {
         let over_id = dom
             .execute_action(
                 "create_account",
-                &json!({ "username": "over_u", "password": "password123", "quota_bytes": 500 }),
+                &json!({ "username": "over_u", "auth_mode": "device_claim", "password": "password123", "quota_bytes": 500 }),
             )
             .unwrap()
             .id
@@ -1727,5 +2561,695 @@ mod tests {
             assert_eq!(dev_client["email"].as_str(), Some(expected_email.as_str()));
             assert_eq!(dev_client["level"].as_u64(), Some(0));
         }
+    }
+
+    #[test]
+    fn legacy_access_json_deserializes_as_device_claim_with_auto_credentials() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let legacy_acct_id = Uuid::new_v4();
+        let legacy_dev_id = Uuid::new_v4();
+        let legacy_json = json!({
+            "enabled": true,
+            "ttl_seconds": 3600,
+            "accounts": {
+                legacy_acct_id.to_string(): {
+                    "id": legacy_acct_id,
+                    "username": "legacy_alice",
+                    "password_salt": "00112233445566778899aabbccddeeff",
+                    "password_hash": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+                    "iterations": 120000,
+                    "disabled": false,
+                    "device_limit": 2,
+                    "quota_bytes": null,
+                    "groups": []
+                }
+            },
+            "devices": {
+                legacy_dev_id.to_string(): {
+                    "id": legacy_dev_id,
+                    "account_id": legacy_acct_id,
+                    "label": "legacy-phone",
+                    "transit_uuid": Uuid::new_v4(),
+                    "portal_uuid": Uuid::new_v4(),
+                    "active": true
+                }
+            },
+            "sessions": {},
+            "claims": {}
+        });
+        let access_dir = tmp.path().join("state/proxy-access");
+        fs::create_dir_all(&access_dir).unwrap();
+        fs::write(
+            access_dir.join("access.json"),
+            serde_json::to_vec_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+
+        let dom = ProxyAccessDomain::new(store, None);
+        let db = dom.load().unwrap();
+        let acct = db.accounts.get(&legacy_acct_id).unwrap();
+        assert_eq!(acct.auth_mode, ProxyAuthMode::DeviceClaim);
+        assert!(!acct.uuid.is_nil());
+        assert!(acct.password.len() >= 16);
+        assert!((16..=24).contains(&acct.sub_id.len()));
+        assert!(acct.inbounds.is_empty());
+        assert!(acct.external_links.is_empty());
+    }
+
+    #[test]
+    fn direct_client_creation_without_web_password_and_validation_rules() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let dom = ProxyAccessDomain::new(store, None);
+
+        // Create Direct client with ZERO password supplied (no web portal password required!)
+        let res = dom
+            .execute_action(
+                "create_account",
+                &json!({
+                    "username": "direct_bob",
+                    "flow": "xtls-rprx-vision",
+                    "limit_ip": 3,
+                    "start_after_first_use": true,
+                    "reset_cycle": "monthly",
+                    "external_links": ["vless://example@1.2.3.4:443#backup"]
+                }),
+            )
+            .unwrap();
+        let id = res.id.unwrap();
+        let db = dom.load().unwrap();
+        let acct = db.accounts.get(&id).unwrap();
+        assert_eq!(acct.auth_mode, ProxyAuthMode::Direct);
+        assert!(acct.password_hash.is_empty());
+        assert!(acct.password_salt.is_empty());
+        assert!(!acct.uuid.is_nil());
+        assert!(acct.password.len() >= 16);
+        assert!((16..=24).contains(&acct.sub_id.len()));
+        assert_eq!(acct.flow.as_deref(), Some("xtls-rprx-vision"));
+        assert_eq!(acct.limit_ip, Some(3));
+        assert!(acct.start_after_first_use);
+        assert_eq!(acct.reset_cycle, ClientResetCycle::Monthly);
+        assert_eq!(
+            acct.external_links,
+            vec!["vless://example@1.2.3.4:443#backup".to_owned()]
+        );
+
+        // Snapshot exposes new fields including sub_url
+        let summary = res.state.accounts.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(summary.auth_mode, ProxyAuthMode::Direct);
+        assert_eq!(summary.sub_id, acct.sub_id);
+        assert_eq!(
+            summary.sub_url.as_deref(),
+            Some(format!("/nodes/sub/{}", acct.sub_id).as_str())
+        );
+
+        // Duplicate sub_id is rejected
+        assert!(
+            dom.execute_action(
+                "create_account",
+                &json!({
+                    "username": "direct_dup",
+                    "sub_id": acct.sub_id
+                }),
+            )
+            .is_err()
+        );
+
+        // Nil UUID is rejected
+        assert!(
+            dom.execute_action(
+                "create_account",
+                &json!({
+                    "username": "direct_nil",
+                    "uuid": Uuid::nil()
+                }),
+            )
+            .is_err()
+        );
+
+        // Control chars in external_links are rejected
+        assert!(
+            dom.execute_action(
+                "create_account",
+                &json!({
+                    "username": "direct_bad_link",
+                    "external_links": ["vless://ok\nInjectedHeader: bad"]
+                }),
+            )
+            .is_err()
+        );
+
+        // Update account works without requiring a web password
+        let updated = dom
+            .execute_action(
+                "update_account",
+                &json!({
+                    "id": id,
+                    "limit_ip": 5,
+                    "reset_cycle": "weekly",
+                    "rotate_sub_id": true
+                }),
+            )
+            .unwrap();
+        let after = updated.state.accounts.iter().find(|a| a.id == id).unwrap();
+        assert_eq!(after.limit_ip, Some(5));
+        assert_eq!(after.reset_cycle, ClientResetCycle::Weekly);
+        assert_ne!(after.sub_id, acct.sub_id);
+    }
+
+    #[test]
+    fn multi_protocol_xray_compilation_and_group_inbound_resolution() {
+        use nodectl_contracts::{
+            Secrets, ValidatedConfig,
+            catalogue::{
+                Catalogue, Group, Inbound, Listener, Protocol, Security, Transport, VlessFlow,
+            },
+            config::{
+                Clients, Node, Ports, Reality, Runtime, Tls, Transport as CfgTransport, Warp,
+                Website, Ws, Xhttp,
+            },
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let dom = ProxyAccessDomain::new(store.clone(), None);
+
+        let vless_tcp_reality_id = Uuid::new_v4();
+        let vless_xhttp_id = Uuid::new_v4();
+        let vmess_ws_id = Uuid::new_v4();
+        let trojan_tcp_id = Uuid::new_v4();
+        let ss_legacy_id = Uuid::new_v4();
+        let ss2022_id = Uuid::new_v4();
+        let group_id = Uuid::new_v4();
+
+        let make_ib = |remark: &str,
+                       tag: &str,
+                       protocol: Protocol,
+                       path: &str,
+                       port: u16,
+                       transport: Transport,
+                       security: Security,
+                       listener: Listener,
+                       flow: Option<VlessFlow>| Inbound {
+            remark: remark.into(),
+            protocol,
+            path: path.into(),
+            port,
+            enabled: true,
+            transport: Some(transport),
+            security: Some(security),
+            listener: Some(listener),
+            xhttp_mode: None,
+            flow,
+            vless_encryption: None,
+            fallback_parent: None,
+            expires: None,
+            tunnel: None,
+            tun: None,
+            sniffing: None,
+            tag: Some(tag.into()),
+            uds_socket: None,
+            reality_server_names: None,
+            reality_target: None,
+            xver: None,
+            listen: None,
+            sniffing_override: None,
+            route_only: None,
+            stream_extra: None,
+        };
+
+        let mut cat = Catalogue {
+            materialized_builtins: true,
+            ..Default::default()
+        };
+        cat.inbounds.insert(
+            vless_tcp_reality_id,
+            make_ib(
+                "vless-tcp-reality",
+                "ib-vless-tcp-reality",
+                Protocol::Vless,
+                "",
+                20443,
+                Transport::Raw,
+                Security::Reality,
+                Listener::Dedicated,
+                Some(VlessFlow::Vision),
+            ),
+        );
+        cat.inbounds.insert(
+            vless_xhttp_id,
+            make_ib(
+                "vless-xhttp",
+                "ib-vless-xhttp",
+                Protocol::Vless,
+                "/assets/custom/stream/",
+                0,
+                Transport::Xhttp,
+                Security::Tls,
+                Listener::SharedHttps,
+                None,
+            ),
+        );
+        cat.inbounds.insert(
+            vmess_ws_id,
+            make_ib(
+                "vmess-ws",
+                "ib-vmess-ws",
+                Protocol::Vmess,
+                "/assets/custom/events",
+                0,
+                Transport::Ws,
+                Security::Tls,
+                Listener::SharedHttps,
+                None,
+            ),
+        );
+        cat.inbounds.insert(
+            trojan_tcp_id,
+            make_ib(
+                "trojan-tcp",
+                "ib-trojan-tcp",
+                Protocol::Trojan,
+                "",
+                21443,
+                Transport::Raw,
+                Security::Tls,
+                Listener::Dedicated,
+                None,
+            ),
+        );
+        cat.inbounds.insert(
+            ss_legacy_id,
+            make_ib(
+                "ss-legacy",
+                "ib-ss-legacy",
+                Protocol::Shadowsocks,
+                "",
+                22443,
+                Transport::Raw,
+                Security::None,
+                Listener::Dedicated,
+                None,
+            ),
+        );
+        cat.inbounds.insert(
+            ss2022_id,
+            make_ib(
+                "ss2022",
+                "ib-ss2022",
+                Protocol::Shadowsocks2022,
+                "",
+                23443,
+                Transport::Raw,
+                Security::None,
+                Listener::Dedicated,
+                None,
+            ),
+        );
+        cat.groups.insert(
+            group_id,
+            Group {
+                name: "vip-group".into(),
+                description: String::new(),
+                enabled: true,
+                inbounds: BTreeSet::from([trojan_tcp_id]),
+                hosts: BTreeSet::new(),
+            },
+        );
+
+        // Account 1: wildcard (empty inbounds & groups) -> bound to ALL enabled inbounds
+        let all_id = dom
+            .execute_action(
+                "create_account",
+                &json!({
+                    "username": "wildcard_user",
+                    "flow": "xtls-rprx-vision"
+                }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+
+        // Account 2: bound to vless_tcp_reality_id directly + trojan_tcp_id via group_id
+        let scoped_id = dom
+            .execute_action(
+                "create_account",
+                &json!({
+                    "username": "scoped_user",
+                    "inbounds": [vless_tcp_reality_id],
+                    "groups": [group_id]
+                }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+
+        let db = dom.load().unwrap();
+        let all_acct = db.accounts.get(&all_id).unwrap();
+        let scoped_acct = db.accounts.get(&scoped_id).unwrap();
+        let all_email = format!("client:{}", all_acct.uuid);
+        let scoped_email = format!("client:{}", scoped_acct.uuid);
+
+        let cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec![],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: BTreeMap::from([("chrome".into(), 5)]),
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: Some(cat),
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+            edge: None,
+            xray: None,
+        };
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
+            vless: None,
+            upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
+        };
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let contributors = vec![dom.render().unwrap()];
+        let mut rendered = nodectl_render::render_xray(&validated, &contributors, "7").unwrap();
+
+        // Calling contribute_xray a second time must NOT duplicate emails!
+        let ctx = RenderContext {
+            validated: &validated,
+            template_version: "7",
+        };
+        dom.render()
+            .unwrap()
+            .contribute_xray(&ctx, &mut rendered)
+            .unwrap();
+
+        let inbounds = rendered["inbounds"].as_array().unwrap();
+        let find_ib = |tag: &str| {
+            inbounds
+                .iter()
+                .find(|ib| ib["tag"].as_str() == Some(tag))
+                .unwrap()
+        };
+
+        // 1. VLESS TCP/REALITY: both wildcard_user and scoped_user injected WITH vision flow
+        let tcp_clients = find_ib("ib-vless-tcp-reality")["settings"]["clients"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            tcp_clients
+                .iter()
+                .filter(|c| c["email"].as_str() == Some(all_email.as_str()))
+                .count(),
+            1,
+            "duplicate email guard failed"
+        );
+        let all_tcp = tcp_clients
+            .iter()
+            .find(|c| c["email"].as_str() == Some(all_email.as_str()))
+            .unwrap();
+        assert_eq!(
+            all_tcp["id"].as_str(),
+            Some(all_acct.uuid.to_string().as_str())
+        );
+        assert_eq!(all_tcp["flow"].as_str(), Some("xtls-rprx-vision"));
+        let scoped_tcp = tcp_clients
+            .iter()
+            .find(|c| c["email"].as_str() == Some(scoped_email.as_str()))
+            .unwrap();
+        assert_eq!(scoped_tcp["flow"].as_str(), Some("xtls-rprx-vision"));
+
+        // 2. VLESS XHTTP: wildcard_user injected WITHOUT flow (even though acct.flow is vision!),
+        //    scoped_user NOT injected
+        let xhttp_clients = find_ib("ib-vless-xhttp")["settings"]["clients"]
+            .as_array()
+            .unwrap();
+        let all_xhttp = xhttp_clients
+            .iter()
+            .find(|c| c["email"].as_str() == Some(all_email.as_str()))
+            .unwrap();
+        assert!(
+            all_xhttp.get("flow").is_none(),
+            "XHTTP VLESS inbound must NEVER receive vision flow"
+        );
+        assert!(
+            !xhttp_clients
+                .iter()
+                .any(|c| c["email"].as_str() == Some(scoped_email.as_str()))
+        );
+
+        // 3. VMess WS: wildcard_user injected with id + email, scoped_user NOT injected
+        let vmess_clients = find_ib("ib-vmess-ws")["settings"]["clients"]
+            .as_array()
+            .unwrap();
+        let all_vmess = vmess_clients
+            .iter()
+            .find(|c| c["email"].as_str() == Some(all_email.as_str()))
+            .unwrap();
+        assert_eq!(
+            all_vmess["id"].as_str(),
+            Some(all_acct.uuid.to_string().as_str())
+        );
+        assert!(
+            !vmess_clients
+                .iter()
+                .any(|c| c["email"].as_str() == Some(scoped_email.as_str()))
+        );
+
+        // 4. Trojan TCP: BOTH wildcard_user and scoped_user (via group!) injected with password
+        let trojan_clients = find_ib("ib-trojan-tcp")["settings"]["clients"]
+            .as_array()
+            .unwrap();
+        let all_trojan = trojan_clients
+            .iter()
+            .find(|c| c["email"].as_str() == Some(all_email.as_str()))
+            .unwrap();
+        assert_eq!(
+            all_trojan["password"].as_str(),
+            Some(all_acct.password.as_str())
+        );
+        let scoped_trojan = trojan_clients
+            .iter()
+            .find(|c| c["email"].as_str() == Some(scoped_email.as_str()))
+            .unwrap();
+        assert_eq!(
+            scoped_trojan["password"].as_str(),
+            Some(scoped_acct.password.as_str())
+        );
+
+        // 5. Legacy Shadowsocks: wildcard_user injected with password + method + email
+        let ss_clients = find_ib("ib-ss-legacy")["settings"]["clients"]
+            .as_array()
+            .unwrap();
+        let all_ss = ss_clients
+            .iter()
+            .find(|c| c["email"].as_str() == Some(all_email.as_str()))
+            .unwrap();
+        assert_eq!(
+            all_ss["password"].as_str(),
+            Some(all_acct.password.as_str())
+        );
+        assert_eq!(all_ss["method"].as_str(), Some("chacha20-ietf-poly1305"));
+
+        // 6. Shadowsocks-2022: wildcard_user injected with derived SIP022 user key
+        let ss2022_clients = find_ib("ib-ss2022")["settings"]["clients"]
+            .as_array()
+            .unwrap();
+        let all_ss2022 = ss2022_clients
+            .iter()
+            .find(|c| c["email"].as_str() == Some(all_email.as_str()))
+            .unwrap();
+        let expected_key = derive_ss2022_user_key(&all_acct.password, "2022-blake3-aes-128-gcm");
+        assert_eq!(all_ss2022["password"].as_str(), Some(expected_key.as_str()));
+        assert!(all_ss2022.get("method").is_none());
+    }
+
+    #[test]
+    fn subscription_client_lookup_by_sub_id_and_account_id_with_traffic() {
+        use nodectl_contracts::ports::DeviceTrafficEntry;
+        use std::sync::Mutex;
+
+        struct FakeMeter(Mutex<BTreeMap<String, DeviceTrafficEntry>>);
+        impl TrafficMeterPort for FakeMeter {
+            fn snapshot(&self, _now_unix: u64) -> TrafficLedgerView {
+                TrafficLedgerView {
+                    devices: self.0.lock().unwrap().clone(),
+                    ..Default::default()
+                }
+            }
+            fn reset_devices(&self, device_ids: &[String]) -> Result<(), DomainError> {
+                let mut g = self.0.lock().unwrap();
+                for id in device_ids {
+                    g.remove(id);
+                }
+                Ok(())
+            }
+            fn reset_stats(
+                &self,
+                _scope: Option<&str>,
+                _reset_period: Option<&str>,
+                _device_ids: Option<&[String]>,
+                now_unix: u64,
+            ) -> Result<TrafficLedgerView, DomainError> {
+                Ok(self.snapshot(now_unix))
+            }
+            fn collect_once(&self) -> Result<TrafficLedgerView, DomainError> {
+                Ok(self.snapshot(now_secs()))
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let meter = Arc::new(FakeMeter(Mutex::new(BTreeMap::new())));
+        let dom = ProxyAccessDomain::new(store, None)
+            .with_traffic_meter(Some(Arc::clone(&meter) as Arc<dyn TrafficMeterPort>));
+
+        let ib_id = Uuid::new_v4();
+        let grp_id = Uuid::new_v4();
+        let acct_id = dom
+            .execute_action(
+                "create_account",
+                &json!({
+                    "username": "sub_alice",
+                    "quota_bytes": 10_000,
+                    "inbounds": [ib_id],
+                    "groups": [grp_id],
+                    "external_links": ["trojan://pass@edge.example.com:443#ext"]
+                }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+        let db = dom.load().unwrap();
+        let acct = db.accounts.get(&acct_id).unwrap();
+
+        meter.0.lock().unwrap().insert(
+            format!("client:{}", acct.uuid),
+            DeviceTrafficEntry {
+                up_bytes: 1200,
+                down_bytes: 3400,
+                last_active_at: Some(now_secs()),
+                online: true,
+            },
+        );
+
+        let by_sub = dom
+            .get_client_by_sub_id(&acct.sub_id)
+            .unwrap()
+            .expect("must resolve by sub_id");
+        assert_eq!(by_sub.account_id, acct_id);
+        assert_eq!(by_sub.name, "sub_alice");
+        assert_eq!(by_sub.auth_mode, ProxyAuthMode::Direct);
+        assert_eq!(by_sub.uuid, acct.uuid);
+        assert_eq!(by_sub.password, acct.password);
+        assert_eq!(by_sub.sub_id, acct.sub_id);
+        assert!(by_sub.enabled);
+        assert!(by_sub.active);
+        assert_eq!(by_sub.used_up_bytes, 1200);
+        assert_eq!(by_sub.used_down_bytes, 3400);
+        assert_eq!(by_sub.quota_bytes, Some(10_000));
+        assert_eq!(by_sub.inbounds, vec![ib_id]);
+        assert_eq!(by_sub.groups, vec![grp_id]);
+        assert_eq!(
+            by_sub.external_links,
+            vec!["trojan://pass@edge.example.com:443#ext".to_owned()]
+        );
+
+        let by_acct = dom
+            .get_account_client(acct_id)
+            .unwrap()
+            .expect("must resolve by account_id");
+        assert_eq!(by_acct, by_sub);
+        assert!(
+            dom.get_client_by_sub_id("nonexistent_token")
+                .unwrap()
+                .is_none()
+        );
+
+        // Direct client-links builder returns zero-header /nodes/sub/{sub_id} URLs for all formats
+        let links = crate::http::build_direct_sub_links(
+            acct.id,
+            acct.id,
+            acct.username.clone(),
+            acct.auth_mode,
+            &acct.sub_id,
+            "node.example.com",
+        );
+        let base = format!("https://node.example.com/nodes/sub/{}", acct.sub_id);
+        assert_eq!(links.url, base);
+        assert_eq!(links.base64_url, format!("{base}?format=base64"));
+        assert_eq!(links.mihomo_url, format!("{base}?format=mihomo"));
+        assert_eq!(
+            links.mihomo_weighted_url,
+            format!("{base}?format=mihomo-weighted")
+        );
+        assert_eq!(links.singbox_url, format!("{base}?format=singbox"));
+        assert_eq!(links.xray_url, format!("{base}?format=xray"));
+        assert_eq!(links.html_url, format!("{base}?format=html"));
+        assert!(links.qr_svg.is_some());
     }
 }
