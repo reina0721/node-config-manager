@@ -27,8 +27,8 @@ use nodectl_contracts::{
     catalogue::{
         ALLOWED_ALPNS, ALLOWED_FINGERPRINTS, BuiltinInboundKind, BuiltinInboundPatch,
         BuiltinWeightsPatch, Catalogue, Host, HostSecurity, InboundSecretPatch, Protocol,
-        REALITY_FINGERPRINTS, SubSortMode, Transport, adapt_legacy_v1_to_catalogue,
-        seed_default_hosts,
+        ProtocolCapabilityEntry, REALITY_FINGERPRINTS, SubSortMode, Transport,
+        adapt_legacy_v1_to_catalogue, protocol_capability_matrix, seed_default_hosts,
     },
     evaluate_mutation,
 };
@@ -454,6 +454,7 @@ fn build_capabilities() -> CatalogueCapabilitiesResponse {
 
     CatalogueCapabilitiesResponse {
         combinations,
+        protocols: protocol_capability_matrix(),
         fingerprints: ALLOWED_FINGERPRINTS.iter().map(|&s| s.to_owned()).collect(),
         reality_fingerprints: REALITY_FINGERPRINTS.iter().map(|&s| s.to_owned()).collect(),
         alpns: ALLOWED_ALPNS.iter().map(|&s| s.to_owned()).collect(),
@@ -888,6 +889,7 @@ fn fill_random_bytes(buf: &mut [u8]) -> Result<(), DomainError> {
 
 pub(crate) fn generate_keygen(
     kind: KeygenKind,
+    server_name: Option<&str>,
     cfg: Option<&Config>,
     key_generator: Option<&dyn nodectl_contracts::ports::KeyGeneratorPort>,
 ) -> Result<KeygenResponse, DomainError> {
@@ -974,6 +976,58 @@ pub(crate) fn generate_keygen(
                 ..Default::default()
             })
         }
+        KeygenKind::Mldsa65 => {
+            let Some(cfg) = cfg else {
+                return Err(DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "node configuration is required to locate Xray binary for ML-DSA-65 keygen",
+                ));
+            };
+            let Some(kg) = key_generator else {
+                return Err(DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "ML-DSA-65 key generator is unavailable",
+                ));
+            };
+            if !kg.is_available(cfg) {
+                return Err(DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "Xray binary must be installed to generate ML-DSA-65 keys",
+                ));
+            }
+            let (seed, verify) = kg.generate_mldsa65(cfg)?;
+            Ok(KeygenResponse {
+                mldsa65_seed: Some(seed),
+                mldsa65_verify: Some(verify),
+                ..Default::default()
+            })
+        }
+        KeygenKind::Ech => {
+            let Some(cfg) = cfg else {
+                return Err(DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "node configuration is required to locate Xray binary for TLS ECH keygen",
+                ));
+            };
+            let Some(kg) = key_generator else {
+                return Err(DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "TLS ECH key generator is unavailable",
+                ));
+            };
+            if !kg.is_available(cfg) {
+                return Err(DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "Xray binary must be installed to generate TLS ECH keys",
+                ));
+            }
+            let (server_keys, config_list) = kg.generate_ech(cfg, server_name)?;
+            Ok(KeygenResponse {
+                ech_server_keys: Some(server_keys),
+                ech_config_list: Some(config_list),
+                ..Default::default()
+            })
+        }
     }
 }
 
@@ -984,12 +1038,20 @@ async fn exec_keygen(state: DomainState<CatalogueDomain>, req: KeygenRequest) ->
         .http
         .blocking
         .run(move || {
-            let cfg = if req.kind == KeygenKind::VlessEncryption {
+            let cfg = if matches!(
+                req.kind,
+                KeygenKind::VlessEncryption | KeygenKind::Mldsa65 | KeygenKind::Ech
+            ) {
                 http.store.load_raw_inputs().ok().map(|(c, _)| c)
             } else {
                 None
             };
-            generate_keygen(req.kind, cfg.as_ref(), domain.key_generator.as_deref())
+            generate_keygen(
+                req.kind,
+                req.server_name.as_deref(),
+                cfg.as_ref(),
+                domain.key_generator.as_deref(),
+            )
         })
         .await;
     match res {
@@ -1409,6 +1471,7 @@ async fn handle_clients_export(
         SwrrSlotShare,
         CatalogueOverviewResponse,
         InboundStackCapability,
+        ProtocolCapabilityEntry,
         CatalogueCapabilitiesResponse,
         KeygenKind,
         KeygenRequest,
@@ -1656,11 +1719,25 @@ mod tests {
                 reality: pair,
             })
         }
+        fn generate_mldsa65(&self, _config: &Config) -> Result<(String, String), DomainError> {
+            Ok((
+                URL_SAFE_NO_PAD.encode([0x33u8; 32]),
+                "MOCK_MLDSA65_VERIFY".into(),
+            ))
+        }
+        fn generate_ech(
+            &self,
+            _config: &Config,
+            server_name: Option<&str>,
+        ) -> Result<(String, String), DomainError> {
+            let suffix = server_name.unwrap_or("default");
+            Ok((format!("ECH_KEYS_{suffix}"), format!("ECH_LIST_{suffix}")))
+        }
     }
 
     #[test]
     fn keygen_generates_valid_crypto_for_all_kinds() {
-        let x25519 = generate_keygen(KeygenKind::X25519, None, None).unwrap();
+        let x25519 = generate_keygen(KeygenKind::X25519, None, None, None).unwrap();
         let priv_k = x25519.private_key.as_deref().unwrap();
         let pub_k = x25519.public_key.as_deref().unwrap();
         assert_eq!(
@@ -1668,7 +1745,7 @@ mod tests {
             pub_k
         );
 
-        let wg = generate_keygen(KeygenKind::Wireguard, None, None).unwrap();
+        let wg = generate_keygen(KeygenKind::Wireguard, None, None, None).unwrap();
         assert_eq!(
             BASE64_STANDARD
                 .decode(wg.private_key.as_deref().unwrap())
@@ -1684,7 +1761,7 @@ mod tests {
             32
         );
 
-        let ss128 = generate_keygen(KeygenKind::Ss2022Aes128, None, None).unwrap();
+        let ss128 = generate_keygen(KeygenKind::Ss2022Aes128, None, None, None).unwrap();
         assert_eq!(
             BASE64_STANDARD
                 .decode(ss128.password.as_deref().unwrap())
@@ -1693,7 +1770,7 @@ mod tests {
             16
         );
 
-        let ss256 = generate_keygen(KeygenKind::Ss2022Aes256, None, None).unwrap();
+        let ss256 = generate_keygen(KeygenKind::Ss2022Aes256, None, None, None).unwrap();
         assert_eq!(
             BASE64_STANDARD
                 .decode(ss256.password.as_deref().unwrap())
@@ -1702,12 +1779,12 @@ mod tests {
             32
         );
 
-        let sid = generate_keygen(KeygenKind::ShortId, None, None).unwrap();
+        let sid = generate_keygen(KeygenKind::ShortId, None, None, None).unwrap();
         let sid_str = sid.short_id.as_deref().unwrap();
         assert_eq!(sid_str.len(), 16);
         assert!(hex::decode(sid_str).is_ok());
 
-        let uid = generate_keygen(KeygenKind::Uuid, None, None).unwrap();
+        let uid = generate_keygen(KeygenKind::Uuid, None, None, None).unwrap();
         let parsed = Uuid::parse_str(uid.uuid.as_deref().unwrap()).unwrap();
         assert!(!parsed.is_nil());
 
@@ -1786,7 +1863,8 @@ mod tests {
             xray: None,
         };
         let kg_ok = MockKeygen(true);
-        let vless = generate_keygen(KeygenKind::VlessEncryption, Some(&cfg), Some(&kg_ok)).unwrap();
+        let vless =
+            generate_keygen(KeygenKind::VlessEncryption, None, Some(&cfg), Some(&kg_ok)).unwrap();
         assert!(
             vless
                 .decryption
@@ -1802,10 +1880,38 @@ mod tests {
                 .starts_with("mlkem768x25519plus.native.0rtt.")
         );
 
+        let mldsa = generate_keygen(KeygenKind::Mldsa65, None, Some(&cfg), Some(&kg_ok)).unwrap();
+        assert!(mldsa.mldsa65_seed.is_some());
+        assert_eq!(mldsa.mldsa65_verify.as_deref(), Some("MOCK_MLDSA65_VERIFY"));
+
+        let ech = generate_keygen(
+            KeygenKind::Ech,
+            Some("node.example.com"),
+            Some(&cfg),
+            Some(&kg_ok),
+        )
+        .unwrap();
+        assert_eq!(
+            ech.ech_server_keys.as_deref(),
+            Some("ECH_KEYS_node.example.com")
+        );
+        assert_eq!(
+            ech.ech_config_list.as_deref(),
+            Some("ECH_LIST_node.example.com")
+        );
+
         let kg_missing = MockKeygen(false);
-        let err = generate_keygen(KeygenKind::VlessEncryption, Some(&cfg), Some(&kg_missing))
-            .unwrap_err();
+        let err = generate_keygen(
+            KeygenKind::VlessEncryption,
+            None,
+            Some(&cfg),
+            Some(&kg_missing),
+        )
+        .unwrap_err();
         assert_eq!(err.code, ErrorCode::DependencyMissing);
+
+        let caps = build_capabilities();
+        assert_eq!(caps.protocols.len(), Protocol::MANAGED.len());
     }
 
     #[test]
@@ -2055,6 +2161,12 @@ mod tests {
             sniffing_override: None,
             route_only: None,
             stream_extra: None,
+            sniffing_metadata_only: None,
+            sniffing_domains_excluded: Vec::new(),
+            sniffing_ips_excluded: Vec::new(),
+            protocol_settings: None,
+            transport_settings: None,
+            security_settings: None,
         };
 
         // 1. Invalid InboundSecretPatch is rejected

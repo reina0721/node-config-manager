@@ -1579,6 +1579,12 @@ mod tests {
                     sniffing_override: Some(vec!["http".into(), "tls".into()]),
                     route_only: Some(true),
                     stream_extra: Some(r#"{"sockopt":{"tcpFastOpen":true}}"#.into()),
+                    sniffing_metadata_only: None,
+                    sniffing_domains_excluded: Vec::new(),
+                    sniffing_ips_excluded: Vec::new(),
+                    protocol_settings: None,
+                    transport_settings: None,
+                    security_settings: None,
                 },
             );
             m.inbounds.insert(
@@ -1609,6 +1615,12 @@ mod tests {
                     sniffing_override: None,
                     route_only: None,
                     stream_extra: None,
+                    sniffing_metadata_only: None,
+                    sniffing_domains_excluded: Vec::new(),
+                    sniffing_ips_excluded: Vec::new(),
+                    protocol_settings: None,
+                    transport_settings: None,
+                    security_settings: None,
                 },
             );
         }

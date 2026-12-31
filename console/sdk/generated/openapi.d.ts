@@ -1692,6 +1692,7 @@ export interface components {
             alpns: string[];
             combinations: components["schemas"]["InboundStackCapability"][];
             fingerprints: string[];
+            protocols: components["schemas"]["ProtocolCapabilityEntry"][];
             reality_fingerprints: string[];
             uri_schemes: string[];
         };
@@ -2525,6 +2526,37 @@ export interface components {
         };
         /** @enum {string} */
         HostSecurity: "same" | "tls" | "reality" | "none";
+        /** @enum {string} */
+        HysteriaCongestion: "bbr" | "brutal" | "force-brutal" | "reno";
+        HysteriaMasquerade: {
+            /** @default null */
+            content: string | null;
+            /** @default null */
+            dir: string | null;
+            /** @default {} */
+            headers: {
+                [key: string]: string;
+            };
+            /** @default none */
+            kind: components["schemas"]["HysteriaMasqueradeKind"];
+            /** @default null */
+            rewrite_host: boolean | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            status_code: number | null;
+            /** @default null */
+            url: string | null;
+        };
+        /** @enum {string} */
+        HysteriaMasqueradeKind: "none" | "file" | "proxy" | "string";
+        HysteriaUdphop: {
+            /** @default null */
+            interval: string | null;
+            /** @default  */
+            ports: string;
+        };
         Inbound: {
             enabled: boolean;
             /** Format: int64 */
@@ -2538,16 +2570,22 @@ export interface components {
             /** Format: int32 */
             port: number;
             protocol: components["schemas"]["Protocol"];
+            protocol_settings?: null | components["schemas"]["InboundProtocolSettings"];
             reality_server_names?: string[] | null;
             reality_target?: string | null;
             remark: string;
             route_only?: boolean | null;
             security?: null | components["schemas"]["Security"];
+            security_settings?: null | components["schemas"]["InboundSecuritySettings"];
             sniffing?: boolean | null;
+            sniffing_domains_excluded?: string[];
+            sniffing_ips_excluded?: string[];
+            sniffing_metadata_only?: boolean | null;
             sniffing_override?: string[] | null;
             stream_extra?: string | null;
             tag?: string | null;
             transport?: null | components["schemas"]["CatalogueTransport"];
+            transport_settings?: null | components["schemas"]["InboundTransportSettings"];
             tun?: null | components["schemas"]["Tun"];
             tunnel?: null | components["schemas"]["Tunnel"];
             uds_socket?: string | null;
@@ -2556,9 +2594,185 @@ export interface components {
             /** Format: int32 */
             xver?: number | null;
         };
+        InboundFallback: {
+            /** @default null */
+            alpn: string | null;
+            /** @default  */
+            dest: string;
+            /** @default null */
+            name: string | null;
+            /** @default null */
+            path: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            xver: number | null;
+        };
+        InboundProtocolSettings: {
+            /** @default [] */
+            accounts: components["schemas"]["ProxyAccountCred"][];
+            /**
+             * Format: int32
+             * @default null
+             */
+            awg_h1: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            awg_h2: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            awg_h3: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            awg_h4: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            awg_jc: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            awg_jmax: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            awg_jmin: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            awg_mtu: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            awg_s1: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            awg_s2: number | null;
+            /** @default null */
+            awg_subnet: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            default_level: number | null;
+            /** @default [] */
+            fallbacks: components["schemas"]["InboundFallback"][];
+            /** @default null */
+            http_allow_transparent: boolean | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            hy2_brutal_down_mbps: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            hy2_brutal_up_mbps: number | null;
+            /** @default null */
+            hy2_congestion: null | components["schemas"]["HysteriaCongestion"];
+            /** @default null */
+            hy2_masquerade: null | components["schemas"]["HysteriaMasquerade"];
+            /** @default null */
+            hy2_salamander_password: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            hy2_udp_idle_timeout_secs: number | null;
+            /** @default null */
+            hy2_udphop: null | components["schemas"]["HysteriaUdphop"];
+            /** @default [] */
+            masque_addresses: string[];
+            /**
+             * Format: int32
+             * @default null
+             */
+            masque_mtu: number | null;
+            /** @default null */
+            mixed_auth: null | components["schemas"]["MixedAuth"];
+            /** @default null */
+            mixed_ip: string | null;
+            /** @default null */
+            mixed_udp: boolean | null;
+            /** @default null */
+            mtproto_accept_proxy_protocol: boolean | null;
+            /** @default null */
+            mtproto_fake_tls_domain: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            mtproto_max_connections: number | null;
+            /** @default null */
+            ss_method: string | null;
+            /** @default null */
+            ss_network: null | components["schemas"]["TunnelNetwork"];
+            /** @default null */
+            testseed: number[] | null;
+            /** @default [] */
+            tuic_alpn: string[];
+            /** @default null */
+            tuic_congestion_control: string | null;
+            /** @default null */
+            tuic_zero_rtt_handshake: boolean | null;
+            /** @default null */
+            tun_auto_outbounds_interface: string | null;
+            /** @default [] */
+            tun_auto_system_routing: string[];
+            /** @default [] */
+            tun_dns: string[];
+            /**
+             * Format: int32
+             * @default null
+             */
+            tun_mtu: number | null;
+            /** @default null */
+            tunnel_follow_redirect: boolean | null;
+            /** @default {} */
+            tunnel_port_map: {
+                [key: string]: string;
+            };
+            /**
+             * Format: int32
+             * @default null
+             */
+            user_level: number | null;
+            /** @default [] */
+            wg_addresses: string[];
+            /**
+             * Format: int32
+             * @default null
+             */
+            wg_mtu: number | null;
+            /** @default null */
+            wg_no_kernel_tun: boolean | null;
+            /** @default [] */
+            wg_peers: components["schemas"]["WireguardPeer"][];
+            /** @default null */
+            wg_remote_dns: string | null;
+            /** @default null */
+            wg_reserved: number[] | null;
+        };
         InboundSecretPatch: {
             /** @default null */
             client_uuid: string | null;
+            /** @default null */
+            mldsa65_seed: string | null;
             /** @default null */
             password: string | null;
             /** @default null */
@@ -2572,6 +2786,52 @@ export interface components {
             /** @default null */
             wg_private_key: string | null;
         };
+        InboundSecuritySettings: {
+            /** @default null */
+            reality_limit_fallback_download: null | components["schemas"]["RealityLimitFallback"];
+            /** @default null */
+            reality_limit_fallback_upload: null | components["schemas"]["RealityLimitFallback"];
+            /** @default null */
+            reality_max_client_ver: string | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            reality_max_time_diff: number | null;
+            /** @default null */
+            reality_min_client_ver: string | null;
+            /** @default null */
+            reality_show: boolean | null;
+            /** @default null */
+            reality_spider_x: string | null;
+            /** @default [] */
+            tls_alpn: string[];
+            /** @default null */
+            tls_cert_file: string | null;
+            /** @default null */
+            tls_cipher_suites: string | null;
+            /** @default [] */
+            tls_curve_preferences: string[];
+            /** @default null */
+            tls_ech_server_keys: string | null;
+            /** @default null */
+            tls_enable_session_resumption: boolean | null;
+            /** @default null */
+            tls_key_file: string | null;
+            /** @default null */
+            tls_max_version: string | null;
+            /** @default null */
+            tls_min_version: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            tls_ocsp_stapling: number | null;
+            /** @default null */
+            tls_reject_unknown_sni: boolean | null;
+            /** @default null */
+            tls_server_name: string | null;
+        };
         InboundStackCapability: {
             allowed_host_securities: components["schemas"]["HostSecurity"][];
             formats: string[];
@@ -2581,6 +2841,106 @@ export interface components {
             security: components["schemas"]["Security"];
             supports_share_uri: boolean;
             transport: components["schemas"]["CatalogueTransport"];
+        };
+        InboundTransportSettings: {
+            /** @default null */
+            accept_proxy_protocol: boolean | null;
+            /** @default null */
+            grpc_authority: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            grpc_health_check_timeout: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            grpc_idle_timeout: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            grpc_initial_windows_size: number | null;
+            /** @default null */
+            grpc_multi_mode: boolean | null;
+            /** @default null */
+            grpc_permit_without_stream: boolean | null;
+            /** @default null */
+            grpc_service_name: string | null;
+            /** @default {} */
+            headers: {
+                [key: string]: string;
+            };
+            /** @default null */
+            host: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            kcp_cwnd_multiplier: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            kcp_downlink_capacity: number | null;
+            /** @default null */
+            kcp_header_type: null | components["schemas"]["MkcpHeaderType"];
+            /**
+             * Format: int32
+             * @default null
+             */
+            kcp_max_sending_window: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            kcp_mtu: number | null;
+            /** @default null */
+            kcp_seed: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            kcp_tti: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            kcp_uplink_capacity: number | null;
+            /** @default null */
+            no_grpc_header: boolean | null;
+            /** @default null */
+            no_sse_header: boolean | null;
+            /** @default null */
+            raw_http_header: null | components["schemas"]["RawHttpHeaderObfs"];
+            /**
+             * Format: int32
+             * @default null
+             */
+            sc_max_buffered_posts: number | null;
+            /** @default null */
+            sc_max_each_post_bytes: string | null;
+            /** @default null */
+            sc_min_posts_interval_ms: string | null;
+            /** @default null */
+            sc_stream_up_server_secs: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            server_max_header_bytes: number | null;
+            /** @default null */
+            sockopt: null | components["schemas"]["SockoptSettings"];
+            /**
+             * Format: int32
+             * @default null
+             */
+            ws_heartbeat_period: number | null;
+            /** @default null */
+            x_padding_bytes: string | null;
+            /** @default null */
+            xmux: null | components["schemas"]["XmuxSettings"];
         };
         /** @enum {string} */
         IpVersion: "dual" | "ipv4" | "ipv6" | "ipv4-prefer" | "ipv6-prefer";
@@ -2609,13 +2969,18 @@ export interface components {
          */
         JobStepStatus: "pending" | "running" | "done" | "failed" | "skipped";
         /** @enum {string} */
-        KeygenKind: "x25519" | "vless_encryption" | "ss2022_aes128" | "ss2022_aes256" | "wireguard" | "short_id" | "uuid";
+        KeygenKind: "x25519" | "vless_encryption" | "ss2022_aes128" | "ss2022_aes256" | "wireguard" | "short_id" | "uuid" | "mldsa65" | "ech";
         KeygenRequest: {
             kind: components["schemas"]["KeygenKind"];
+            server_name?: string | null;
         };
         KeygenResponse: {
             decryption?: string | null;
+            ech_config_list?: string | null;
+            ech_server_keys?: string | null;
             encryption?: string | null;
+            mldsa65_seed?: string | null;
+            mldsa65_verify?: string | null;
             password?: string | null;
             private_key?: string | null;
             public_key?: string | null;
@@ -2642,6 +3007,10 @@ export interface components {
         LoopbackProxyProfile: "standard" | "librespeed" | "openlist";
         /** @enum {string} */
         LoopbackProxyProtocol: "http" | "https" | "grpc";
+        /** @enum {string} */
+        MixedAuth: "noauth" | "password";
+        /** @enum {string} */
+        MkcpHeaderType: "none" | "srtp" | "utp" | "wechat-video" | "dtls" | "wireguard" | "dns";
         /** @enum {string} */
         Network: "tcp" | "udp";
         NetworkData: {
@@ -2874,6 +3243,23 @@ export interface components {
         };
         /** @enum {string} */
         Protocol: "xhttp" | "ws" | "reality" | "vless" | "vmess" | "trojan" | "shadowsocks" | "shadowsocks-2022" | "http" | "mixed" | "hysteria2" | "wireguard" | "tuic" | "masque" | "tunnel" | "amneziawg" | "mtproto" | "tun";
+        ProtocolCapabilityEntry: {
+            allowed_ciphers?: string[];
+            formats: string[];
+            listeners: components["schemas"]["Listener"][];
+            protocol: components["schemas"]["Protocol"];
+            runtime: string;
+            securities_by_transport: {
+                [key: string]: components["schemas"]["Security"][];
+            };
+            supports_fallbacks: boolean;
+            supports_host_projection: boolean;
+            supports_share_uri: boolean;
+            supports_sniffing: boolean;
+            supports_vision_flow: boolean;
+            supports_vless_encryption: boolean;
+            transports: components["schemas"]["CatalogueTransport"][];
+        };
         /**
          * @description Strongly-typed action request for `POST /proxy-access`.
          *     Backward-compatible with flat `{ action, payload }` callers as well as typed fields.
@@ -2911,6 +3297,10 @@ export interface components {
         };
         ProxyAccessResponse: {
             data: components["schemas"]["ProxyAccessData"];
+        };
+        ProxyAccountCred: {
+            pass: string;
+            user: string;
         };
         ProxyAccountSummary: {
             active_sessions: number;
@@ -2969,9 +3359,50 @@ export interface components {
             /** Format: int64 */
             used_up_bytes?: number;
         };
+        RawHttpHeaderObfs: {
+            /** @default false */
+            enabled: boolean;
+            /** @default {} */
+            headers: {
+                [key: string]: string[];
+            };
+            /** @default null */
+            method: string | null;
+            /** @default [] */
+            paths: string[];
+            /** @default {} */
+            response_headers: {
+                [key: string]: string[];
+            };
+            /** @default null */
+            response_reason: string | null;
+            /** @default null */
+            response_status: string | null;
+            /** @default null */
+            response_version: string | null;
+            /** @default null */
+            version: string | null;
+        };
         Reality: {
             mode: string;
             path: string;
+        };
+        RealityLimitFallback: {
+            /**
+             * Format: int64
+             * @default null
+             */
+            after_bytes: number | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            burst_bytes_per_sec: number | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            bytes_per_sec: number | null;
         };
         ReleaseSummaryDto: {
             notes?: string | null;
@@ -3268,6 +3699,60 @@ export interface components {
         ShareStatusResponse: {
             data: components["schemas"]["ShareStatusData"];
         };
+        SockoptSettings: {
+            /** @default null */
+            accept_proxy_protocol: boolean | null;
+            /** @default null */
+            dialer_proxy: string | null;
+            /** @default null */
+            domain_strategy: string | null;
+            /** @default null */
+            interface: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            mark: number | null;
+            /** @default null */
+            penetrate: boolean | null;
+            /** @default null */
+            tcp_congestion: string | null;
+            /** @default null */
+            tcp_fast_open: boolean | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            tcp_keep_alive_idle: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            tcp_keep_alive_interval: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            tcp_max_seg: number | null;
+            /** @default null */
+            tcp_mptcp: boolean | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            tcp_user_timeout: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            tcp_window_clamp: number | null;
+            /** @default null */
+            tproxy: string | null;
+            /** @default [] */
+            trusted_x_forwarded_for: string[];
+            /** @default null */
+            v6only: boolean | null;
+        };
         /** @enum {string} */
         SubDefaultFormat: "auto" | "mihomo-weighted" | "mihomo" | "singbox" | "base64" | "xray";
         /** @enum {string} */
@@ -3515,6 +4000,23 @@ export interface components {
             reserved_paths?: string[];
             root: string;
         };
+        WireguardPeer: {
+            /** @default [] */
+            allowed_ips: string[];
+            /** @default null */
+            email: string | null;
+            /** @default null */
+            endpoint: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            keep_alive: number | null;
+            /** @default null */
+            pre_shared_key: string | null;
+            /** @default  */
+            public_key: string;
+        };
         WizardDefaults: {
             enable_cn_warp?: boolean;
             enable_distribution?: boolean;
@@ -3548,6 +4050,23 @@ export interface components {
         };
         /** @enum {string} */
         XhttpMode: "auto" | "packet-up" | "stream-up" | "stream-one";
+        XmuxSettings: {
+            /** @default null */
+            c_max_reuse_times: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            h_keep_alive_period: number | null;
+            /** @default null */
+            h_max_request_times: string | null;
+            /** @default null */
+            h_max_reusable_secs: string | null;
+            /** @default null */
+            max_concurrency: string | null;
+            /** @default null */
+            max_connections: string | null;
+        };
         XrayDnsConfig: {
             /** @default false */
             disable_cache: boolean;

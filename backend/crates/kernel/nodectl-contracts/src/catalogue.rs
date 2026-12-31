@@ -350,6 +350,11 @@ const GRPC_TLS: Stack = Stack {
     transport: Transport::Grpc,
     ..RAW_TLS
 };
+const GRPC_REALITY: Stack = Stack {
+    transport: Transport::Grpc,
+    security: Security::Reality,
+    listener: Listener::Dedicated,
+};
 const UPGRADE_TLS: Stack = Stack {
     transport: Transport::Httpupgrade,
     ..RAW_TLS
@@ -366,7 +371,9 @@ const VLESS_STACKS: &[Stack] = &[
     RAW_TLS,
     RAW_REALITY,
     GRPC_TLS,
+    GRPC_REALITY,
     UPGRADE_TLS,
+    MKCP,
 ];
 const STREAM_STACKS: &[Stack] = &[RAW_TLS, SHARED_WS, GRPC_TLS, UPGRADE_TLS, MKCP];
 const SS_STACKS: &[Stack] = &[Stack {
@@ -482,6 +489,143 @@ impl Protocol {
             _ => None,
         }
     }
+
+    pub const fn supports_fallbacks(self) -> bool {
+        matches!(self, Self::Vless | Self::Trojan)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub struct ProtocolCapabilityEntry {
+    pub protocol: Protocol,
+    pub runtime: String,
+    pub transports: Vec<Transport>,
+    pub securities_by_transport: BTreeMap<String, Vec<Security>>,
+    pub listeners: Vec<Listener>,
+    pub supports_vision_flow: bool,
+    pub supports_vless_encryption: bool,
+    pub supports_fallbacks: bool,
+    pub supports_sniffing: bool,
+    pub supports_share_uri: bool,
+    pub supports_host_projection: bool,
+    pub formats: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_ciphers: Vec<String>,
+}
+
+fn transport_key(t: Transport) -> &'static str {
+    match t {
+        Transport::Raw => "raw",
+        Transport::Xhttp => "xhttp",
+        Transport::Ws => "ws",
+        Transport::Hysteria => "hysteria",
+        Transport::Grpc => "grpc",
+        Transport::Httpupgrade => "httpupgrade",
+        Transport::Mkcp => "mkcp",
+        Transport::Wireguard => "wireguard",
+        Transport::Tuic => "tuic",
+        Transport::Masque => "masque",
+        Transport::Tunnel => "tunnel",
+        Transport::Amneziawg => "amneziawg",
+        Transport::Mtproto => "mtproto",
+        Transport::Tun => "tun",
+    }
+}
+
+pub fn protocol_capability_matrix() -> Vec<ProtocolCapabilityEntry> {
+    let lock = nodectl_kernel::versions_lock();
+    let sing_box = lock.version("sing-box").unwrap_or("1.14.12");
+    let xray_masque = lock.version("xray-masque").unwrap_or("26.10.21");
+    let amneziawg = lock.version("xray-amneziawg").unwrap_or("3.1.20260828");
+    let mtg = lock.version("mtg-multi").unwrap_or("1.16.1");
+
+    Protocol::MANAGED
+        .into_iter()
+        .map(|protocol| {
+            let stacks = protocol.stacks();
+            let mut transports = Vec::new();
+            let mut securities_by_transport: BTreeMap<String, Vec<Security>> = BTreeMap::new();
+            let mut listeners = Vec::new();
+            let mut formats = Vec::new();
+
+            for stack in stacks {
+                if !transports.contains(&stack.transport) {
+                    transports.push(stack.transport);
+                }
+                let sec_list = securities_by_transport
+                    .entry(transport_key(stack.transport).to_owned())
+                    .or_default();
+                if !sec_list.contains(&stack.security) {
+                    sec_list.push(stack.security);
+                }
+                if !listeners.contains(&stack.listener) {
+                    listeners.push(stack.listener);
+                }
+                let stack_formats: &[&str] = match stack.transport {
+                    Transport::Tuic => &["mihomo", "sing-box"],
+                    Transport::Wireguard => &["xray", "wireguard"],
+                    Transport::Hysteria => &["xray", "mihomo", "hysteria2"],
+                    Transport::Mkcp | Transport::Masque => &["xray"],
+                    Transport::Tunnel | Transport::Tun => &[],
+                    Transport::Amneziawg => &["mihomo", "amneziawg"],
+                    Transport::Mtproto => &["telegram"],
+                    _ => &["xray", "mihomo"],
+                };
+                for &fmt in stack_formats {
+                    if !formats.iter().any(|f| f == fmt) {
+                        formats.push(fmt.to_owned());
+                    }
+                }
+            }
+
+            let runtime = match protocol {
+                Protocol::Tuic => format!("sing-box@{sing_box}"),
+                Protocol::Masque => format!("xray-masque@{xray_masque}"),
+                Protocol::Amneziawg => format!("amneziawg-go@{amneziawg}"),
+                Protocol::Mtproto => format!("mtg-multi@{mtg}"),
+                _ => "xray".to_owned(),
+            };
+
+            let allowed_ciphers = match protocol {
+                Protocol::Shadowsocks => ALLOWED_SS_AEAD_METHODS
+                    .iter()
+                    .map(|&s| s.to_owned())
+                    .collect(),
+                Protocol::Shadowsocks2022 => ALLOWED_SS2022_METHODS
+                    .iter()
+                    .map(|&s| s.to_owned())
+                    .collect(),
+                _ => Vec::new(),
+            };
+
+            ProtocolCapabilityEntry {
+                protocol,
+                runtime,
+                transports,
+                securities_by_transport,
+                listeners,
+                supports_vision_flow: matches!(protocol, Protocol::Vless),
+                supports_vless_encryption: matches!(protocol, Protocol::Vless),
+                supports_fallbacks: protocol.supports_fallbacks(),
+                supports_sniffing: !matches!(
+                    protocol,
+                    Protocol::Tuic | Protocol::Amneziawg | Protocol::Mtproto
+                ),
+                supports_share_uri: matches!(
+                    protocol,
+                    Protocol::Vless
+                        | Protocol::Vmess
+                        | Protocol::Trojan
+                        | Protocol::Shadowsocks
+                        | Protocol::Shadowsocks2022
+                        | Protocol::Hysteria2
+                ),
+                supports_host_projection: !matches!(protocol, Protocol::Tunnel | Protocol::Tun),
+                formats,
+                allowed_ciphers,
+            }
+        })
+        .collect()
 }
 
 pub fn inbound_capabilities() -> Value {
@@ -518,6 +662,420 @@ pub fn inbound_capabilities() -> Value {
             }))
         }).collect::<Vec<_>>()
     })
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct InboundFallback {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub dest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xver: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyAccountCred {
+    pub user: String,
+    pub pass: String,
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum MixedAuth {
+    #[default]
+    Noauth,
+    Password,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct WireguardPeer {
+    pub public_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_shared_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_alive: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_ips: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum HysteriaMasqueradeKind {
+    #[default]
+    None,
+    File,
+    Proxy,
+    String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct HysteriaMasquerade {
+    #[serde(default)]
+    pub kind: HysteriaMasqueradeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rewrite_host: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum HysteriaCongestion {
+    #[default]
+    Bbr,
+    Brutal,
+    ForceBrutal,
+    Reno,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct HysteriaUdphop {
+    pub ports: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct InboundProtocolSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub testseed: Option<[u32; 4]>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<InboundFallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_level: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ss_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ss_network: Option<TunnelNetwork>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_mtu: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wg_addresses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_reserved: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_no_kernel_tun: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_remote_dns: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wg_peers: Vec<WireguardPeer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hy2_udp_idle_timeout_secs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hy2_masquerade: Option<HysteriaMasquerade>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hy2_salamander_password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hy2_udphop: Option<HysteriaUdphop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hy2_congestion: Option<HysteriaCongestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hy2_brutal_up_mbps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hy2_brutal_down_mbps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<ProxyAccountCred>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_allow_transparent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixed_auth: Option<MixedAuth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixed_udp: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixed_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_level: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_follow_redirect: Option<bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tunnel_port_map: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masque_addresses: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub masque_mtu: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tun_mtu: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tun_dns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tun_auto_system_routing: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tun_auto_outbounds_interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuic_congestion_control: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuic_zero_rtt_handshake: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tuic_alpn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_jc: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_jmin: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_jmax: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_s1: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_s2: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_h1: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_h2: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_h3: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_h4: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_mtu: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awg_subnet: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtproto_fake_tls_domain: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtproto_max_connections: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtproto_accept_proxy_protocol: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct XmuxSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrency: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_connections: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub c_max_reuse_times: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h_max_request_times: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h_max_reusable_secs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h_keep_alive_period: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct RawHttpHeaderObfs {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub response_headers: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum MkcpHeaderType {
+    #[default]
+    None,
+    Srtp,
+    Utp,
+    WechatVideo,
+    Dtls,
+    Wireguard,
+    Dns,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct SockoptSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_fast_open: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tproxy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_proxy_protocol: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain_strategy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialer_proxy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_keep_alive_interval: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_keep_alive_idle: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_congestion: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_window_clamp: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_max_seg: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_user_timeout: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_mptcp: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub v6only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penetrate: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_x_forwarded_for: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct InboundTransportSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_proxy_protocol: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sockopt: Option<SockoptSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_http_header: Option<RawHttpHeaderObfs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_padding_bytes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_grpc_header: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_sse_header: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sc_max_each_post_bytes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sc_min_posts_interval_ms: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sc_max_buffered_posts: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sc_stream_up_server_secs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_max_header_bytes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xmux: Option<XmuxSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ws_heartbeat_period: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc_service_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc_authority: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc_multi_mode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc_idle_timeout: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc_health_check_timeout: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc_permit_without_stream: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc_initial_windows_size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kcp_mtu: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kcp_tti: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kcp_uplink_capacity: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kcp_downlink_capacity: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kcp_cwnd_multiplier: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kcp_max_sending_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kcp_header_type: Option<MkcpHeaderType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kcp_seed: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct RealityLimitFallback {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_per_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burst_bytes_per_sec: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct InboundSecuritySettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_server_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tls_alpn: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_min_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_max_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_cipher_suites: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tls_curve_preferences: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_reject_unknown_sni: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_enable_session_resumption: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_ech_server_keys: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_cert_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_key_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_ocsp_stapling: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_show: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_min_client_ver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_max_client_ver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_max_time_diff: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_spider_x: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_limit_fallback_upload: Option<RealityLimitFallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_limit_fallback_download: Option<RealityLimitFallback>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
@@ -569,6 +1127,18 @@ pub struct Inbound {
     pub route_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream_extra: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sniffing_metadata_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sniffing_domains_excluded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sniffing_ips_excluded: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_settings: Option<InboundProtocolSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_settings: Option<InboundTransportSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_settings: Option<InboundSecuritySettings>,
 }
 
 impl Inbound {
@@ -599,6 +1169,14 @@ impl Inbound {
 
     pub fn owns_tls(&self) -> bool {
         self.checked_stack().is_some_and(Stack::owns_tls)
+    }
+
+    pub fn is_expired(&self, now_unix: u64) -> bool {
+        self.expires.is_some_and(|exp| exp > 0 && now_unix >= exp)
+    }
+
+    pub fn is_effective_enabled(&self, now_unix: u64) -> bool {
+        self.enabled && !self.is_expired(now_unix)
     }
 
     pub fn port(&self, c: &Config) -> u16 {
@@ -824,6 +1402,15 @@ pub struct InboundTargetSpec {
     pub flow: Option<VlessFlow>,
     pub vless_encryption: bool,
     pub enabled: bool,
+    pub expires: Option<u64>,
+    pub protocol_settings: Option<InboundProtocolSettings>,
+    pub transport_settings: Option<InboundTransportSettings>,
+}
+
+impl InboundTargetSpec {
+    pub fn is_effective_enabled(&self, now_unix: u64) -> bool {
+        self.enabled && !self.expires.is_some_and(|exp| exp > 0 && now_unix >= exp)
+    }
 }
 
 impl Host {
@@ -913,6 +1500,8 @@ pub struct InboundSecretPatch {
     pub vless_encryption_key: Option<EncryptionPair>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wg_private_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa65_seed: Option<String>,
 }
 
 impl std::fmt::Debug for InboundSecretPatch {
@@ -940,14 +1529,32 @@ impl std::fmt::Debug for InboundSecretPatch {
                 "wg_private_key",
                 &self.wg_private_key.as_ref().map(|_| "<redacted>"),
             )
+            .field(
+                "mldsa65_seed",
+                &self.mldsa65_seed.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
 
-const ALLOWED_SS_METHODS: &[&str] = &[
-    "chacha20-ietf-poly1305",
-    "aes-256-gcm",
+pub const ALLOWED_SS_AEAD_METHODS: &[&str] = &[
     "aes-128-gcm",
+    "aes-256-gcm",
+    "chacha20-ietf-poly1305",
+    "xchacha20-ietf-poly1305",
+];
+
+pub const ALLOWED_SS2022_METHODS: &[&str] = &[
+    "2022-blake3-aes-128-gcm",
+    "2022-blake3-aes-256-gcm",
+    "2022-blake3-chacha20-poly1305",
+];
+
+pub const ALLOWED_SS_METHODS: &[&str] = &[
+    "aes-128-gcm",
+    "aes-256-gcm",
+    "chacha20-ietf-poly1305",
+    "xchacha20-ietf-poly1305",
     "2022-blake3-aes-128-gcm",
     "2022-blake3-aes-256-gcm",
     "2022-blake3-chacha20-poly1305",
@@ -1033,10 +1640,22 @@ impl InboundSecretPatch {
                 ));
             }
         }
+        if let Some(seed) = &self.mldsa65_seed {
+            let trimmed = seed.trim();
+            let decoded = URL_SAFE_NO_PAD.decode(trimmed).map_err(|_| {
+                DomainError::validation("invalid inbound secret mldsa65_seed encoding")
+            })?;
+            if decoded.len() != 32 || decoded.iter().all(|&b| b == 0) {
+                return Err(DomainError::validation(
+                    "inbound secret mldsa65_seed must be a nonzero 32-byte URL-safe base64 seed",
+                ));
+            }
+        }
         Ok(())
     }
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CatalogueEdit {
@@ -1141,6 +1760,12 @@ pub fn adapt_legacy_v1_to_catalogue(c: &Config) -> Catalogue {
                 sniffing_override: None,
                 route_only: None,
                 stream_extra: None,
+                sniffing_metadata_only: None,
+                sniffing_domains_excluded: Vec::new(),
+                sniffing_ips_excluded: Vec::new(),
+                protocol_settings: None,
+                transport_settings: None,
+                security_settings: None,
             },
         ),
         (
@@ -1171,6 +1796,12 @@ pub fn adapt_legacy_v1_to_catalogue(c: &Config) -> Catalogue {
                 sniffing_override: None,
                 route_only: None,
                 stream_extra: None,
+                sniffing_metadata_only: None,
+                sniffing_domains_excluded: Vec::new(),
+                sniffing_ips_excluded: Vec::new(),
+                protocol_settings: None,
+                transport_settings: None,
+                security_settings: None,
             },
         ),
         (
@@ -1201,6 +1832,12 @@ pub fn adapt_legacy_v1_to_catalogue(c: &Config) -> Catalogue {
                 sniffing_override: None,
                 route_only: None,
                 stream_extra: None,
+                sniffing_metadata_only: None,
+                sniffing_domains_excluded: Vec::new(),
+                sniffing_ips_excluded: Vec::new(),
+                protocol_settings: None,
+                transport_settings: None,
+                security_settings: None,
             },
         ),
     ];
@@ -1302,6 +1939,9 @@ impl Catalogue {
                 flow: ib.flow,
                 vless_encryption: ib.vless_encryption.unwrap_or(false),
                 enabled: ib.enabled,
+                expires: ib.expires,
+                protocol_settings: ib.protocol_settings.clone(),
+                transport_settings: ib.transport_settings.clone(),
             })
         };
 
@@ -1433,6 +2073,10 @@ impl CatalogueEdit {
                     }
                     if let Some(v) = patch.wg_private_key {
                         entry.wg_private_key = Some(v.trim().to_owned());
+                        secrets_changed = true;
+                    }
+                    if let Some(v) = patch.mldsa65_seed {
+                        entry.mldsa65_seed = Some(v.trim().to_owned());
                         secrets_changed = true;
                     }
                 }
@@ -1802,6 +2446,15 @@ pub fn resolve_inbound_wg_private_key(s: &Secrets, id: Uuid) -> String {
     }
     let raw_key = derive_inbound_secret_bytes(s, id, "wireguard-key");
     URL_SAFE_NO_PAD.encode(raw_key)
+}
+
+/// Resolve the optional ML-DSA-65 seed for a REALITY inbound.
+pub fn resolve_inbound_mldsa65_seed(s: &Secrets, id: Uuid) -> Option<String> {
+    s.inbounds
+        .get(&id)
+        .and_then(|ib| ib.mldsa65_seed.as_deref())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
 }
 
 /// Deterministically derive a SIP022 per-user PSK from an account password and SS-2022 cipher method.
@@ -2244,6 +2897,7 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
                             "stream_extra cannot overwrite network or security",
                         ));
                     }
+                    validate_stream_extra_value(&Value::Object(map), 0)?;
                 }
                 _ => {
                     return Err(DomainError::validation(
@@ -2251,6 +2905,37 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
                     ));
                 }
             }
+        }
+        if inbound.sniffing_domains_excluded.len() > 64
+            || !inbound.sniffing_domains_excluded.iter().all(|s| {
+                !s.is_empty()
+                    && s.len() <= 256
+                    && !s.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            })
+        {
+            return Err(DomainError::validation(
+                "invalid inbound sniffing_domains_excluded",
+            ));
+        }
+        if inbound.sniffing_ips_excluded.len() > 64
+            || !inbound.sniffing_ips_excluded.iter().all(|s| {
+                !s.is_empty()
+                    && s.len() <= 256
+                    && !s.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            })
+        {
+            return Err(DomainError::validation(
+                "invalid inbound sniffing_ips_excluded",
+            ));
+        }
+        if let Some(ps) = &inbound.protocol_settings {
+            validate_protocol_settings(inbound, ps)?;
+        }
+        if let Some(ts) = &inbound.transport_settings {
+            validate_transport_settings(stack, ts)?;
+        }
+        if let Some(ss) = &inbound.security_settings {
+            validate_security_settings(stack, ss)?;
         }
         if let Some(tunnel) = &inbound.tunnel {
             tunnel.validate()?;
@@ -2548,6 +3233,581 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
     Ok(())
 }
 
+fn validate_stream_extra_value(val: &Value, depth: usize) -> Result<(), DomainError> {
+    if depth > 8 {
+        return Err(DomainError::validation(
+            "stream_extra nesting exceeds maximum depth",
+        ));
+    }
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if k == "allowInsecure" || k == "echForceQuery" {
+                    return Err(DomainError::validation(format!(
+                        "stream_extra contains removed Xray v26 key `{k}`"
+                    )));
+                }
+                if k == "security" && v.as_str() == Some("xtls") {
+                    return Err(DomainError::validation(
+                        "stream_extra contains removed Xray v26 security `xtls`",
+                    ));
+                }
+                if k == "network"
+                    && v.as_str().is_some_and(|n| {
+                        matches!(n, "h2" | "h3" | "http" | "quic" | "domainsocket")
+                    })
+                {
+                    return Err(DomainError::validation(
+                        "stream_extra contains removed Xray v26 transport network",
+                    ));
+                }
+                validate_stream_extra_value(v, depth + 1)?;
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                validate_stream_extra_value(item, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_hy2_udphop(hop: &HysteriaUdphop) -> Result<(), DomainError> {
+    let ports = hop.ports.trim();
+    if ports.is_empty() || ports.len() > 128 {
+        return Err(DomainError::validation("invalid hy2_udphop.ports"));
+    }
+    for segment in ports.split(',') {
+        let seg = segment.trim();
+        if seg.is_empty() {
+            return Err(DomainError::validation("invalid hy2_udphop.ports segment"));
+        }
+        if let Some((start_s, end_s)) = seg.split_once('-') {
+            let start: u16 = start_s
+                .parse()
+                .map_err(|_| DomainError::validation("invalid hy2_udphop port range start"))?;
+            let end: u16 = end_s
+                .parse()
+                .map_err(|_| DomainError::validation("invalid hy2_udphop port range end"))?;
+            if start == 0 || end < start {
+                return Err(DomainError::validation("invalid hy2_udphop port range"));
+            }
+        } else {
+            let port: u16 = seg
+                .parse()
+                .map_err(|_| DomainError::validation("invalid hy2_udphop port"))?;
+            if port == 0 {
+                return Err(DomainError::validation("invalid hy2_udphop port 0"));
+            }
+        }
+    }
+    if let Some(interval) = &hop.interval {
+        let iv = interval.trim();
+        if iv.is_empty()
+            || iv.len() > 32
+            || !iv
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b's'))
+        {
+            return Err(DomainError::validation("invalid hy2_udphop.interval"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_protocol_settings(
+    inbound: &Inbound,
+    ps: &InboundProtocolSettings,
+) -> Result<(), DomainError> {
+    let proto = inbound.protocol;
+
+    if ps.testseed.is_some() && proto != Protocol::Vless {
+        return Err(DomainError::validation(
+            "protocol_settings.testseed is only valid on vless",
+        ));
+    }
+
+    if !ps.fallbacks.is_empty() {
+        if !proto.supports_fallbacks() {
+            return Err(DomainError::validation(
+                "protocol_settings.fallbacks is not supported on this protocol",
+            ));
+        }
+        if inbound.vless_encryption == Some(true) {
+            return Err(DomainError::validation(
+                "protocol_settings.fallbacks is forbidden when vless_encryption is enabled",
+            ));
+        }
+        if ps.fallbacks.len() > 32 {
+            return Err(DomainError::validation(
+                "protocol_settings.fallbacks exceeds maximum of 32",
+            ));
+        }
+        for fb in &ps.fallbacks {
+            let dest = fb.dest.trim();
+            if dest.is_empty()
+                || dest.len() > 256
+                || dest.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(DomainError::validation("invalid fallback dest"));
+            }
+            if let Some(xver) = fb.xver
+                && xver > 2
+            {
+                return Err(DomainError::validation("fallback xver must be 0, 1, or 2"));
+            }
+            if let Some(name) = &fb.name
+                && (name.len() > 256 || name.chars().any(char::is_control))
+            {
+                return Err(DomainError::validation("invalid fallback name"));
+            }
+            if let Some(alpn) = &fb.alpn
+                && (alpn.len() > 64 || alpn.chars().any(char::is_control))
+            {
+                return Err(DomainError::validation("invalid fallback alpn"));
+            }
+            if let Some(path) = &fb.path
+                && !path.is_empty()
+                && (!path.starts_with('/')
+                    || path.len() > 256
+                    || path.chars().any(|c| c.is_whitespace() || c.is_control()))
+            {
+                return Err(DomainError::validation("invalid fallback path"));
+            }
+        }
+    }
+
+    if ps.default_level.is_some() && proto != Protocol::Vmess {
+        return Err(DomainError::validation(
+            "protocol_settings.default_level is only valid on vmess",
+        ));
+    }
+
+    if let Some(method) = &ps.ss_method {
+        if !matches!(proto, Protocol::Shadowsocks | Protocol::Shadowsocks2022) {
+            return Err(DomainError::validation(
+                "protocol_settings.ss_method is only valid on shadowsocks protocols",
+            ));
+        }
+        let m = method.trim();
+        if m.eq_ignore_ascii_case("none") || m.eq_ignore_ascii_case("plain") {
+            return Err(DomainError::validation(
+                "shadowsocks cipher `none`/`plain` is removed in Xray v26",
+            ));
+        }
+        match proto {
+            Protocol::Shadowsocks if !ALLOWED_SS_AEAD_METHODS.contains(&m) => {
+                return Err(DomainError::validation(
+                    "unsupported classic shadowsocks AEAD cipher",
+                ));
+            }
+            Protocol::Shadowsocks2022 if !ALLOWED_SS2022_METHODS.contains(&m) => {
+                return Err(DomainError::validation(
+                    "shadowsocks-2022 requires a 2022-blake3-* cipher",
+                ));
+            }
+            _ => {}
+        }
+    }
+    if ps.ss_network.is_some()
+        && !matches!(proto, Protocol::Shadowsocks | Protocol::Shadowsocks2022)
+    {
+        return Err(DomainError::validation(
+            "protocol_settings.ss_network is only valid on shadowsocks protocols",
+        ));
+    }
+
+    let has_wg = ps.wg_mtu.is_some()
+        || !ps.wg_addresses.is_empty()
+        || ps.wg_reserved.is_some()
+        || ps.wg_no_kernel_tun.is_some()
+        || ps.wg_remote_dns.is_some()
+        || !ps.wg_peers.is_empty();
+    if has_wg {
+        if proto != Protocol::Wireguard {
+            return Err(DomainError::validation(
+                "protocol_settings.wg_* fields are only valid on wireguard",
+            ));
+        }
+        if let Some(mtu) = ps.wg_mtu
+            && !(576..=9000).contains(&mtu)
+        {
+            return Err(DomainError::validation(
+                "wireguard mtu must be in 576..=9000",
+            ));
+        }
+        if ps.wg_addresses.len() > 16
+            || !ps
+                .wg_addresses
+                .iter()
+                .all(|a| egress::read_cidr(a).is_some())
+        {
+            return Err(DomainError::validation("invalid wireguard wg_addresses"));
+        }
+        if ps.wg_peers.len() > 64 {
+            return Err(DomainError::validation("wireguard wg_peers exceeds 64"));
+        }
+        for peer in &ps.wg_peers {
+            let pk = peer.public_key.trim();
+            if pk.is_empty()
+                || pk.len() > 128
+                || pk.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(DomainError::validation("invalid wireguard peer public_key"));
+            }
+        }
+    }
+
+    let has_hy2 = ps.hy2_udp_idle_timeout_secs.is_some()
+        || ps.hy2_masquerade.is_some()
+        || ps.hy2_salamander_password.is_some()
+        || ps.hy2_udphop.is_some()
+        || ps.hy2_congestion.is_some()
+        || ps.hy2_brutal_up_mbps.is_some()
+        || ps.hy2_brutal_down_mbps.is_some();
+    if has_hy2 {
+        if proto != Protocol::Hysteria2 {
+            return Err(DomainError::validation(
+                "protocol_settings.hy2_* fields are only valid on hysteria2",
+            ));
+        }
+        if let Some(hop) = &ps.hy2_udphop {
+            validate_hy2_udphop(hop)?;
+        }
+        if let Some(masq) = &ps.hy2_masquerade {
+            match masq.kind {
+                HysteriaMasqueradeKind::File => {
+                    if !masq.dir.as_deref().is_some_and(config::abs_path) {
+                        return Err(DomainError::validation(
+                            "hy2_masquerade kind=file requires absolute dir path",
+                        ));
+                    }
+                }
+                HysteriaMasqueradeKind::Proxy => {
+                    let ok = masq.url.as_deref().is_some_and(|u| {
+                        (u.starts_with("http://") || u.starts_with("https://"))
+                            && u.len() <= 256
+                            && !u.chars().any(|c| c.is_whitespace() || c.is_control())
+                    });
+                    if !ok {
+                        return Err(DomainError::validation(
+                            "hy2_masquerade kind=proxy requires valid http(s) url",
+                        ));
+                    }
+                }
+                HysteriaMasqueradeKind::None | HysteriaMasqueradeKind::String => {}
+            }
+        }
+    }
+
+    if !ps.accounts.is_empty() {
+        if !matches!(proto, Protocol::Http | Protocol::Mixed) {
+            return Err(DomainError::validation(
+                "protocol_settings.accounts is only valid on http or mixed",
+            ));
+        }
+        if ps.accounts.len() > 128
+            || !ps.accounts.iter().all(|a| {
+                !a.user.is_empty()
+                    && !a.pass.is_empty()
+                    && a.user.len() <= 128
+                    && a.pass.len() <= 256
+                    && !a.user.chars().any(char::is_control)
+                    && !a.pass.chars().any(char::is_control)
+            })
+        {
+            return Err(DomainError::validation("invalid proxy accounts"));
+        }
+    }
+    if ps.http_allow_transparent.is_some() && proto != Protocol::Http {
+        return Err(DomainError::validation(
+            "protocol_settings.http_allow_transparent is only valid on http",
+        ));
+    }
+    if (ps.mixed_auth.is_some() || ps.mixed_udp.is_some() || ps.mixed_ip.is_some())
+        && proto != Protocol::Mixed
+    {
+        return Err(DomainError::validation(
+            "protocol_settings.mixed_* fields are only valid on mixed",
+        ));
+    }
+    if let Some(ip) = &ps.mixed_ip
+        && ip.parse::<IpAddr>().is_err()
+    {
+        return Err(DomainError::validation(
+            "protocol_settings.mixed_ip must be a valid IP address",
+        ));
+    }
+    if ps.user_level.is_some()
+        && !matches!(
+            proto,
+            Protocol::Http | Protocol::Mixed | Protocol::Tunnel | Protocol::Tun
+        )
+    {
+        return Err(DomainError::validation(
+            "protocol_settings.user_level is only valid on http, mixed, tunnel, or tun",
+        ));
+    }
+    if (ps.tunnel_follow_redirect.is_some() || !ps.tunnel_port_map.is_empty())
+        && proto != Protocol::Tunnel
+    {
+        return Err(DomainError::validation(
+            "protocol_settings.tunnel_* fields are only valid on tunnel",
+        ));
+    }
+    if (!ps.masque_addresses.is_empty() || ps.masque_mtu.is_some()) && proto != Protocol::Masque {
+        return Err(DomainError::validation(
+            "protocol_settings.masque_* fields are only valid on masque",
+        ));
+    }
+    if (ps.tun_mtu.is_some()
+        || !ps.tun_dns.is_empty()
+        || !ps.tun_auto_system_routing.is_empty()
+        || ps.tun_auto_outbounds_interface.is_some())
+        && proto != Protocol::Tun
+    {
+        return Err(DomainError::validation(
+            "protocol_settings.tun_* fields are only valid on tun",
+        ));
+    }
+    if (ps.tuic_congestion_control.is_some()
+        || ps.tuic_zero_rtt_handshake.is_some()
+        || !ps.tuic_alpn.is_empty())
+        && proto != Protocol::Tuic
+    {
+        return Err(DomainError::validation(
+            "protocol_settings.tuic_* fields are only valid on tuic",
+        ));
+    }
+    let has_awg = ps.awg_jc.is_some()
+        || ps.awg_jmin.is_some()
+        || ps.awg_jmax.is_some()
+        || ps.awg_s1.is_some()
+        || ps.awg_s2.is_some()
+        || ps.awg_h1.is_some()
+        || ps.awg_h2.is_some()
+        || ps.awg_h3.is_some()
+        || ps.awg_h4.is_some()
+        || ps.awg_mtu.is_some()
+        || ps.awg_subnet.is_some();
+    if has_awg && proto != Protocol::Amneziawg {
+        return Err(DomainError::validation(
+            "protocol_settings.awg_* fields are only valid on amneziawg",
+        ));
+    }
+    let has_mtproto = ps.mtproto_fake_tls_domain.is_some()
+        || ps.mtproto_max_connections.is_some()
+        || ps.mtproto_accept_proxy_protocol.is_some();
+    if has_mtproto && proto != Protocol::Mtproto {
+        return Err(DomainError::validation(
+            "protocol_settings.mtproto_* fields are only valid on mtproto",
+        ));
+    }
+
+    Ok(())
+}
+
+fn validate_transport_settings(
+    stack: Stack,
+    ts: &InboundTransportSettings,
+) -> Result<(), DomainError> {
+    if ts.raw_http_header.is_some() && stack.transport != Transport::Raw {
+        return Err(DomainError::validation(
+            "transport_settings.raw_http_header is only valid on raw transport",
+        ));
+    }
+
+    let has_xhttp = ts.x_padding_bytes.is_some()
+        || ts.no_grpc_header.is_some()
+        || ts.no_sse_header.is_some()
+        || ts.sc_max_each_post_bytes.is_some()
+        || ts.sc_min_posts_interval_ms.is_some()
+        || ts.sc_max_buffered_posts.is_some()
+        || ts.sc_stream_up_server_secs.is_some()
+        || ts.server_max_header_bytes.is_some()
+        || ts.xmux.is_some();
+    if has_xhttp && stack.transport != Transport::Xhttp {
+        return Err(DomainError::validation(
+            "transport_settings xhttp/xmux fields are only valid on xhttp transport",
+        ));
+    }
+
+    if ts.ws_heartbeat_period.is_some() && stack.transport != Transport::Ws {
+        return Err(DomainError::validation(
+            "transport_settings.ws_heartbeat_period is only valid on ws transport",
+        ));
+    }
+
+    let has_grpc = ts.grpc_service_name.is_some()
+        || ts.grpc_authority.is_some()
+        || ts.grpc_multi_mode.is_some()
+        || ts.grpc_idle_timeout.is_some()
+        || ts.grpc_health_check_timeout.is_some()
+        || ts.grpc_permit_without_stream.is_some()
+        || ts.grpc_initial_windows_size.is_some();
+    if has_grpc && stack.transport != Transport::Grpc {
+        return Err(DomainError::validation(
+            "transport_settings.grpc_* fields are only valid on grpc transport",
+        ));
+    }
+
+    let has_kcp = ts.kcp_mtu.is_some()
+        || ts.kcp_tti.is_some()
+        || ts.kcp_uplink_capacity.is_some()
+        || ts.kcp_downlink_capacity.is_some()
+        || ts.kcp_cwnd_multiplier.is_some()
+        || ts.kcp_max_sending_window.is_some()
+        || ts.kcp_header_type.is_some()
+        || ts.kcp_seed.is_some();
+    if has_kcp && stack.transport != Transport::Mkcp {
+        return Err(DomainError::validation(
+            "transport_settings.kcp_* fields are only valid on mkcp transport",
+        ));
+    }
+
+    if let Some(sockopt) = &ts.sockopt {
+        if let Some(tproxy) = &sockopt.tproxy
+            && !matches!(tproxy.as_str(), "off" | "tproxy" | "redirect")
+        {
+            return Err(DomainError::validation(
+                "sockopt.tproxy must be one of off, tproxy, redirect",
+            ));
+        }
+        if let Some(ds) = &sockopt.domain_strategy {
+            const ALLOWED_DS: &[&str] = &[
+                "AsIs",
+                "UseIP",
+                "UseIPv4",
+                "UseIPv6",
+                "UseIPv4v6",
+                "UseIPv6v4",
+                "ForceIP",
+                "ForceIPv4",
+                "ForceIPv6",
+                "ForceIPv4v6",
+                "ForceIPv6v4",
+            ];
+            if !ALLOWED_DS.contains(&ds.as_str()) {
+                return Err(DomainError::validation("invalid sockopt.domain_strategy"));
+            }
+        }
+        if sockopt.trusted_x_forwarded_for.len() > 32
+            || !sockopt.trusted_x_forwarded_for.iter().all(|s| {
+                !s.is_empty()
+                    && s.len() <= 128
+                    && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+            })
+        {
+            return Err(DomainError::validation(
+                "invalid sockopt.trusted_x_forwarded_for",
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn validate_security_settings(
+    stack: Stack,
+    ss: &InboundSecuritySettings,
+) -> Result<(), DomainError> {
+    let has_tls = ss.tls_server_name.is_some()
+        || !ss.tls_alpn.is_empty()
+        || ss.tls_min_version.is_some()
+        || ss.tls_max_version.is_some()
+        || ss.tls_cipher_suites.is_some()
+        || !ss.tls_curve_preferences.is_empty()
+        || ss.tls_reject_unknown_sni.is_some()
+        || ss.tls_enable_session_resumption.is_some()
+        || ss.tls_ech_server_keys.is_some()
+        || ss.tls_cert_file.is_some()
+        || ss.tls_key_file.is_some()
+        || ss.tls_ocsp_stapling.is_some();
+    if has_tls {
+        if stack.security != Security::Tls {
+            return Err(DomainError::validation(
+                "security_settings.tls_* fields are only valid on tls security",
+            ));
+        }
+        if ss.tls_cert_file.is_some() != ss.tls_key_file.is_some() {
+            return Err(DomainError::validation(
+                "tls_cert_file and tls_key_file must be provided together",
+            ));
+        }
+        if let (Some(cert), Some(key)) = (&ss.tls_cert_file, &ss.tls_key_file)
+            && !(config::abs_path(cert) && config::abs_path(key))
+        {
+            return Err(DomainError::validation(
+                "tls_cert_file and tls_key_file must be safe absolute Linux paths",
+            ));
+        }
+        let parse_tls_ver = |v: &str| -> Result<u8, DomainError> {
+            match v {
+                "1.2" => Ok(12),
+                "1.3" => Ok(13),
+                _ => Err(DomainError::validation(
+                    "tls_min_version/tls_max_version must be `1.2` or `1.3`",
+                )),
+            }
+        };
+        let min_v = ss
+            .tls_min_version
+            .as_deref()
+            .map(parse_tls_ver)
+            .transpose()?;
+        let max_v = ss
+            .tls_max_version
+            .as_deref()
+            .map(parse_tls_ver)
+            .transpose()?;
+        if let (Some(min), Some(max)) = (min_v, max_v)
+            && min > max
+        {
+            return Err(DomainError::validation(
+                "tls_min_version must be <= tls_max_version",
+            ));
+        }
+        if ss.tls_alpn.len() > 4
+            || !ss
+                .tls_alpn
+                .iter()
+                .all(|a| ALLOWED_ALPNS.contains(&a.as_str()))
+        {
+            return Err(DomainError::validation(
+                "invalid security_settings.tls_alpn",
+            ));
+        }
+    }
+
+    let has_reality = ss.reality_show.is_some()
+        || ss.reality_min_client_ver.is_some()
+        || ss.reality_max_client_ver.is_some()
+        || ss.reality_max_time_diff.is_some()
+        || ss.reality_spider_x.is_some()
+        || ss.reality_limit_fallback_upload.is_some()
+        || ss.reality_limit_fallback_download.is_some();
+    if has_reality {
+        if stack.security != Security::Reality {
+            return Err(DomainError::validation(
+                "security_settings.reality_* fields are only valid on reality security",
+            ));
+        }
+        if let Some(spx) = &ss.reality_spider_x
+            && (!spx.starts_with('/')
+                || spx.len() > 128
+                || spx.chars().any(|c| c.is_whitespace() || c.is_control()))
+        {
+            return Err(DomainError::validation(
+                "invalid security_settings.reality_spider_x",
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2774,6 +4034,12 @@ mod tests {
                     sniffing_override: None,
                     route_only: None,
                     stream_extra: None,
+                    sniffing_metadata_only: None,
+                    sniffing_domains_excluded: Vec::new(),
+                    sniffing_ips_excluded: Vec::new(),
+                    protocol_settings: None,
+                    transport_settings: None,
+                    security_settings: None,
                 },
             )]),
             ..Default::default()
@@ -2877,6 +4143,12 @@ mod tests {
                     sniffing_override: None,
                     route_only: None,
                     stream_extra: None,
+                    sniffing_metadata_only: None,
+                    sniffing_domains_excluded: Vec::new(),
+                    sniffing_ips_excluded: Vec::new(),
+                    protocol_settings: None,
+                    transport_settings: None,
+                    security_settings: None,
                 },
             )]),
             hosts: BTreeMap::from([(
@@ -2951,6 +4223,12 @@ mod tests {
                     sniffing_override: None,
                     route_only: None,
                     stream_extra: None,
+                    sniffing_metadata_only: None,
+                    sniffing_domains_excluded: Vec::new(),
+                    sniffing_ips_excluded: Vec::new(),
+                    protocol_settings: None,
+                    transport_settings: None,
+                    security_settings: None,
                 },
             )]),
             ..Default::default()
@@ -2988,6 +4266,12 @@ mod tests {
                     sniffing_override: None,
                     route_only: None,
                     stream_extra: None,
+                    sniffing_metadata_only: None,
+                    sniffing_domains_excluded: Vec::new(),
+                    sniffing_ips_excluded: Vec::new(),
+                    protocol_settings: None,
+                    transport_settings: None,
+                    security_settings: None,
                 },
             )]),
             ..Default::default()
@@ -3507,6 +4791,7 @@ mod tests {
                 encryption: "enc-secret".into(),
             }),
             wg_private_key: Some(BASE64_STANDARD.encode([0x11u8; 32])),
+            mldsa65_seed: Some(URL_SAFE_NO_PAD.encode([0x22u8; 32])),
         };
         patch.validate().expect("valid 16-byte SS-2022 key passes");
 
@@ -3570,6 +4855,12 @@ mod tests {
             sniffing_override: None,
             route_only: None,
             stream_extra: None,
+            sniffing_metadata_only: None,
+            sniffing_domains_excluded: Vec::new(),
+            sniffing_ips_excluded: Vec::new(),
+            protocol_settings: None,
+            transport_settings: None,
+            security_settings: None,
         };
         let new_host = Host {
             remark: "custom-vless-grpc-host".into(),
@@ -3661,5 +4952,568 @@ mod tests {
         .apply_returning_id(&mut cfg, &mut secrets)
         .unwrap_err();
         assert_eq!(nil_del_err.code, ErrorCode::ValidationFailed);
+    }
+
+    fn make_base_inbound(
+        remark: &str,
+        protocol: Protocol,
+        transport: Transport,
+        security: Security,
+        listener: Listener,
+        port: u16,
+        path: &str,
+    ) -> Inbound {
+        Inbound {
+            remark: remark.into(),
+            protocol,
+            path: path.into(),
+            port,
+            enabled: true,
+            transport: Some(transport),
+            security: Some(security),
+            listener: Some(listener),
+            xhttp_mode: None,
+            flow: None,
+            vless_encryption: None,
+            fallback_parent: None,
+            expires: None,
+            tunnel: None,
+            tun: None,
+            sniffing: None,
+            tag: None,
+            uds_socket: None,
+            reality_server_names: None,
+            reality_target: None,
+            xver: None,
+            listen: None,
+            sniffing_override: None,
+            route_only: None,
+            stream_extra: None,
+            sniffing_metadata_only: None,
+            sniffing_domains_excluded: Vec::new(),
+            sniffing_ips_excluded: Vec::new(),
+            protocol_settings: None,
+            transport_settings: None,
+            security_settings: None,
+        }
+    }
+
+    #[test]
+    fn stage0_capability_matrix_and_grpc_reality_and_mkcp_stacks() {
+        let matrix = protocol_capability_matrix();
+        assert_eq!(matrix.len(), Protocol::MANAGED.len());
+
+        let vless = matrix
+            .iter()
+            .find(|e| e.protocol == Protocol::Vless)
+            .expect("vless entry");
+        assert!(vless.supports_vision_flow);
+        assert!(vless.supports_vless_encryption);
+        assert!(vless.supports_fallbacks);
+        assert!(vless.transports.contains(&Transport::Grpc));
+        assert!(vless.transports.contains(&Transport::Mkcp));
+        assert!(
+            vless.securities_by_transport["grpc"].contains(&Security::Reality),
+            "VLESS gRPC must support REALITY"
+        );
+        // REALITY strictly on raw | xhttp | grpc
+        for (transport, secs) in &vless.securities_by_transport {
+            if secs.contains(&Security::Reality) {
+                assert!(
+                    matches!(transport.as_str(), "raw" | "xhttp" | "grpc"),
+                    "REALITY must be strictly on raw|xhttp|grpc, found on {transport}"
+                );
+            }
+        }
+
+        let ss = matrix
+            .iter()
+            .find(|e| e.protocol == Protocol::Shadowsocks)
+            .expect("ss entry");
+        assert_eq!(ss.allowed_ciphers.len(), 4);
+        assert!(
+            ss.allowed_ciphers
+                .contains(&"xchacha20-ietf-poly1305".to_owned())
+        );
+
+        let ss2022 = matrix
+            .iter()
+            .find(|e| e.protocol == Protocol::Shadowsocks2022)
+            .expect("ss2022 entry");
+        assert_eq!(ss2022.allowed_ciphers.len(), 3);
+    }
+
+    #[test]
+    fn stage0_inbound_expiry_and_public_subscription_base_url() {
+        let mut ib = make_base_inbound(
+            "expiring",
+            Protocol::Vless,
+            Transport::Grpc,
+            Security::Reality,
+            Listener::Dedicated,
+            12443,
+            "",
+        );
+        assert!(!ib.is_expired(1_700_000_000));
+        assert!(ib.is_effective_enabled(1_700_000_000));
+
+        ib.expires = Some(1_700_000_000);
+        assert!(!ib.is_expired(1_699_999_999));
+        assert!(ib.is_expired(1_700_000_000));
+        assert!(!ib.is_effective_enabled(1_700_000_000));
+
+        let mut cfg = sample_cfg();
+        assert_eq!(
+            cfg.public_subscription_base_url(),
+            "https://speedtest.example.com"
+        );
+        cfg.ports.https = 8444;
+        assert_eq!(
+            cfg.public_subscription_base_url(),
+            "https://speedtest.example.com:8444"
+        );
+        cfg.distribution = Some(crate::config::Distribution {
+            enabled: true,
+            public_base_url: Some("https://sub.example.org/".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            cfg.public_subscription_base_url(),
+            "https://sub.example.org"
+        );
+    }
+
+    #[test]
+    fn stage0_negative_controls_fallbacks_ss_ciphers_and_removed_v26_stream_extra() {
+        // 1. Reject fallbacks when vless_encryption == Some(true)
+        let mut cfg = sample_cfg();
+        let id = Uuid::new_v4();
+        let mut ib = make_base_inbound(
+            "vless-enc-fb",
+            Protocol::Vless,
+            Transport::Raw,
+            Security::Tls,
+            Listener::Dedicated,
+            10443,
+            "",
+        );
+        ib.vless_encryption = Some(true);
+        ib.protocol_settings = Some(InboundProtocolSettings {
+            fallbacks: vec![InboundFallback {
+                dest: "127.0.0.1:8080".into(),
+                xver: Some(1),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib.clone())]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        // Valid when vless_encryption is false/None
+        ib.vless_encryption = None;
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .insert(id, ib.clone());
+        validate_catalogue(&cfg).expect("vless fallbacks without encryption must pass");
+
+        // Reject fallback xver > 2 or empty dest
+        ib.protocol_settings.as_mut().unwrap().fallbacks[0].xver = Some(3);
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .insert(id, ib.clone());
+        assert!(validate_catalogue(&cfg).is_err());
+        ib.protocol_settings.as_mut().unwrap().fallbacks[0].xver = Some(1);
+        ib.protocol_settings.as_mut().unwrap().fallbacks[0].dest = "   ".into();
+        cfg.management.as_mut().unwrap().inbounds.insert(id, ib);
+        assert!(validate_catalogue(&cfg).is_err());
+
+        // 2. Reject fallbacks on protocol where !supports_fallbacks (VMess)
+        let mut vmess_ib = make_base_inbound(
+            "vmess-fb",
+            Protocol::Vmess,
+            Transport::Raw,
+            Security::Tls,
+            Listener::Dedicated,
+            10444,
+            "",
+        );
+        vmess_ib.protocol_settings = Some(InboundProtocolSettings {
+            fallbacks: vec![InboundFallback {
+                dest: "127.0.0.1:8080".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, vmess_ib)]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        // 3. Reject "none"/"plain" SS cipher and require Shadowsocks2022 to use 2022-blake3-*
+        for bad_cipher in ["none", "plain", "2022-blake3-aes-128-gcm"] {
+            let mut ss_ib = make_base_inbound(
+                "ss-bad",
+                Protocol::Shadowsocks,
+                Transport::Raw,
+                Security::None,
+                Listener::Dedicated,
+                10445,
+                "",
+            );
+            ss_ib.protocol_settings = Some(InboundProtocolSettings {
+                ss_method: Some(bad_cipher.into()),
+                ..Default::default()
+            });
+            cfg.management = Some(Catalogue {
+                inbounds: BTreeMap::from([(id, ss_ib)]),
+                ..Default::default()
+            });
+            assert!(
+                validate_catalogue(&cfg).is_err(),
+                "classic SS must reject cipher `{bad_cipher}`"
+            );
+        }
+        let mut ss22_bad = make_base_inbound(
+            "ss22-bad",
+            Protocol::Shadowsocks2022,
+            Transport::Raw,
+            Security::None,
+            Listener::Dedicated,
+            10446,
+            "",
+        );
+        ss22_bad.protocol_settings = Some(InboundProtocolSettings {
+            ss_method: Some("aes-256-gcm".into()),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ss22_bad)]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        // 4. Reject forbidden removed Xray v26 keys in stream_extra
+        for forbidden in [
+            r#"{"tlsSettings":{"allowInsecure":true}}"#,
+            r#"{"tlsSettings":{"echForceQuery":"full"}}"#,
+            r#"{"nested":{"security":"xtls"}}"#,
+            r#"{"nested":{"network":"h2"}}"#,
+            r#"{"nested":{"network":"h3"}}"#,
+            r#"{"nested":{"network":"http"}}"#,
+            r#"{"nested":{"network":"quic"}}"#,
+            r#"{"nested":{"network":"domainsocket"}}"#,
+        ] {
+            let mut ib_ex = make_base_inbound(
+                "v26-bad-extra",
+                Protocol::Vless,
+                Transport::Raw,
+                Security::Tls,
+                Listener::Dedicated,
+                10447,
+                "",
+            );
+            ib_ex.stream_extra = Some(forbidden.into());
+            cfg.management = Some(Catalogue {
+                inbounds: BTreeMap::from([(id, ib_ex)]),
+                ..Default::default()
+            });
+            assert!(
+                validate_catalogue(&cfg).is_err(),
+                "stream_extra must reject removed Xray v26 payload `{forbidden}`"
+            );
+        }
+    }
+
+    #[test]
+    fn stage0_negative_controls_mismatched_subconfigs_tls_udphop_sockopt_and_mldsa65() {
+        let mut cfg = sample_cfg();
+        let id = Uuid::new_v4();
+
+        // Mismatched wg_* on non-WireGuard
+        let mut ib = make_base_inbound(
+            "bad-wg",
+            Protocol::Vless,
+            Transport::Raw,
+            Security::Tls,
+            Listener::Dedicated,
+            10500,
+            "",
+        );
+        ib.protocol_settings = Some(InboundProtocolSettings {
+            wg_mtu: Some(1420),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib)]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        // Mismatched hy2_* on non-Hysteria2
+        let mut ib = make_base_inbound(
+            "bad-hy2",
+            Protocol::Vless,
+            Transport::Raw,
+            Security::Tls,
+            Listener::Dedicated,
+            10501,
+            "",
+        );
+        ib.protocol_settings = Some(InboundProtocolSettings {
+            hy2_congestion: Some(HysteriaCongestion::Brutal),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib)]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        // Mismatched kcp_* on non-Mkcp
+        let mut ib = make_base_inbound(
+            "bad-kcp",
+            Protocol::Vless,
+            Transport::Grpc,
+            Security::Tls,
+            Listener::Dedicated,
+            10502,
+            "",
+        );
+        ib.transport_settings = Some(InboundTransportSettings {
+            kcp_mtu: Some(1350),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib)]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        // Mismatched tls_* on non-TLS (REALITY)
+        let mut ib = make_base_inbound(
+            "bad-tls",
+            Protocol::Vless,
+            Transport::Grpc,
+            Security::Reality,
+            Listener::Dedicated,
+            10503,
+            "",
+        );
+        ib.security_settings = Some(InboundSecuritySettings {
+            tls_min_version: Some("1.3".into()),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib)]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        // Mismatched reality_* on non-REALITY (TLS)
+        let mut ib = make_base_inbound(
+            "bad-reality",
+            Protocol::Vless,
+            Transport::Grpc,
+            Security::Tls,
+            Listener::Dedicated,
+            10504,
+            "",
+        );
+        ib.security_settings = Some(InboundSecuritySettings {
+            reality_spider_x: Some("/".into()),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib)]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        // TLS cert/key unpaired, relative path, and min > max rejected
+        let mut ib_tls = make_base_inbound(
+            "tls-checks",
+            Protocol::Vless,
+            Transport::Raw,
+            Security::Tls,
+            Listener::Dedicated,
+            10505,
+            "",
+        );
+        ib_tls.security_settings = Some(InboundSecuritySettings {
+            tls_cert_file: Some("/etc/ssl/cert.pem".into()),
+            tls_key_file: None,
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib_tls.clone())]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        ib_tls.security_settings = Some(InboundSecuritySettings {
+            tls_cert_file: Some("relative/cert.pem".into()),
+            tls_key_file: Some("relative/key.pem".into()),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib_tls.clone())]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        ib_tls.security_settings = Some(InboundSecuritySettings {
+            tls_min_version: Some("1.3".into()),
+            tls_max_version: Some("1.2".into()),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib_tls.clone())]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        // Valid TLS pair + version passes
+        ib_tls.security_settings = Some(InboundSecuritySettings {
+            tls_cert_file: Some("/etc/ssl/cert.pem".into()),
+            tls_key_file: Some("/etc/ssl/key.pem".into()),
+            tls_min_version: Some("1.2".into()),
+            tls_max_version: Some("1.3".into()),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib_tls)]),
+            ..Default::default()
+        });
+        validate_catalogue(&cfg).expect("valid TLS settings must pass");
+
+        // hy2_udphop invalid vs valid
+        let mut ib_hy2 = make_base_inbound(
+            "hy2-hop",
+            Protocol::Hysteria2,
+            Transport::Hysteria,
+            Security::Tls,
+            Listener::Dedicated,
+            10506,
+            "",
+        );
+        ib_hy2.protocol_settings = Some(InboundProtocolSettings {
+            hy2_udphop: Some(HysteriaUdphop {
+                ports: "30000-20000".into(),
+                interval: Some("30".into()),
+            }),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib_hy2.clone())]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        ib_hy2.protocol_settings = Some(InboundProtocolSettings {
+            hy2_udphop: Some(HysteriaUdphop {
+                ports: "20000-30000,40000".into(),
+                interval: Some("30".into()),
+            }),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib_hy2)]),
+            ..Default::default()
+        });
+        validate_catalogue(&cfg).expect("valid hy2_udphop must pass");
+
+        // sockopt tproxy / domain_strategy / sniffing_*_excluded bounds
+        let mut ib_sock = make_base_inbound(
+            "sockopt-check",
+            Protocol::Vless,
+            Transport::Raw,
+            Security::Tls,
+            Listener::Dedicated,
+            10507,
+            "",
+        );
+        ib_sock.transport_settings = Some(InboundTransportSettings {
+            sockopt: Some(SockoptSettings {
+                tproxy: Some("invalid-mode".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib_sock.clone())]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        ib_sock.transport_settings = Some(InboundTransportSettings {
+            sockopt: Some(SockoptSettings {
+                tproxy: Some("tproxy".into()),
+                domain_strategy: Some("BogusStrategy".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib_sock.clone())]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        ib_sock.transport_settings = None;
+        ib_sock.sniffing_domains_excluded = (0..65).map(|i| format!("d{i}.example.com")).collect();
+        cfg.management = Some(Catalogue {
+            inbounds: BTreeMap::from([(id, ib_sock)]),
+            ..Default::default()
+        });
+        assert!(validate_catalogue(&cfg).is_err());
+
+        // mldsa65_seed validation, persistence, redaction, and resolution
+        let mut secrets = sample_secrets();
+        let zero_seed = URL_SAFE_NO_PAD.encode([0u8; 32]);
+        let bad_patch = InboundSecretPatch {
+            mldsa65_seed: Some(zero_seed),
+            ..Default::default()
+        };
+        assert!(bad_patch.validate().is_err());
+
+        let good_seed = URL_SAFE_NO_PAD.encode([0x5au8; 32]);
+        let good_patch = InboundSecretPatch {
+            mldsa65_seed: Some(good_seed.clone()),
+            ..Default::default()
+        };
+        good_patch.validate().unwrap();
+        assert!(!format!("{good_patch:?}").contains(&good_seed));
+
+        let mut cfg_edit = sample_cfg();
+        let ib_edit = make_base_inbound(
+            "reality-mldsa",
+            Protocol::Vless,
+            Transport::Grpc,
+            Security::Reality,
+            Listener::Dedicated,
+            10508,
+            "",
+        );
+        let (_, saved_id, _, changed) = CatalogueEdit::Inbound {
+            id: None,
+            value: Some(ib_edit),
+            secrets: Some(good_patch),
+        }
+        .apply_returning_id(&mut cfg_edit, &mut secrets)
+        .unwrap();
+        assert!(changed);
+        assert_eq!(
+            resolve_inbound_mldsa65_seed(&secrets, saved_id).as_deref(),
+            Some(good_seed.as_str())
+        );
+        assert!(secrets.sensitive().contains(&good_seed.as_str()));
     }
 }

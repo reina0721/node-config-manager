@@ -427,6 +427,8 @@ pub struct InboundSecret {
     pub vless_encryption: Option<EncryptionPair>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wg_private_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa65_seed: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -536,6 +538,23 @@ impl Config {
     pub fn effective_policy(&self) -> SafetyPolicy {
         self.policy.clone().unwrap_or_else(SafetyPolicy::standard)
     }
+
+    pub fn public_subscription_base_url(&self) -> String {
+        if let Some(base) = self
+            .distribution
+            .as_ref()
+            .and_then(|d| d.public_base_url.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return base.trim_end_matches('/').to_owned();
+        }
+        if self.ports.https == 443 {
+            format!("https://{}", self.node.domain)
+        } else {
+            format!("https://{}:{}", self.node.domain, self.ports.https)
+        }
+    }
 }
 
 pub fn key_bytes(key: &str) -> Result<[u8; 32], DomainError> {
@@ -603,6 +622,9 @@ impl Secrets {
                 values.push(&pair.encryption);
             }
             if let Some(v) = &ib_secret.wg_private_key {
+                values.push(v);
+            }
+            if let Some(v) = &ib_secret.mldsa65_seed {
                 values.push(v);
             }
         }

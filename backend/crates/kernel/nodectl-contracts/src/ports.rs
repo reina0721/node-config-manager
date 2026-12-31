@@ -116,6 +116,26 @@ pub trait KeyGeneratorPort: Send + Sync {
     ) -> Result<crate::config::EncryptionPair, DomainError> {
         self.generate_vless_encryption(config).map(|s| s.xhttp)
     }
+
+    /// Generate a post-quantum ML-DSA-65 `(seed, verify)` keypair via `xray mldsa65`.
+    fn generate_mldsa65(&self, _config: &Config) -> Result<(String, String), DomainError> {
+        Err(DomainError::new(
+            nodectl_kernel::ErrorCode::DependencyMissing,
+            "ML-DSA-65 key generator is unavailable",
+        ))
+    }
+
+    /// Generate a TLS ECH `(server_keys, config_list)` pair via `xray tls ech`.
+    fn generate_ech(
+        &self,
+        _config: &Config,
+        _server_name: Option<&str>,
+    ) -> Result<(String, String), DomainError> {
+        Err(DomainError::new(
+            nodectl_kernel::ErrorCode::DependencyMissing,
+            "TLS ECH key generator is unavailable",
+        ))
+    }
 }
 
 /// Narrow cross-leaf port decoupling `dom-share` from `dom-proxy-access` enrollment internals.
