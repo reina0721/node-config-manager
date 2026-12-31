@@ -548,8 +548,12 @@ fn build_share_links(
     domain: &CatalogueDomain,
     req: &ShareLinksRequest,
 ) -> Result<ShareLinksResponse, DomainError> {
-    let (identity, client_label) = match req.device_id {
-        None => (ShareClientIdentity::NodeDefault, "node-default".to_owned()),
+    let (identity, client_label, account_scope_src) = match req.device_id {
+        None => (
+            ShareClientIdentity::NodeDefault,
+            "node-default".to_owned(),
+            None,
+        ),
         Some(dev_id) => {
             let Some(lookup) = &domain.clients else {
                 return Err(DomainError::new(
@@ -557,24 +561,50 @@ fn build_share_links(
                     "proxy-access module is not enabled in this build",
                 ));
             };
-            let client = lookup.get_client(dev_id)?.ok_or_else(|| {
-                DomainError::new(ErrorCode::NotFound, "proxy-access device not found")
-            })?;
-            if !client.active {
+            if let Some(client) = lookup.get_client(dev_id)? {
+                if !client.active {
+                    return Err(DomainError::new(
+                        ErrorCode::Forbidden,
+                        "proxy-access device or account is revoked",
+                    ));
+                }
+                let label = format!("{}/{}", client.username, client.label);
+                (
+                    ShareClientIdentity::Device {
+                        device_id: client.device_id.to_string(),
+                        label: client.label,
+                        transit_uuid: client.transit_uuid.to_string(),
+                    },
+                    label,
+                    None,
+                )
+            } else if let Some(acct) = lookup.get_account_client(dev_id)? {
+                if !acct.active || !acct.enabled {
+                    return Err(DomainError::new(
+                        ErrorCode::Forbidden,
+                        "proxy-access account is disabled, expired, or over quota",
+                    ));
+                }
+                let label = acct.name.clone();
+                let scope = (!acct.inbounds.is_empty() || !acct.groups.is_empty())
+                    .then_some((acct.inbounds.clone(), acct.groups.clone()));
+                (
+                    ShareClientIdentity::SubscriptionClient {
+                        account_id: acct.account_id.to_string(),
+                        name: acct.name,
+                        uuid: acct.uuid.to_string(),
+                        password: acct.password,
+                        flow: acct.flow,
+                    },
+                    label,
+                    scope,
+                )
+            } else {
                 return Err(DomainError::new(
-                    ErrorCode::Forbidden,
-                    "proxy-access device or account is revoked",
+                    ErrorCode::NotFound,
+                    "proxy-access device or account not found",
                 ));
             }
-            let label = format!("{}/{}", client.username, client.label);
-            (
-                ShareClientIdentity::Device {
-                    device_id: client.device_id.to_string(),
-                    label: client.label,
-                    transit_uuid: client.transit_uuid.to_string(),
-                },
-                label,
-            )
         }
     };
 
@@ -594,6 +624,21 @@ fn build_share_links(
         .collect();
 
     let cat = adapt_legacy_v1_to_catalogue(cfg);
+
+    let account_filter: Option<(BTreeSet<Uuid>, BTreeSet<String>)> =
+        account_scope_src.map(|(inbounds, groups)| {
+            let mut g_hosts = BTreeSet::new();
+            let mut g_inbounds: BTreeSet<String> = inbounds.iter().map(Uuid::to_string).collect();
+            for gid in &groups {
+                if let Some(group) = cat.groups.get(gid)
+                    && group.enabled
+                {
+                    g_hosts.extend(group.hosts.iter().copied());
+                    g_inbounds.extend(group.inbounds.iter().map(Uuid::to_string));
+                }
+            }
+            (g_hosts, g_inbounds)
+        });
 
     let group_filter: Option<(BTreeSet<Uuid>, BTreeSet<String>)> = match req.group_id {
         None => None,
@@ -669,6 +714,14 @@ fn build_share_links(
                 && !inbound_filter.contains(&target.id)
             {
                 return false;
+            }
+            if let Some((a_hosts, a_inbounds)) = &account_filter {
+                let in_hosts = hid.is_some_and(|id| a_hosts.contains(&id));
+                let in_inbounds =
+                    a_inbounds.contains(&h.inbound) || a_inbounds.contains(&target.id);
+                if !in_hosts && !in_inbounds {
+                    return false;
+                }
             }
             if let Some((g_hosts, g_inbounds)) = &group_filter {
                 let in_hosts = hid.is_some_and(|id| g_hosts.contains(&id));
