@@ -90,6 +90,45 @@ pub struct Rule {
     pub outbound: String,
 }
 
+pub fn valid_routing_domain(entry: &str) -> bool {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    if let Some(tag) = trimmed.strip_prefix("geosite:") {
+        return !tag.is_empty()
+            && tag.len() <= 64
+            && tag
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '@' | '!'));
+    }
+    if let Some(d) = trimmed
+        .strip_prefix("domain:")
+        .or_else(|| trimmed.strip_prefix("full:"))
+    {
+        return config::domain(d);
+    }
+    if let Some(kw) = trimmed.strip_prefix("keyword:") {
+        return !kw.is_empty() && !kw.chars().any(char::is_whitespace);
+    }
+    if let Some(re) = trimmed.strip_prefix("regexp:") {
+        return !re.is_empty() && re.len() <= 192;
+    }
+    config::domain(trimmed)
+}
+
+pub fn valid_routing_ip(entry: &str) -> bool {
+    let trimmed = entry.trim();
+    if let Some(tag) = trimmed.strip_prefix("geoip:") {
+        return !tag.is_empty()
+            && tag.len() <= 64
+            && tag
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '!'));
+    }
+    read_cidr(trimmed).is_some()
+}
+
 pub fn read_cidr(entry: &str) -> Option<(IpAddr, u8)> {
     if let Some((ip, prefix)) = entry.split_once('/') {
         let addr: IpAddr = ip.parse().ok()?;
@@ -270,10 +309,10 @@ pub fn validate_egress(config: &Config, secrets: &Secrets) -> Result<(), DomainE
                 "rule references an unknown inbound",
             ));
         }
-        if rule.domains.len() > 32 || !rule.domains.iter().all(|d| config::domain(d)) {
+        if rule.domains.len() > 64 || !rule.domains.iter().all(|d| valid_routing_domain(d)) {
             return Err(DomainError::validation("invalid routing rule domain"));
         }
-        if rule.ips.len() > 32 || !rule.ips.iter().all(|ip| read_cidr(ip).is_some()) {
+        if rule.ips.len() > 64 || !rule.ips.iter().all(|ip| valid_routing_ip(ip)) {
             return Err(DomainError::validation("invalid routing rule IP/CIDR"));
         }
         if let (Some(min), Some(max)) = (rule.port_min, rule.port_max)
@@ -283,4 +322,35 @@ pub fn validate_egress(config: &Config, secrets: &Secrets) -> Result<(), DomainE
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routing_domain_and_ip_matchers_accept_xray_prefixes() {
+        for d in [
+            "example.com",
+            "geosite:cn",
+            "geosite:category-ads-all",
+            "geosite:geolocation-!cn",
+            "domain:openai.com",
+            "full:api.github.com",
+            "keyword:google",
+            "regexp:^ads\\..*\\.com$",
+        ] {
+            assert!(valid_routing_domain(d), "should accept domain matcher: {d}");
+        }
+        for bad in ["", "geosite:", "domain:not a domain", "keyword:has space", "geosite:bad;cmd"] {
+            assert!(!valid_routing_domain(bad), "should reject domain matcher: {bad}");
+        }
+
+        for ip in ["10.0.0.0/8", "2001:db8::/32", "1.1.1.1", "geoip:cn", "geoip:private", "geoip:!cn"] {
+            assert!(valid_routing_ip(ip), "should accept ip matcher: {ip}");
+        }
+        for bad in ["", "geoip:", "geoip:bad;cmd", "999.999.999.999"] {
+            assert!(!valid_routing_ip(bad), "should reject ip matcher: {bad}");
+        }
+    }
 }
