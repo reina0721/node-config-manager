@@ -4,11 +4,15 @@ import {
   commitCatalogue,
   fetchCatalogueCapabilities,
   fetchCatalogueOverview,
+  fetchTrafficStats,
+  resetTrafficStats,
   seedDefaultHosts,
   type CatalogueCommitResponse,
   type CatalogueEdit,
   type SeedDefaultHostsRequest,
   type SeedDefaultHostsResponse,
+  type TrafficStatsResetRequest,
+  type TrafficStatsResponse,
 } from '../api/accessApi.ts'
 
 export function useCatalogueOverviewQuery() {
@@ -23,6 +27,21 @@ export function useCatalogueCapabilitiesQuery() {
     queryKey: ['nodectl', 'catalogue', 'capabilities'],
     queryFn: fetchCatalogueCapabilities,
     staleTime: 60_000,
+  })
+}
+
+export function useTrafficStatsQuery() {
+  return useScopedQuery({
+    queryKey: ['nodectl', 'traffic', 'stats'],
+    queryFn: async () => {
+      try {
+        return await fetchTrafficStats()
+      } catch {
+        return null
+      }
+    },
+    refetchInterval: 15_000,
+    retry: false,
   })
 }
 
@@ -74,10 +93,20 @@ export function useAccessCatalogueMutations() {
     return res
   }
 
+  async function resetStats(req: TrafficStatsResetRequest): Promise<TrafficStatsResponse> {
+    const res = await resetTrafficStats(req)
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['nodectl', 'traffic', 'stats'] }),
+      queryClient.invalidateQueries({ queryKey: ['nodectl', 'proxy-access'] }),
+    ])
+    return res
+  }
+
   return {
     invalidateAll,
     commitEdits,
     seedDefaults,
+    resetStats,
   }
 }
 

@@ -9,17 +9,24 @@ import {
   DkCheckbox,
   DkConfirmDangerDialog,
   DkCopyable,
+  DkDataTable,
   DkDialog,
-  DkEmptyState,
+  DkDrawer,
   DkField,
+  DkIcon,
+  DkIconButton,
   DkKeyValue,
   DkSection,
+  DkSelect,
   DkSettingGroup,
   DkSettingRow,
   DkSpinner,
-  DkTonalRow,
+  DkSwitch,
+  DkTrafficPill,
   DkWorkPage,
   useToast,
+  type DkSelectOption,
+  type DkTableColumn,
 } from '~/ui'
 import { computed, ref } from 'vue'
 import {
@@ -33,11 +40,16 @@ import {
   type ProxyDeviceSummary,
   type ShareLinksResponse,
 } from '../../api/accessApi.ts'
-import { useCatalogueOverviewQuery } from '../../composables/useAccessCatalogue.ts'
+import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
+import {
+  useAccessCatalogueMutations,
+  useCatalogueOverviewQuery,
+} from '../../composables/useAccessCatalogue.ts'
 
 const { t } = useConsoleI18n()
 const toast = useToast()
 const queryClient = useQueryClient()
+const { resetStats } = useAccessCatalogueMutations()
 
 const query = useScopedQuery({
   queryKey: ['nodectl', 'proxy-access'],
@@ -53,15 +65,111 @@ const availableGroups = computed(() =>
   Object.entries(catalogueQuery.data.value?.catalogue.groups ?? {}).map(([id, group]) => ({ id, group })),
 )
 
-const busy = ref(false)
-const createAccountOpen = ref(false)
-const newUsername = ref('')
-const newPassword = ref('')
-const newDeviceLimit = ref('2')
-const newAccountGroups = ref<string[]>([])
+const devicesByAccount = computed(() => {
+  const map = new Map<string, ProxyDeviceSummary[]>()
+  for (const dev of devices.value) {
+    const list = map.get(dev.account_id)
+    if (list) list.push(dev)
+    else map.set(dev.account_id, [dev])
+  }
+  return map
+})
 
-const editGroupsAccount = ref<ProxyAccountSummary | null>(null)
-const editAccountGroups = ref<string[]>([])
+const search = ref('')
+const statusFilter = ref('')
+const expandedAccountIds = ref<string[]>([])
+
+const statusFilterOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('access.clients.filterStatusAll') },
+  { value: 'active', label: t('access.clients.statusActive') },
+  { value: 'expired', label: t('access.clients.statusExpired') },
+  { value: 'over_quota', label: t('access.clients.statusOverQuota') },
+  { value: 'disabled', label: t('access.clients.statusDisabled') },
+])
+
+const hasFilters = computed(() => Boolean(search.value.trim() || statusFilter.value))
+
+function clearFilters() {
+  search.value = ''
+  statusFilter.value = ''
+}
+
+interface ClientTableRow extends Record<string, unknown> {
+  rowId: string
+  rowType: 'account' | 'device'
+  account: ProxyAccountSummary
+  accountDevices: ProxyDeviceSummary[]
+  device?: ProxyDeviceSummary
+}
+
+const filteredAccounts = computed<ProxyAccountSummary[]>(() => {
+  const q = search.value.trim().toLowerCase()
+  return accounts.value.filter((acct) => {
+    const eff = resolveEffectiveStatus(acct)
+    if (statusFilter.value && eff !== statusFilter.value) return false
+    if (!q) return true
+    const acctDevs = devicesByAccount.value.get(acct.id) ?? []
+    const groupNames = (acct.groups ?? [])
+      .map(gid => catalogueQuery.data.value?.catalogue.groups[gid]?.name ?? '')
+      .join(' ')
+    const haystack = [
+      acct.username,
+      groupNames,
+      ...acctDevs.map(d => `${d.label} ${d.id}`),
+    ]
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(q)
+  })
+})
+
+const tableRows = computed<ClientTableRow[]>(() => {
+  const expanded = new Set(expandedAccountIds.value)
+  const out: ClientTableRow[] = []
+  for (const acct of filteredAccounts.value) {
+    const acctDevs = devicesByAccount.value.get(acct.id) ?? []
+    out.push({
+      rowId: `acct:${acct.id}`,
+      rowType: 'account',
+      account: acct,
+      accountDevices: acctDevs,
+    })
+    if (expanded.has(acct.id)) {
+      for (const dev of acctDevs) {
+        out.push({
+          rowId: `dev:${dev.id}`,
+          rowType: 'device',
+          account: acct,
+          accountDevices: acctDevs,
+          device: dev,
+        })
+      }
+    }
+  }
+  return out
+})
+
+const columns = computed<DkTableColumn<ClientTableRow>[]>(() => [
+  { key: 'account', label: t('access.clients.colAccount'), minWidth: '210px' },
+  { key: 'status', label: t('access.clients.colStatus'), width: '130px' },
+  { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '215px' },
+  { key: 'expiry', label: t('access.clients.colExpiry'), width: '125px' },
+  { key: 'devices', label: t('access.clients.colDevices'), width: '115px' },
+  { key: 'actions', label: t('access.clients.colActions'), width: '164px', align: 'right' },
+])
+
+const busy = ref(false)
+
+// Account create/edit drawer state
+const accountDrawerOpen = ref(false)
+const editingAccount = ref<ProxyAccountSummary | null>(null)
+const formUsername = ref('')
+const formPassword = ref('')
+const formDeviceLimit = ref('2')
+const formQuotaGb = ref('')
+const formExpiresDate = ref('')
+const formDisabled = ref(false)
+const formGroups = ref<string[]>([])
 
 const deviceDialogAccount = ref<ProxyAccountSummary | null>(null)
 const newDeviceLabel = ref('')
@@ -72,6 +180,82 @@ const deviceShareLoading = ref(false)
 
 const deleteAccountTarget = ref<ProxyAccountSummary | null>(null)
 const revokeDeviceTarget = ref<ProxyDeviceSummary | null>(null)
+
+const GIB = 1024 * 1024 * 1024
+
+function resolveEffectiveStatus(acct: ProxyAccountSummary): string {
+  if (acct.effective_status) return acct.effective_status
+  if (acct.disabled) return 'disabled'
+  const nowSec = Math.floor(Date.now() / 1000)
+  if (acct.expires_at && acct.expires_at <= nowSec) return 'expired'
+  const used = (acct.used_up_bytes ?? 0) + (acct.used_down_bytes ?? 0)
+  if (acct.quota_bytes && acct.quota_bytes > 0 && used >= acct.quota_bytes) return 'over_quota'
+  return 'active'
+}
+
+function statusBadgeTone(status: string): 'success' | 'warning' | 'danger' | 'neutral' {
+  if (status === 'active') return 'success'
+  if (status === 'expired') return 'warning'
+  if (status === 'over_quota') return 'danger'
+  return 'neutral'
+}
+
+function statusLabel(status: string): string {
+  if (status === 'active') return t('access.clients.statusActive')
+  if (status === 'expired') return t('access.clients.statusExpired')
+  if (status === 'over_quota') return t('access.clients.statusOverQuota')
+  return t('access.clients.statusDisabled')
+}
+
+function formatExpiryCountdown(expiresAt?: number | null): { text: string; tone: 'neutral' | 'warning' | 'danger' } {
+  if (!expiresAt) return { text: t('access.clients.expiryNever'), tone: 'neutral' }
+  const diffSec = expiresAt - Math.floor(Date.now() / 1000)
+  if (diffSec <= 0) return { text: t('access.clients.statusExpired'), tone: 'danger' }
+  const days = Math.floor(diffSec / 86_400)
+  const hours = Math.floor((diffSec % 86_400) / 3_600)
+  if (days >= 7) return { text: t('access.clients.expiryDaysLeft', { days }), tone: 'neutral' }
+  if (days >= 1) return { text: t('access.clients.expiryDaysLeft', { days }), tone: 'warning' }
+  return { text: t('access.clients.expiryHoursLeft', { hours: Math.max(1, hours) }), tone: 'warning' }
+}
+
+function formatLastActive(ts?: number | null): string {
+  if (!ts) return t('access.clients.lastActiveNever')
+  const diffSec = Math.max(0, Math.floor(Date.now() / 1000) - ts)
+  if (diffSec < 60) return t('access.clients.lastActiveJustNow')
+  if (diffSec < 3_600) return t('access.clients.lastActiveMinutes', { count: Math.floor(diffSec / 60) })
+  if (diffSec < 86_400) return t('access.clients.lastActiveHours', { count: Math.floor(diffSec / 3_600) })
+  return t('access.clients.lastActiveDays', { count: Math.floor(diffSec / 86_400) })
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function unixToDateInput(ts?: number | null): string {
+  if (!ts) return ''
+  const d = new Date(ts * 1000)
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
+function dateInputToUnix(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const ms = Date.parse(`${trimmed}T23:59:59Z`)
+  if (!Number.isFinite(ms) || ms <= 0) return null
+  return Math.floor(ms / 1000)
+}
+
+function isExpanded(accountId: string): boolean {
+  return expandedAccountIds.value.includes(accountId)
+}
+
+function toggleExpand(accountId: string) {
+  if (expandedAccountIds.value.includes(accountId)) {
+    expandedAccountIds.value = expandedAccountIds.value.filter(id => id !== accountId)
+  } else {
+    expandedAccountIds.value = [...expandedAccountIds.value, accountId]
+  }
+}
 
 async function refresh() {
   await queryClient.invalidateQueries({ queryKey: ['nodectl', 'proxy-access'] })
@@ -84,9 +268,30 @@ function toggleGroupSelection(list: string[], id: string, checked: boolean): str
   return list.filter(x => x !== id)
 }
 
-function openEditGroups(acct: ProxyAccountSummary) {
-  editGroupsAccount.value = acct
-  editAccountGroups.value = [...(acct.groups ?? [])]
+function openCreateAccount() {
+  editingAccount.value = null
+  formUsername.value = ''
+  formPassword.value = ''
+  formDeviceLimit.value = '2'
+  formQuotaGb.value = ''
+  formExpiresDate.value = ''
+  formDisabled.value = false
+  formGroups.value = []
+  accountDrawerOpen.value = true
+}
+
+function openEditAccount(acct: ProxyAccountSummary) {
+  editingAccount.value = acct
+  formUsername.value = acct.username
+  formPassword.value = ''
+  formDeviceLimit.value = String(acct.device_limit)
+  formQuotaGb.value = acct.quota_bytes && acct.quota_bytes > 0
+    ? Number((acct.quota_bytes / GIB).toFixed(2)).toString()
+    : ''
+  formExpiresDate.value = unixToDateInput(acct.expires_at)
+  formDisabled.value = acct.disabled
+  formGroups.value = [...(acct.groups ?? [])]
+  accountDrawerOpen.value = true
 }
 
 async function toggleGateway() {
@@ -104,25 +309,49 @@ async function toggleGateway() {
   }
 }
 
-async function onCreateAccount() {
-  if (!newUsername.value.trim() || newPassword.value.length < 6) return
+async function onSaveAccount() {
+  const quotaParsed = Number.parseFloat(formQuotaGb.value)
+  const quotaBytes = Number.isFinite(quotaParsed) && quotaParsed > 0
+    ? Math.round(quotaParsed * GIB)
+    : null
+  const expiresAt = dateInputToUnix(formExpiresDate.value)
+  const deviceLimit = Math.max(1, Number.parseInt(formDeviceLimit.value, 10) || 2)
+
   busy.value = true
   try {
-    await runProxyAccessAction({
-      action: 'create_account',
-      payload: {
-        username: newUsername.value.trim(),
-        password: newPassword.value,
-        device_limit: Number.parseInt(newDeviceLimit.value, 10) || 2,
-        groups: [...newAccountGroups.value],
-      },
-    })
-    createAccountOpen.value = false
-    newUsername.value = ''
-    newPassword.value = ''
-    newDeviceLimit.value = '2'
-    newAccountGroups.value = []
-    toast.success(t('access.clients.accountCreatedToast'))
+    if (editingAccount.value) {
+      await runProxyAccessAction({
+        action: 'update_account',
+        payload: {
+          id: editingAccount.value.id,
+          device_limit: deviceLimit,
+          disabled: formDisabled.value,
+          quota_bytes: quotaBytes,
+          expires_at: expiresAt,
+          clear_expires_at: expiresAt === null,
+          groups: [...formGroups.value],
+        },
+      })
+      toast.success(t('access.clients.accountUpdatedToast', { username: editingAccount.value.username }))
+    } else {
+      if (!formUsername.value.trim() || formPassword.value.length < 6) {
+        busy.value = false
+        return
+      }
+      await runProxyAccessAction({
+        action: 'create_account',
+        payload: {
+          username: formUsername.value.trim(),
+          password: formPassword.value,
+          device_limit: deviceLimit,
+          quota_bytes: quotaBytes,
+          expires_at: expiresAt,
+          groups: [...formGroups.value],
+        },
+      })
+      toast.success(t('access.clients.accountCreatedToast'))
+    }
+    accountDrawerOpen.value = false
     await refresh()
   } catch (err) {
     reportApiErrorToast(err)
@@ -131,19 +360,16 @@ async function onCreateAccount() {
   }
 }
 
-async function onSaveAccountGroups() {
-  if (!editGroupsAccount.value) return
+async function onResetAccountTraffic(acct: ProxyAccountSummary) {
+  const acctDevs = devicesByAccount.value.get(acct.id) ?? []
+  if (acctDevs.length === 0) {
+    toast.info(t('access.clients.resetTrafficNoDevices'))
+    return
+  }
   busy.value = true
   try {
-    await runProxyAccessAction({
-      action: 'update_account',
-      payload: {
-        id: editGroupsAccount.value.id,
-        groups: [...editAccountGroups.value],
-      },
-    })
-    editGroupsAccount.value = null
-    toast.success(t('access.clients.accountGroupsUpdatedToast'))
+    await resetStats({ account_devices: acctDevs.map(d => d.id) })
+    toast.success(t('access.clients.accountTrafficResetToast', { username: acct.username }))
     await refresh()
   } catch (err) {
     reportApiErrorToast(err)
@@ -156,17 +382,35 @@ async function onRegisterDevice() {
   if (!deviceDialogAccount.value) return
   busy.value = true
   try {
+    const accountId = deviceDialogAccount.value.id
     await runProxyAccessAction({
       action: 'register_device',
       payload: {
-        account_id: deviceDialogAccount.value.id,
+        account_id: accountId,
         label: newDeviceLabel.value.trim(),
       },
     })
     deviceDialogAccount.value = null
     newDeviceLabel.value = ''
+    if (!expandedAccountIds.value.includes(accountId)) {
+      expandedAccountIds.value = [...expandedAccountIds.value, accountId]
+    }
     toast.success(t('access.clients.deviceRegisteredToast'))
     await refresh()
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onCopyDeviceSubUrl(deviceId: string) {
+  busy.value = true
+  try {
+    const res = await fetchDeviceLinks(deviceId)
+    const subUrl = res.data.mihomo_weighted_url || res.data.url
+    await navigator.clipboard.writeText(subUrl)
+    toast.success(t('access.clients.subUrlCopiedToast'))
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
@@ -269,9 +513,9 @@ async function onConfirmRevokeDevice() {
 </script>
 
 <template>
-  <DkWorkPage :title="t('access.clients.title')" :description="t('access.clients.description')">
+  <DkWorkPage :title="t('access.clients.title')" :description="t('access.clients.description')" wide>
     <template #actions>
-      <DkButton variant="filled" icon="plus" @click="createAccountOpen = true">
+      <DkButton variant="filled" icon="plus" @click="openCreateAccount">
         {{ t('access.clients.createAccountAction') }}
       </DkButton>
       <DkButton variant="tonal" icon="zap" :loading="busy" @click="toggleGateway">
@@ -281,6 +525,13 @@ async function onConfirmRevokeDevice() {
         {{ t('access.common.refresh') }}
       </DkButton>
     </template>
+
+    <AccessWorkspaceTabs
+      workspace="clients"
+      active-tab="clients"
+      :clients-count="accounts.length || undefined"
+      :groups-count="availableGroups.length || undefined"
+    />
 
     <DkAsyncBoundary
       :loading="query.isFetching.value"
@@ -311,151 +562,272 @@ async function onConfirmRevokeDevice() {
         />
       </DkSettingGroup>
 
-      <DkSettingGroup icon="user-check" :title="t('access.clients.usersListTitle')">
-        <div v-if="accounts.length" class="nc-list">
-          <DkTonalRow
-            v-for="acct in accounts"
-            :key="acct.id"
-            :label="acct.username"
-            :description="t('access.clients.accountMeta', { devices: acct.device_count, limit: acct.device_limit, sessions: acct.active_sessions })"
-          >
-            <div class="nc-row-actions">
-              <DkBadge
-                v-for="gid in (acct.groups ?? [])"
-                :key="gid"
-                tone="info"
-                size="sm"
-              >
-                {{ catalogueQuery.data.value?.catalogue.groups[gid]?.name ?? gid.slice(0, 8) }}
-              </DkBadge>
-              <DkBadge :tone="acct.disabled ? 'warning' : 'success'" size="sm">
-                {{ acct.disabled ? t('access.common.disabled') : t('access.common.enabled') }}
-              </DkBadge>
-              <DkButton variant="tonal" size="sm" icon="layers" @click="openEditGroups(acct)">
-                {{ t('access.clients.editGroupsAction') }}
-              </DkButton>
-              <DkButton variant="tonal" size="sm" icon="plus" @click="deviceDialogAccount = acct">
-                {{ t('access.clients.addDeviceAction') }}
-              </DkButton>
-              <DkButton variant="text" size="sm" icon="trash" @click="deleteAccountTarget = acct">
-                {{ t('access.clients.deleteAction') }}
-              </DkButton>
-            </div>
-          </DkTonalRow>
-        </div>
-        <DkEmptyState
-          v-else
-          icon="users"
-          :title="t('access.clients.emptyTitle')"
-          :description="t('access.clients.emptyDesc')"
+      <div class="nc-filter-toolbar">
+        <DkField
+          v-model="search"
+          type="search"
+          class="nc-filter-toolbar__search"
+          :placeholder="t('access.clients.searchPlaceholder')"
+          :aria-label="t('access.clients.searchPlaceholder')"
         />
-      </DkSettingGroup>
+        <DkSelect v-model="statusFilter" :options="statusFilterOptions" />
+        <DkButton v-if="hasFilters" variant="text" size="sm" icon="rotate-ccw" @click="clearFilters">
+          {{ t('access.common.resetFilters') }}
+        </DkButton>
+      </div>
 
-      <DkSettingGroup v-if="devices.length" icon="monitor" :title="t('access.clients.devicesListTitle')">
-        <div class="nc-list">
-          <DkTonalRow
-            v-for="dev in devices"
-            :key="dev.id"
-            :label="dev.label || dev.id"
-            :description="dev.id"
-          >
-            <div class="nc-row-actions">
-              <DkBadge :tone="dev.active ? 'info' : 'danger'" size="sm">
-                {{ dev.active ? t('access.clients.deviceActive') : t('access.clients.deviceRevoked') }}
-              </DkBadge>
-              <DkButton
-                v-if="dev.active"
-                variant="tonal"
-                size="sm"
-                icon="link"
-                @click="onShowDeviceLinks(dev.id)"
-              >
-                {{ t('access.clients.linksAction') }}
-              </DkButton>
-              <DkButton
-                v-if="dev.active"
-                variant="tonal"
-                size="sm"
-                icon="download"
-                @click="onDownloadDeviceProfile(dev.id, 'mihomo-weighted')"
-              >
-                Mihomo
-              </DkButton>
-              <DkButton
-                v-if="dev.active"
-                variant="text"
-                size="sm"
-                icon="x"
-                @click="revokeDeviceTarget = dev"
-              >
-                {{ t('access.clients.revokeAction') }}
-              </DkButton>
+      <DkDataTable
+        :rows="tableRows"
+        :columns="columns"
+        row-key="rowId"
+        :row-height="60"
+        :loading="query.isFetching.value"
+        :filtered="hasFilters"
+        :empty-title="t('access.clients.emptyTitle')"
+        :empty-description="t('access.clients.emptyDesc')"
+        @clear-filters="clearFilters"
+      >
+        <template #cell-account="{ row }">
+          <div v-if="row.rowType === 'account'" class="nc-account-cell">
+            <DkIconButton
+              v-if="row.accountDevices.length > 0"
+              :icon="isExpanded(row.account.id) ? 'chevron-down' : 'chevron-right'"
+              :label="t('access.clients.toggleDevicesExpand')"
+              @click.stop="toggleExpand(row.account.id)"
+            />
+            <span v-else class="nc-expand-spacer" aria-hidden="true" />
+            <span
+              class="nc-online-dot"
+              :class="(row.account.online_devices ?? 0) > 0 ? 'nc-online-dot--on' : 'nc-online-dot--off'"
+              :title="(row.account.online_devices ?? 0) > 0 ? t('access.clients.onlineLabel') : t('access.clients.offlineLabel')"
+            />
+            <div class="nc-stack-cell">
+              <strong>{{ row.account.username }}</strong>
+              <div v-if="row.account.groups?.length" class="nc-inline-row">
+                <DkBadge
+                  v-for="gid in row.account.groups"
+                  :key="gid"
+                  tone="info"
+                  size="sm"
+                >
+                  {{ catalogueQuery.data.value?.catalogue.groups[gid]?.name ?? gid.slice(0, 8) }}
+                </DkBadge>
+              </div>
             </div>
-          </DkTonalRow>
-        </div>
-      </DkSettingGroup>
+          </div>
+          <div v-else-if="row.device" class="nc-subrow-cell">
+            <DkIcon name="corner-down-right" :size="14" class="nc-subrow-icon" />
+            <span
+              class="nc-online-dot"
+              :class="row.device.online ? 'nc-online-dot--on' : 'nc-online-dot--off'"
+            />
+            <div class="nc-stack-cell">
+              <div class="nc-inline-row">
+                <span class="nc-subrow-title">{{ row.device.label || row.device.id.slice(0, 8) }}</span>
+                <DkBadge :tone="row.device.active ? 'info' : 'danger'" size="sm">
+                  {{ row.device.active ? t('access.clients.deviceActive') : t('access.clients.deviceRevoked') }}
+                </DkBadge>
+              </div>
+              <code class="nc-mono nc-muted">{{ row.device.id.slice(0, 8) }}</code>
+            </div>
+          </div>
+        </template>
+
+        <template #cell-status="{ row }">
+          <DkBadge
+            v-if="row.rowType === 'account'"
+            :tone="statusBadgeTone(resolveEffectiveStatus(row.account))"
+            size="sm"
+          >
+            {{ statusLabel(resolveEffectiveStatus(row.account)) }}
+          </DkBadge>
+          <span v-else-if="row.device" class="nc-muted">
+            {{ formatLastActive(row.device.last_active_at) }}
+          </span>
+        </template>
+
+        <template #cell-traffic="{ row }">
+          <DkTrafficPill
+            v-if="row.rowType === 'account'"
+            :up-bytes="row.account.used_up_bytes ?? 0"
+            :down-bytes="row.account.used_down_bytes ?? 0"
+            :quota-bytes="row.account.quota_bytes ?? null"
+            :online="(row.account.online_devices ?? 0) > 0"
+            compact
+          />
+          <DkTrafficPill
+            v-else-if="row.device"
+            :up-bytes="row.device.used_up_bytes ?? 0"
+            :down-bytes="row.device.used_down_bytes ?? 0"
+            :online="Boolean(row.device.online)"
+            compact
+          />
+        </template>
+
+        <template #cell-expiry="{ row }">
+          <template v-if="row.rowType === 'account'">
+            <DkBadge
+              v-if="formatExpiryCountdown(row.account.expires_at).tone !== 'neutral'"
+              :tone="formatExpiryCountdown(row.account.expires_at).tone"
+              size="sm"
+            >
+              {{ formatExpiryCountdown(row.account.expires_at).text }}
+            </DkBadge>
+            <span v-else class="nc-muted">{{ formatExpiryCountdown(row.account.expires_at).text }}</span>
+          </template>
+          <span v-else class="nc-muted">—</span>
+        </template>
+
+        <template #cell-devices="{ row }">
+          <div v-if="row.rowType === 'account'" class="nc-inline-row">
+            <DkBadge tone="neutral" size="sm">
+              {{ row.account.device_count }} / {{ row.account.device_limit }}
+            </DkBadge>
+            <DkBadge v-if="(row.account.online_devices ?? 0) > 0" tone="success" size="sm">
+              {{ row.account.online_devices }} {{ t('access.clients.onlineShort') }}
+            </DkBadge>
+          </div>
+          <span v-else class="nc-muted">
+            {{ row.device?.online ? t('access.clients.onlineLabel') : t('access.clients.offlineLabel') }}
+          </span>
+        </template>
+
+        <template #cell-actions="{ row }">
+          <div v-if="row.rowType === 'account'" class="nc-action-cell">
+            <DkIconButton
+              icon="plus"
+              :label="t('access.clients.addDeviceAction')"
+              @click.stop="deviceDialogAccount = row.account"
+            />
+            <DkIconButton
+              icon="sliders"
+              :label="t('access.common.edit')"
+              @click.stop="openEditAccount(row.account)"
+            />
+            <DkIconButton
+              icon="rotate-ccw"
+              :label="t('access.clients.resetTrafficAction')"
+              :disabled="busy || row.accountDevices.length === 0"
+              @click.stop="onResetAccountTraffic(row.account)"
+            />
+            <DkIconButton
+              icon="trash"
+              :label="t('access.clients.deleteAction')"
+              @click.stop="deleteAccountTarget = row.account"
+            />
+          </div>
+          <div v-else-if="row.device" class="nc-action-cell">
+            <DkIconButton
+              v-if="row.device.active"
+              icon="copy"
+              :label="t('access.clients.copySubUrlAction')"
+              :disabled="busy"
+              @click.stop="onCopyDeviceSubUrl(row.device.id)"
+            />
+            <DkIconButton
+              v-if="row.device.active"
+              icon="link"
+              :label="t('access.clients.linksAction')"
+              :disabled="busy"
+              @click.stop="onShowDeviceLinks(row.device.id)"
+            />
+            <DkIconButton
+              v-if="row.device.active"
+              icon="download"
+              label="Mihomo"
+              :disabled="busy"
+              @click.stop="onDownloadDeviceProfile(row.device.id, 'mihomo-weighted')"
+            />
+            <DkIconButton
+              v-if="row.device.active"
+              icon="x"
+              :label="t('access.clients.revokeAction')"
+              @click.stop="revokeDeviceTarget = row.device"
+            />
+          </div>
+        </template>
+      </DkDataTable>
     </DkAsyncBoundary>
 
-    <DkDialog
-      :open="createAccountOpen"
-      :title="t('access.clients.createAccountTitle')"
-      @update:open="v => { createAccountOpen = v }"
+    <DkDrawer
+      :open="accountDrawerOpen"
+      :title="editingAccount
+        ? t('access.clients.editAccountTitle', { username: editingAccount.username })
+        : t('access.clients.createAccountTitle')"
+      :subtitle="t('access.clients.accountDrawerSubtitle')"
+      width="md"
+      @update:open="v => { accountDrawerOpen = v }"
     >
-      <div class="nc-dialog-form">
-        <DkSettingRow :title="t('access.clients.usernameLabel')">
-          <DkField v-model="newUsername" placeholder="alice" />
-        </DkSettingRow>
-        <DkSettingRow :title="t('access.clients.passwordLabel')">
-          <DkField v-model="newPassword" type="password" placeholder="min 6 chars" />
-        </DkSettingRow>
-        <DkSettingRow :title="t('access.clients.deviceLimitLabel')">
-          <DkField v-model="newDeviceLimit" type="number" />
-        </DkSettingRow>
+      <div class="nc-drawer-form">
+        <template v-if="!editingAccount">
+          <DkField
+            v-model="formUsername"
+            :label="t('access.clients.usernameLabel')"
+            placeholder="alice"
+            required
+          />
+          <DkField
+            v-model="formPassword"
+            type="password"
+            :label="t('access.clients.passwordLabel')"
+            placeholder="min 6 chars"
+            required
+          />
+        </template>
+
+        <div class="nc-grid-2">
+          <DkField
+            v-model="formDeviceLimit"
+            type="number"
+            :label="t('access.clients.deviceLimitLabel')"
+          />
+          <DkField
+            v-model="formQuotaGb"
+            type="number"
+            :label="t('access.clients.quotaGbLabel')"
+            :placeholder="t('access.clients.quotaUnlimitedPlaceholder')"
+            :supporting-text="t('access.clients.quotaGbHint')"
+          />
+        </div>
+
+        <DkField
+          v-model="formExpiresDate"
+          type="date"
+          :label="t('access.clients.expiresAtLabel')"
+          :supporting-text="t('access.clients.expiresAtHint')"
+        />
+
+        <DkSwitch
+          v-if="editingAccount"
+          v-model="formDisabled"
+          justify="between"
+          :label="t('access.clients.disableAccountLabel')"
+          :description="t('access.clients.disableAccountDesc')"
+        />
+
         <DkSection :title="t('access.clients.groupsLabel')">
           <div v-if="availableGroups.length" class="nc-group-checks">
             <DkCheckbox
               v-for="entry in availableGroups"
               :key="entry.id"
-              :model-value="newAccountGroups.includes(entry.id)"
+              :model-value="formGroups.includes(entry.id)"
               :label="entry.group.name"
-              @update:model-value="checked => { newAccountGroups = toggleGroupSelection(newAccountGroups, entry.id, checked) }"
+              @update:model-value="checked => { formGroups = toggleGroupSelection(formGroups, entry.id, checked) }"
             />
           </div>
           <p v-else class="nc-muted">{{ t('access.clients.groupsEmptyHint') }}</p>
         </DkSection>
       </div>
-      <template #footer>
-        <DkButton variant="text" @click="createAccountOpen = false">{{ t('access.clients.cancelAction') }}</DkButton>
-        <DkButton variant="filled" :loading="busy" @click="onCreateAccount">
-          {{ t('access.clients.createAccountAction') }}
-        </DkButton>
-      </template>
-    </DkDialog>
 
-    <DkDialog
-      :open="Boolean(editGroupsAccount)"
-      :title="t('access.clients.editGroupsTitle', { username: editGroupsAccount?.username ?? '' })"
-      @update:open="v => { if (!v) editGroupsAccount = null }"
-    >
-      <div class="nc-dialog-form">
-        <div v-if="availableGroups.length" class="nc-group-checks">
-          <DkCheckbox
-            v-for="entry in availableGroups"
-            :key="entry.id"
-            :model-value="editAccountGroups.includes(entry.id)"
-            :label="entry.group.name"
-            @update:model-value="checked => { editAccountGroups = toggleGroupSelection(editAccountGroups, entry.id, checked) }"
-          />
-        </div>
-        <p v-else class="nc-muted">{{ t('access.clients.groupsEmptyHint') }}</p>
-      </div>
       <template #footer>
-        <DkButton variant="text" @click="editGroupsAccount = null">{{ t('access.clients.cancelAction') }}</DkButton>
-        <DkButton variant="filled" :loading="busy" @click="onSaveAccountGroups">
-          {{ t('access.common.save') }}
+        <DkButton variant="text" :disabled="busy" @click="accountDrawerOpen = false">
+          {{ t('access.clients.cancelAction') }}
+        </DkButton>
+        <DkButton variant="filled" icon="check" :loading="busy" @click="onSaveAccount">
+          {{ editingAccount ? t('access.common.save') : t('access.clients.createAccountAction') }}
         </DkButton>
       </template>
-    </DkDialog>
+    </DkDrawer>
 
     <DkDialog
       :open="Boolean(deviceDialogAccount)"
@@ -516,7 +888,7 @@ async function onConfirmRevokeDevice() {
                   height="128"
                 />
                 <div class="nc-qr-meta">
-                  <div class="nc-row-actions">
+                  <div class="nc-inline-row">
                     <strong>{{ item.remark }}</strong>
                     <DkBadge tone="info" size="sm">{{ item.scheme }}</DkBadge>
                     <DkBadge tone="neutral" size="sm">{{ item.security }}</DkBadge>
@@ -560,26 +932,93 @@ async function onConfirmRevokeDevice() {
 </template>
 
 <style scoped>
-.nc-list {
+.nc-filter-toolbar {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--dk-radius-lg);
+  background: var(--dk-surface-card);
 }
-.nc-row-actions {
+.nc-filter-toolbar__search {
+  flex: 1 1 220px;
+  min-width: min(100%, 12rem);
+  max-width: 340px;
+}
+.nc-account-cell,
+.nc-subrow-cell {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
+}
+.nc-subrow-cell {
+  padding-inline-start: 18px;
+}
+.nc-subrow-icon {
+  color: var(--md-sys-color-on-surface-variant);
+  flex-shrink: 0;
+}
+.nc-subrow-title {
+  font-weight: var(--dk-weight-medium);
+  font-size: var(--dk-text-sm);
+}
+.nc-expand-spacer {
+  display: inline-block;
+  width: 28px;
+  flex-shrink: 0;
+}
+.nc-online-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.nc-online-dot--on {
+  background: var(--dk-color-success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dk-color-success) 24%, transparent);
+}
+.nc-online-dot--off {
+  background: var(--md-sys-color-outline-variant);
+}
+.nc-stack-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.nc-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   flex-wrap: wrap;
 }
+.nc-action-cell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+}
+.nc-drawer-form,
 .nc-dialog-form {
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
+.nc-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
 .nc-group-checks {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.nc-mono {
+  font-family: var(--dk-font-mono);
+  font-size: var(--dk-text-xs);
 }
 .nc-muted {
   margin: 0;

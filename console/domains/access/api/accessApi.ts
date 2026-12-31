@@ -18,9 +18,17 @@ export type ShareRevokeResponse = ApiSchemas['ShareRevokeResponse']
 
 export type CatalogueOverviewResponse = ApiSchemas['CatalogueOverviewResponse']
 export type CatalogueCapabilitiesResponse = ApiSchemas['CatalogueCapabilitiesResponse']
+export type BuiltinInboundKind = ApiSchemas['BuiltinInboundKind']
+export type BuiltinInboundPatch = ApiSchemas['BuiltinInboundPatch']
+export type BuiltinWeightsPatch = ApiSchemas['BuiltinWeightsPatch']
 export type BuiltinInboundView = ApiSchemas['BuiltinInboundView']
+export type SubSortMode = ApiSchemas['SubSortMode']
 export type SwrrSlotShare = ApiSchemas['SwrrSlotShare']
 export type InboundStackCapability = ApiSchemas['InboundStackCapability']
+export type TrafficStatsResponse = ApiSchemas['TrafficStatsResponse']
+export type TrafficStatsResetRequest = ApiSchemas['TrafficStatsResetRequest']
+export type TrafficCounterDto = ApiSchemas['TrafficCounterDto']
+export type DeviceTrafficCounterDto = ApiSchemas['DeviceTrafficCounterDto']
 export type Catalogue = ApiSchemas['Catalogue']
 export type Host = ApiSchemas['Host']
 export type HostSecurity = ApiSchemas['HostSecurity']
@@ -62,8 +70,17 @@ export async function fetchCatalogueOverview(): Promise<CatalogueOverviewRespons
       groups: raw?.groups ?? {},
       upstreams: raw?.upstreams ?? {},
       rules: raw?.rules ?? {},
+      sub_sort_mode: raw?.sub_sort_mode ?? 'host-order',
     },
   }
+}
+
+export function fetchTrafficStats(): Promise<TrafficStatsResponse> {
+  return useApiClient().get<TrafficStatsResponse>('/traffic/stats')
+}
+
+export function resetTrafficStats(req: TrafficStatsResetRequest): Promise<TrafficStatsResponse> {
+  return useApiClient().post<TrafficStatsResponse>('/traffic/stats/reset', req)
 }
 
 export function fetchCatalogueCapabilities(): Promise<CatalogueCapabilitiesResponse> {

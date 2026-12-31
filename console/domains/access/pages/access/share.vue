@@ -16,6 +16,7 @@ import {
 } from '~/ui'
 import { computed, ref } from 'vue'
 import { fetchShareStatus, revokeShareToken, rotateShareToken } from '../../api/accessApi.ts'
+import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
 
 const { t } = useConsoleI18n()
 const toast = useToast()
@@ -79,6 +80,8 @@ async function onConfirmRevoke() {
         {{ t('access.common.refresh') }}
       </DkButton>
     </template>
+
+    <AccessWorkspaceTabs workspace="clients" active-tab="share" />
 
     <HighSecSessionBanner />
 
