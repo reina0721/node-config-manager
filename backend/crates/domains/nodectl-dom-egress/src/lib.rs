@@ -826,11 +826,6 @@ impl RenderContributor for EgressDomain {
                             }
                             entry["inboundTag"] = json!(mapped_tags);
                         }
-                        if !rule.protocols.is_empty() {
-                            // Protocol-specific rules (e.g. bittorrent) do not match generic L4/domain probes
-                            // unless an explicit application protocol is supplied.
-                            continue;
-                        }
                         if !rule.domains.is_empty() {
                             entry["domain"] = json!(rule.domains);
                         }
