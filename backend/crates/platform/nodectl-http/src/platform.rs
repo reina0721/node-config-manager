@@ -20,8 +20,8 @@ use nodectl_contracts::{
     api_dto::{ApiErrorResponse, ApiFieldError},
     ports::{
         DnsTlsProvisionPort, FleetAuthPort, FleetForwardPort, HostDiagnosticsPort,
-        HostProvisionerPort, ManagedUnitsPort, SelfUpdatePort, SetupPort, SystemdPort,
-        TrafficMeterPort,
+        HostProvisionerPort, ManagedUnitsPort, PolicyReconcilerPort, SelfUpdatePort, SetupPort,
+        SystemdPort, TrafficMeterPort,
     },
     spi::{HealthContributor, LifecycleContributor, RenderContributor, RuntimeAdapter},
 };
@@ -101,6 +101,7 @@ pub struct HttpRuntime {
     pub fleet_auth: Option<Arc<dyn FleetAuthPort>>,
     pub fleet_forward: Option<Arc<dyn FleetForwardPort>>,
     pub traffic_meter: Option<Arc<dyn TrafficMeterPort>>,
+    pub policy_reconciler: Option<Arc<dyn PolicyReconcilerPort>>,
     pub managed_units: Arc<dyn ManagedUnitsPort>,
     pub module_snapshots: Vec<DomainDescriptorSnapshot>,
     pub host_diagnostics: Option<HostDiagnostics>,
@@ -155,6 +156,7 @@ impl HttpRuntime {
             fleet_auth: None,
             fleet_forward: None,
             traffic_meter: None,
+            policy_reconciler: None,
             managed_units,
             module_snapshots: Vec::new(),
             host_diagnostics: None,
@@ -214,6 +216,14 @@ impl HttpRuntime {
 
     pub fn with_traffic_meter(mut self, meter: Option<Arc<dyn TrafficMeterPort>>) -> Self {
         self.traffic_meter = meter;
+        self
+    }
+
+    pub fn with_policy_reconciler(
+        mut self,
+        reconciler: Option<Arc<dyn PolicyReconcilerPort>>,
+    ) -> Self {
+        self.policy_reconciler = reconciler;
         self
     }
 

@@ -609,6 +609,71 @@ impl DeployDomain {
         Ok(committed.release_id().to_owned())
     }
 
+    /// Re-render and reload Xray when policy enforcement (quota or expiry eviction) changes
+    /// the rendered `xray.json` relative to the active `current` release.
+    ///
+    /// Returns `Ok(true)` when reconciled (or when `current/xray.json` already matches),
+    /// and `Ok(false)` when skipped cleanly because the node is not yet active/deployed or
+    /// another transaction holds the exclusive lock.
+    pub fn reconcile_policy_evictions(&self, hooks: &ApplyHooks) -> Result<bool, DomainError> {
+        use nodectl_contracts::ports::SetupPort;
+        if self.node_phase() != NodePhase::Active {
+            return Ok(false);
+        }
+        let _lock = match self.store.try_lock() {
+            Ok(guard) => guard,
+            Err(err)
+                if matches!(
+                    err.code,
+                    ErrorCode::Busy | ErrorCode::InterruptedTransaction
+                ) =>
+            {
+                return Ok(false);
+            }
+            Err(err) => return Err(err),
+        };
+        let Some(prev) = self.store.pointer_raw("current").ok().flatten() else {
+            return Ok(false);
+        };
+        let validated = self.store.load_validated_inputs()?;
+        let files = nodectl_render::render_files(
+            &validated,
+            &self.render_contributors,
+            nodectl_render::TEMPLATE_VERSION,
+        )?;
+        if let Ok(prev_dir) = self.store.release_path(&prev)
+            && let (Ok(prev_xray), Some(next_xray)) = (
+                std::fs::read(prev_dir.join("xray.json")),
+                files.get("xray.json"),
+            )
+            && prev_xray == *next_xray
+        {
+            return Ok(true);
+        }
+        let rel_id = self.store.commit_rendered_release(
+            &validated,
+            nodectl_render::TEMPLATE_VERSION,
+            env!("CARGO_PKG_VERSION"),
+            files,
+        )?;
+        let checked = Transaction::prepare(rel_id, Some(prev), validated)
+            .preflight_and_check_with_adapters(
+                &self.store,
+                ReferenceClient {
+                    binary: PathBuf::from("nodectl"),
+                    sha256: "0".repeat(64),
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                    probe_url: "local".into(),
+                },
+                &hooks.lifecycle,
+                &hooks.adapters,
+                hooks.provisioner.as_deref(),
+            )?;
+        let applied = checked.apply_full(&self.store, None, hooks, "policy_eviction")?;
+        let _committed = applied.commit(&self.store)?;
+        Ok(true)
+    }
+
     /// Execute transactional rollback (`nodectl rollback <release>`).
     pub fn rollback_release(
         &self,

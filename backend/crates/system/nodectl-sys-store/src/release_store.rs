@@ -126,6 +126,22 @@ impl ReleaseStore {
 
     pub fn lock(&self) -> Result<FileLockGuard, DomainError> {
         let guard = self.recovery_lock()?;
+        self.ensure_clean_journals()?;
+        Ok(guard)
+    }
+
+    /// Non-blocking exclusive lock acquisition for background reconcilers.
+    ///
+    /// Returns `ErrorCode::Busy` immediately if another operation holds the lock, or
+    /// `ErrorCode::InterruptedTransaction` if an interrupted transaction journal is present.
+    pub fn try_lock(&self) -> Result<FileLockGuard, DomainError> {
+        private_dir(&self.state_dir)?;
+        let guard = FileLockGuard::acquire(&self.state_dir.join("lock"), None)?;
+        self.ensure_clean_journals()?;
+        Ok(guard)
+    }
+
+    fn ensure_clean_journals(&self) -> Result<(), DomainError> {
         for dirty in [
             "transaction.json",
             "uninstall.json",
@@ -139,7 +155,7 @@ impl ReleaseStore {
                 ));
             }
         }
-        Ok(guard)
+        Ok(())
     }
 
     pub fn load_raw_inputs(&self) -> Result<(Config, Secrets), DomainError> {

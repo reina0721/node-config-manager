@@ -190,6 +190,37 @@ impl ProxyAccessDomain {
             .unwrap_or_default()
     }
 
+    /// Deterministic SHA-256 fingerprint of the currently eligible active `transit_uuid` set
+    /// evaluated at `now_unix` using the single `is_account_eligible` predicate and current
+    /// `TrafficMeterPort` usage.
+    pub fn eligible_active_fingerprint_at(&self, now_unix: u64) -> Result<String, DomainError> {
+        let db = self.load()?;
+        if !db.enabled {
+            return Ok(digest_bytes(b"proxy-access:disabled"));
+        }
+        let ledger = self.traffic_snapshot(now_unix);
+        let account_usage = aggregate_account_usage(&db, &ledger);
+        let mut eligible_uuids = std::collections::BTreeSet::new();
+        for dev in db.devices.values() {
+            if !dev.active {
+                continue;
+            }
+            let Some(acct) = db.accounts.get(&dev.account_id) else {
+                continue;
+            };
+            let (up, down) = account_usage.get(&acct.id).copied().unwrap_or((0, 0));
+            if is_account_eligible(acct, up.saturating_add(down), now_unix) {
+                eligible_uuids.insert(dev.transit_uuid.to_string());
+            }
+        }
+        let mut payload = String::from("proxy-access:enabled\n");
+        for uuid in eligible_uuids {
+            payload.push_str(&uuid);
+            payload.push('\n');
+        }
+        Ok(digest_bytes(payload.as_bytes()))
+    }
+
     fn db_path(&self) -> PathBuf {
         self.store.state_dir.join("proxy-access/access.json")
     }
@@ -1377,5 +1408,122 @@ mod tests {
         );
         assert!(dom.claim_status(&over_bearer).is_ok());
         assert!(dom.get_client(over_dev).unwrap().unwrap().active);
+    }
+
+    #[test]
+    fn eligible_active_fingerprint_changes_deterministically_on_quota_and_expiry_crossing() {
+        use nodectl_contracts::ports::DeviceTrafficEntry;
+        use std::sync::Mutex;
+
+        struct FakeTrafficMeter {
+            devices: Mutex<BTreeMap<String, DeviceTrafficEntry>>,
+        }
+
+        impl FakeTrafficMeter {
+            fn new() -> Self {
+                Self {
+                    devices: Mutex::new(BTreeMap::new()),
+                }
+            }
+            fn set(&self, dev: Uuid, up: u64, down: u64) {
+                self.devices.lock().unwrap().insert(
+                    dev.to_string(),
+                    DeviceTrafficEntry {
+                        up_bytes: up,
+                        down_bytes: down,
+                        last_active_at: Some(10_000),
+                        online: true,
+                    },
+                );
+            }
+        }
+
+        impl TrafficMeterPort for FakeTrafficMeter {
+            fn snapshot(&self, _now_unix: u64) -> TrafficLedgerView {
+                TrafficLedgerView {
+                    devices: self.devices.lock().unwrap().clone(),
+                    ..Default::default()
+                }
+            }
+            fn reset_devices(&self, device_ids: &[String]) -> Result<(), DomainError> {
+                let mut g = self.devices.lock().unwrap();
+                for id in device_ids {
+                    g.remove(id);
+                }
+                Ok(())
+            }
+            fn reset_stats(
+                &self,
+                _scope: Option<&str>,
+                _reset_period: Option<&str>,
+                _device_ids: Option<&[String]>,
+                now_unix: u64,
+            ) -> Result<TrafficLedgerView, DomainError> {
+                self.devices.lock().unwrap().clear();
+                Ok(self.snapshot(now_unix))
+            }
+            fn collect_once(&self) -> Result<TrafficLedgerView, DomainError> {
+                Ok(self.snapshot(now_secs()))
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let meter = Arc::new(FakeTrafficMeter::new());
+        let dom = ProxyAccessDomain::new(store, None)
+            .with_traffic_meter(Some(Arc::clone(&meter) as Arc<dyn TrafficMeterPort>));
+        dom.execute_action("enable", &json!({})).unwrap();
+
+        let quota_acct = dom
+            .execute_action(
+                "create_account",
+                &json!({ "username": "quota_u", "password": "password123", "quota_bytes": 1_000 }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+        let quota_dev = dom.register_device(quota_acct, "phone").unwrap();
+
+        let expiry_acct = dom
+            .execute_action(
+                "create_account",
+                &json!({ "username": "expiry_u", "password": "password123", "expires_at": 20_000 }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+        let _expiry_dev = dom.register_device(expiry_acct, "laptop").unwrap();
+
+        // Under quota (999 < 1000) and before expiry (19_999 < 20_000): both accounts eligible.
+        meter.set(quota_dev, 500, 499);
+        let fp_initial = dom.eligible_active_fingerprint_at(19_999).unwrap();
+        assert_eq!(
+            fp_initial,
+            dom.eligible_active_fingerprint_at(19_999).unwrap(),
+            "fingerprint must be deterministic for identical eligibility state"
+        );
+
+        // Crossing quota_bytes (500 + 500 == 1000) changes fingerprint deterministically.
+        meter.set(quota_dev, 500, 500);
+        let fp_after_quota = dom.eligible_active_fingerprint_at(19_999).unwrap();
+        assert_ne!(
+            fp_initial, fp_after_quota,
+            "crossing quota_bytes must change eligible active fingerprint"
+        );
+        assert_eq!(
+            fp_after_quota,
+            dom.eligible_active_fingerprint_at(19_999).unwrap()
+        );
+
+        // Crossing expires_at (now_unix == 20_000) evicts expiry_u and changes fingerprint again.
+        let fp_after_expiry = dom.eligible_active_fingerprint_at(20_000).unwrap();
+        assert_ne!(
+            fp_after_quota, fp_after_expiry,
+            "clock passing expires_at must change eligible active fingerprint"
+        );
+        assert_eq!(
+            fp_after_expiry,
+            dom.eligible_active_fingerprint_at(20_001).unwrap()
+        );
     }
 }
