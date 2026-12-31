@@ -838,6 +838,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/panel/totp/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_panel_totp_disable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/panel/totp/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_panel_totp_enable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/panel/totp/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_panel_totp_setup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/peer/catalogue/copy-source": {
         parameters: {
             query?: never;
@@ -1190,6 +1238,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/traffic/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["handle_traffic_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/traffic/stats/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_traffic_stats_reset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/unlock": {
         parameters: {
             query?: never;
@@ -1388,8 +1468,31 @@ export interface components {
         BatchAccountInput: {
             /** Format: int32 */
             device_limit?: number;
+            /** Format: int64 */
+            expires_at?: number | null;
             password?: string | null;
             username: string;
+        };
+        /** @enum {string} */
+        BuiltinInboundKind: "xhttp" | "ws" | "reality";
+        BuiltinInboundPatch: {
+            /** @default null */
+            path: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            port: number | null;
+            /** @default null */
+            reality_domain: string | null;
+            /** @default false */
+            rotate_client_uuid: boolean;
+            /** @default false */
+            rotate_reality_keys: boolean;
+            /** @default null */
+            weights: null | components["schemas"]["BuiltinWeightsPatch"];
+            /** @default null */
+            xhttp_mode: null | components["schemas"]["XhttpMode"];
         };
         BuiltinInboundView: {
             /** @description `"xhttp"` | `"ws"` | `"reality"` */
@@ -1399,14 +1502,18 @@ export interface components {
             /** Format: int32 */
             port: number;
             protocol: components["schemas"]["Protocol"];
+            reality_domain?: string | null;
+            reality_public_key?: string | null;
+            reality_short_id?: string | null;
             remark: string;
             security: components["schemas"]["Security"];
             sni: string;
+            sniffing: boolean;
             transport: components["schemas"]["CatalogueTransport"];
             vless_encryption: boolean;
             /** Format: int32 */
             weight_percent: number;
-            xhttp_mode?: null | components["schemas"]["XhttpMode"];
+            xhttp_mode?: string | null;
         };
         BuiltinOutboundView: {
             detail: string;
@@ -1414,6 +1521,14 @@ export interface components {
             kind: string;
             /** @description `"direct"` | `"block"` | `"warp"` | `"cn-warp"` */
             tag: string;
+        };
+        BuiltinWeightsPatch: {
+            /** Format: int32 */
+            reality_weight: number;
+            /** Format: int32 */
+            ws_weight: number;
+            /** Format: int32 */
+            xhttp_weight: number;
         };
         Catalogue: {
             /** @default {} */
@@ -1432,6 +1547,8 @@ export interface components {
             rules: {
                 [key: string]: components["schemas"]["Rule"];
             };
+            /** @default host-order */
+            sub_sort_mode: components["schemas"]["SubSortMode"];
             /** @default {} */
             upstreams: {
                 [key: string]: components["schemas"]["Upstream"];
@@ -1501,6 +1618,19 @@ export interface components {
             /** @enum {string} */
             kind: "rule";
             value?: null | components["schemas"]["Rule"];
+        } | {
+            /** @enum {string} */
+            kind: "builtin_inbound";
+            patch: components["schemas"]["BuiltinInboundPatch"];
+            target: components["schemas"]["BuiltinInboundKind"];
+        } | {
+            /** @enum {string} */
+            kind: "reorder_hosts";
+            order: string[];
+        } | {
+            /** @enum {string} */
+            kind: "sub_sort_mode";
+            mode: components["schemas"]["SubSortMode"];
         };
         CatalogueOverviewResponse: {
             builtin_inbounds: components["schemas"]["BuiltinInboundView"][];
@@ -1692,6 +1822,15 @@ export interface components {
         };
         DeviceProfileResponse: {
             data: components["schemas"]["DeviceProfileData"];
+        };
+        DeviceTrafficCounterDto: {
+            /** Format: int64 */
+            down_bytes: number;
+            /** Format: int64 */
+            last_active_at?: number | null;
+            online: boolean;
+            /** Format: int64 */
+            up_bytes: number;
         };
         DiagnosticActionRequest: {
             action: components["schemas"]["SafeAdminAction"];
@@ -1947,9 +2086,13 @@ export interface components {
             addresses: string[];
             alpn?: string[];
             description?: string;
+            /** @description Optional TLS ECH config list (`<= 1024` non-whitespace ASCII chars; TLS security only). */
+            ech_config_list?: string | null;
             enabled?: boolean;
             fingerprint?: string;
             formats?: components["schemas"]["Format"][];
+            /** @description When `true`, excludes this host from default subscription exports while still allowing explicit single-host share-link/QR inspection. */
+            hidden?: boolean;
             host_header?: string;
             /** @description `"xhttp"` | `"ws"` | `"reality"` | canonical `<inbound-uuid>`. */
             inbound: string;
@@ -1984,6 +2127,8 @@ export interface components {
              */
             reality_spider_x?: string | null;
             remark: string;
+            /** @description Optional display remark template (`<= 160` chars) supporting `{REMARK}`, `{PROTOCOL}`, `{NODE}`, `{HOST}`, `{ADDRESS}`, `{PORT}`, `{USERNAME}`. */
+            remark_template?: string | null;
             /** @description Edge/CDN security override (`same` [default], `tls`, `reality`, `none`). */
             security?: components["schemas"]["HostSecurity"];
             sni?: string;
@@ -1993,6 +2138,8 @@ export interface components {
              * @description Relative SWRR scheduling weight (`0` = manual-only / excluded from `nodectl Auto` load-balance group; `1..=10000` = active load-balance weight).
              */
             weight?: number;
+            /** @description Optional raw JSON object string for Xray `xhttpSettings.extra` and Share URI `&extra=...` (`<= 2048` bytes; XHTTP transport only). */
+            xhttp_extra?: string | null;
             xhttp_mode?: null | components["schemas"]["XhttpMode"];
         };
         /** @enum {string} */
@@ -2011,6 +2158,7 @@ export interface components {
             protocol: components["schemas"]["Protocol"];
             remark: string;
             security?: null | components["schemas"]["Security"];
+            sniffing?: boolean | null;
             transport?: null | components["schemas"]["CatalogueTransport"];
             tun?: null | components["schemas"]["Tun"];
             tunnel?: null | components["schemas"]["Tunnel"];
@@ -2059,6 +2207,7 @@ export interface components {
             password?: string | null;
             remember_me?: boolean | null;
             token?: string | null;
+            totp_code?: string | null;
             username?: string | null;
         };
         LoginResponse: {
@@ -2173,6 +2322,8 @@ export interface components {
             session_lifetime: number;
             subscription_access: unknown;
             subscription_enabled: boolean;
+            totp_enabled?: boolean;
+            totp_recovery_remaining?: number;
             username?: string | null;
         };
         PeerOverviewResponse: {
@@ -2252,11 +2403,20 @@ export interface components {
             /** Format: int32 */
             device_limit: number;
             disabled: boolean;
+            effective_status?: string;
+            /** Format: int64 */
+            expires_at?: number | null;
             groups?: string[];
             /** Format: uuid */
             id: string;
+            /** Format: int32 */
+            online_devices?: number;
             /** Format: int64 */
             quota_bytes?: number | null;
+            /** Format: int64 */
+            used_down_bytes?: number;
+            /** Format: int64 */
+            used_up_bytes?: number;
             username: string;
         };
         ProxyDeviceSummary: {
@@ -2267,7 +2427,14 @@ export interface components {
             id: string;
             label: string;
             /** Format: int64 */
+            last_active_at?: number | null;
+            online?: boolean;
+            /** Format: int64 */
             session_expires_at?: number | null;
+            /** Format: int64 */
+            used_down_bytes?: number;
+            /** Format: int64 */
+            used_up_bytes?: number;
         };
         Reality: {
             mode: string;
@@ -2430,6 +2597,7 @@ export interface components {
             sudo_mode?: null | components["schemas"]["SudoMode"];
             /** Format: int64 */
             sudo_ttl_secs?: number | null;
+            totp_enabled?: boolean;
             /** Format: int64 */
             unlock_expires_in?: number | null;
             unlocked: boolean;
@@ -2553,6 +2721,8 @@ export interface components {
             data: components["schemas"]["ShareStatusData"];
         };
         /** @enum {string} */
+        SubSortMode: "host-order" | "inbound-grouped";
+        /** @enum {string} */
         SudoMode: "sensitive" | "strict" | "off";
         SwrrSlotShare: {
             name: string;
@@ -2629,6 +2799,54 @@ export interface components {
             not_before: string;
             sans?: string[];
             subject: string;
+        };
+        TotpDisableResponse: {
+            enabled: boolean;
+        };
+        TotpEnableRequest: {
+            code: string;
+        };
+        TotpEnableResponse: {
+            enabled: boolean;
+            recovery_codes: string[];
+        };
+        TotpSetupResponse: {
+            otpauth_uri: string;
+            qr_svg: string;
+            secret: string;
+        };
+        TrafficCounterDto: {
+            /** Format: int64 */
+            down_bytes: number;
+            /** Format: int64 */
+            up_bytes: number;
+            /** Format: int64 */
+            updated_at: number;
+        };
+        TrafficStatsResetRequest: {
+            account_devices?: string[] | null;
+            reset_period?: string | null;
+            scope?: string | null;
+        };
+        TrafficStatsResponse: {
+            devices: {
+                [key: string]: components["schemas"]["DeviceTrafficCounterDto"];
+            };
+            inbounds: {
+                [key: string]: components["schemas"]["TrafficCounterDto"];
+            };
+            /** Format: int64 */
+            last_reset_at: number;
+            /** Format: int32 */
+            online_devices: number;
+            outbounds: {
+                [key: string]: components["schemas"]["TrafficCounterDto"];
+            };
+            reset_period: string;
+            /** Format: int64 */
+            total_down_bytes: number;
+            /** Format: int64 */
+            total_up_bytes: number;
         };
         Transport: {
             reality: components["schemas"]["Reality"];
@@ -4475,7 +4693,10 @@ export interface operations {
     };
     handle_overview_telemetry: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 10m | 24h | 7d */
+                range?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4596,6 +4817,123 @@ export interface operations {
                 };
             };
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_panel_totp_disable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpDisableResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_panel_totp_enable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpEnableRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpEnableResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_panel_totp_setup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpSetupResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5276,6 +5614,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ArchitectureDiagnosticsResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_traffic_stats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficStatsResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_traffic_stats_reset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrafficStatsResetRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficStatsResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
             401: {
