@@ -700,6 +700,17 @@ async function onConfirmRevokeDevice() {
   }
 }
 
+let batchAlive = true
+onBeforeUnmount(() => {
+  batchAlive = false
+})
+
+function isAuthOrStepUpAbort(err: unknown): boolean {
+  const status = (err as { status?: number; statusCode?: number; response?: { status?: number } })
+  const code = status?.status ?? status?.statusCode ?? status?.response?.status
+  return code === 401 || code === 403
+}
+
 async function onBatchSetEnabled(nextEnabled: boolean) {
   const targets = [...selectedAccounts.value]
   if (targets.length === 0) return
@@ -718,8 +729,10 @@ async function onBatchSetEnabled(nextEnabled: boolean) {
   busy.value = true
   let succeeded = 0
   let failed = 0
+  const failedIds: string[] = []
   try {
     for (const acct of targets) {
+      if (!batchAlive) break
       try {
         await runProxyAccessAction({
           action: 'update_account',
@@ -728,8 +741,11 @@ async function onBatchSetEnabled(nextEnabled: boolean) {
         succeeded += 1
       } catch (err) {
         failed += 1
+        failedIds.push(acct.id)
         reportApiErrorToast(err)
+        if (isAuthOrStepUpAbort(err)) break
       }
+      if (!batchAlive) break
       batchTask.value = {
         id: taskId,
         label: taskLabel,
@@ -739,6 +755,7 @@ async function onBatchSetEnabled(nextEnabled: boolean) {
         status: 'running',
       }
     }
+    if (!batchAlive) return
     batchTask.value = {
       id: taskId,
       label: taskLabel,
@@ -753,11 +770,11 @@ async function onBatchSetEnabled(nextEnabled: boolean) {
           ? t('access.clients.batchEnabledToast', { count: succeeded })
           : t('access.clients.batchDisabledToast', { count: succeeded }),
       )
-      selectedRowIds.value = []
+      selectedRowIds.value = failedIds
       await refresh()
     }
   } finally {
-    busy.value = false
+    if (batchAlive) busy.value = false
   }
 }
 
@@ -833,8 +850,10 @@ async function onConfirmBatchDelete() {
   busy.value = true
   let succeeded = 0
   let failed = 0
+  const failedIds: string[] = []
   try {
     for (const acct of targets) {
+      if (!batchAlive) break
       try {
         await runProxyAccessAction({
           action: 'delete_account',
@@ -843,8 +862,11 @@ async function onConfirmBatchDelete() {
         succeeded += 1
       } catch (err) {
         failed += 1
+        failedIds.push(acct.id)
         reportApiErrorToast(err)
+        if (isAuthOrStepUpAbort(err)) break
       }
+      if (!batchAlive) break
       batchTask.value = {
         id: taskId,
         label: taskLabel,
@@ -854,6 +876,7 @@ async function onConfirmBatchDelete() {
         status: 'running',
       }
     }
+    if (!batchAlive) return
     batchTask.value = {
       id: taskId,
       label: taskLabel,
@@ -864,12 +887,12 @@ async function onConfirmBatchDelete() {
     }
     batchDeleteOpen.value = false
     if (succeeded > 0) {
-      selectedRowIds.value = []
+      selectedRowIds.value = failedIds
       toast.success(t('access.clients.batchDeletedToast', { count: succeeded }))
       await refresh()
     }
   } finally {
-    busy.value = false
+    if (batchAlive) busy.value = false
   }
 }
 

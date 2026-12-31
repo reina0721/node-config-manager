@@ -135,6 +135,10 @@ const MULTI_USER_PROTOCOLS = new Set([
   'trojan',
   'shadowsocks',
   'shadowsocks-2022',
+  'hysteria2',
+  'xhttp',
+  'ws',
+  'reality',
 ])
 
 function isAccountEligible(acct: ProxyAccountSummary): boolean {

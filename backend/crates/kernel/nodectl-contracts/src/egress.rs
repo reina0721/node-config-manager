@@ -32,7 +32,11 @@ impl EgressProtocol {
     pub fn uses_tls(self) -> bool {
         !matches!(
             self,
-            Self::Socks5 | Self::Shadowsocks | Self::Shadowsocks2022
+            Self::Socks5
+                | Self::Shadowsocks
+                | Self::Shadowsocks2022
+                | Self::RoundRobin
+                | Self::LeastPing
         )
     }
 }
@@ -343,7 +347,22 @@ pub fn validate_egress(config: &Config, secrets: &Secrets) -> Result<(), DomainE
                     }
                 }
             }
-            if stream.flow.is_some()
+            if let Some(fp) = &stream.fingerprint
+                && (fp.len() > 64 || fp.chars().any(char::is_control))
+            {
+                return Err(DomainError::validation(
+                    "invalid upstream stream fingerprint",
+                ));
+            }
+            if let Some(alpn) = &stream.alpn
+                && (alpn.len() > 8
+                    || alpn
+                        .iter()
+                        .any(|a| a.is_empty() || a.len() > 32 || a.chars().any(char::is_control)))
+            {
+                return Err(DomainError::validation("invalid upstream stream alpn"));
+            }
+            if stream.flow == Some(crate::catalogue::VlessFlow::Vision)
                 && (upstream.protocol != EgressProtocol::Vless
                     || stream.transport.unwrap_or(OutboundTransport::Raw) != OutboundTransport::Raw
                     || effective_security == OutboundSecurity::None)
@@ -390,15 +409,19 @@ pub fn validate_egress(config: &Config, secrets: &Secrets) -> Result<(), DomainE
             }
             (EgressProtocol::Shadowsocks2022, Some(Credential::Secret { secret })) => {
                 let keys: Vec<_> = secret.split(':').collect();
-                if keys.len() > 2
-                    || !keys.iter().all(|k| {
-                        STANDARD
-                            .decode(k)
-                            .is_ok_and(|raw| raw.len() == 16 || raw.len() == 32)
-                    })
-                {
+                let lens: Option<Vec<usize>> = keys
+                    .iter()
+                    .map(|k| STANDARD.decode(k).ok().map(|raw| raw.len()))
+                    .collect();
+                let uniform_ok = lens.is_some_and(|ls| {
+                    !ls.is_empty()
+                        && ls.len() <= 2
+                        && matches!(ls[0], 16 | 32)
+                        && ls.iter().all(|&l| l == ls[0])
+                });
+                if !uniform_ok {
                     return Err(DomainError::validation(
-                        "Shadowsocks-2022 requires 1 or 2 base64 16-byte or 32-byte keys",
+                        "Shadowsocks-2022 requires 1 or 2 uniform base64 16-byte or 32-byte keys",
                     ));
                 }
             }

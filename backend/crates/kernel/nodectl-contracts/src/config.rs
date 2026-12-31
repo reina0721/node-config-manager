@@ -1140,13 +1140,16 @@ pub fn validate_with_policy(
             ));
         }
         if let Some(base) = &dist.public_base_url {
+            if base.chars().any(char::is_control) {
+                return Err(DomainError::validation(
+                    "invalid distribution.public_base_url",
+                ));
+            }
             let trimmed = base.trim();
             if !trimmed.is_empty()
                 && (!(trimmed.starts_with("https://") || trimmed.starts_with("http://"))
                     || trimmed.len() > 256
-                    || trimmed
-                        .chars()
-                        .any(|ch| ch.is_control() || ch.is_whitespace()))
+                    || trimmed.chars().any(char::is_whitespace))
             {
                 return Err(DomainError::validation(
                     "invalid distribution.public_base_url",
@@ -1154,15 +1157,16 @@ pub fn validate_with_policy(
             }
         }
         if let Some(support) = &dist.support_url {
+            if support.chars().any(char::is_control) {
+                return Err(DomainError::validation("invalid distribution.support_url"));
+            }
             let trimmed = support.trim();
             if !trimmed.is_empty()
                 && (!(trimmed.starts_with("https://")
                     || trimmed.starts_with("http://")
                     || trimmed.starts_with("tg://"))
                     || trimmed.len() > 256
-                    || trimmed
-                        .chars()
-                        .any(|ch| ch.is_control() || ch.is_whitespace()))
+                    || trimmed.chars().any(char::is_whitespace))
             {
                 return Err(DomainError::validation("invalid distribution.support_url"));
             }

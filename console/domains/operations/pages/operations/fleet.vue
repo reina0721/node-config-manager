@@ -153,11 +153,22 @@ function buildCopyEdits(): CatalogueEdit[] {
     }
   }
 
-  // Dependency closure: rule -> inbounds
+  // Dependency closure: rule -> inbounds & target upstream
   for (const rid of ruleIds) {
     const rule = cat.rules?.[rid]
     for (const iid of rule?.inbounds ?? []) {
       if (cat.inbounds?.[iid]) inboundIds.add(iid)
+    }
+    if (rule?.outbound && cat.upstreams) {
+      for (const uid of Object.keys(cat.upstreams)) {
+        if (
+          rule.outbound === `upstream-${uid.replace(/-/g, '')}` ||
+          rule.outbound === `upstream-${uid}` ||
+          rule.outbound === uid
+        ) {
+          upstreamIds.add(uid)
+        }
+      }
     }
   }
 
@@ -203,7 +214,10 @@ function buildCopyEdits(): CatalogueEdit[] {
   return edits
 }
 
+let copyLoadSeq = 0
+
 async function openCopyFromPeer(peer: FleetPeerSummary) {
+  const seq = ++copyLoadSeq
   copyPeer.value = peer
   copyLoadingResources.value = true
   copySourceOverview.value = null
@@ -215,6 +229,7 @@ async function openCopyFromPeer(peer: FleetPeerSummary) {
       fetchPeerCatalogueOverview(peer.id),
       fetchPeerCatalogueOverview('local'),
     ])
+    if (seq !== copyLoadSeq || copyPeer.value?.id !== peer.id) return
     copySourceOverview.value = sourceOverview
     copyTargetBase.value = localOverview.revision
 
@@ -591,7 +606,7 @@ async function onConfirmRemove() {
     <DkDialog
       :open="Boolean(copyPeer)"
       :title="t('operations.fleet.copyDialogTitle', { name: copyPeer?.name || copyPeer?.hostname || '' })"
-      @update:open="v => { if (!v) { copyPeer = null; copyPreviewResult = null } }"
+      @update:open="v => { if (!v && !copyApplyBusy) { copyLoadSeq += 1; copyPeer = null; copyPreviewResult = null } }"
     >
       <div class="nc-dialog-form">
         <DkEmptyState

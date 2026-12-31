@@ -162,7 +162,8 @@ fn compile_upstream_stream(
 
     match st.transport {
         Some(OutboundTransport::Ws) => {
-            let mut ws = json!({ "path": st.path.as_deref().unwrap_or("/") });
+            let mut ws =
+                json!({ "path": st.path.as_deref().filter(|p| !p.is_empty()).unwrap_or("/") });
             if let Some(h) = st.host.as_deref().filter(|h| !h.is_empty()) {
                 ws["headers"] = json!({ "Host": h });
             }
@@ -175,7 +176,7 @@ fn compile_upstream_stream(
         Some(OutboundTransport::Xhttp) => {
             let mode = st.xhttp_mode.unwrap_or(XhttpMode::StreamOne).as_str();
             let mut xhttp = json!({
-                "path": st.path.as_deref().unwrap_or("/"),
+                "path": st.path.as_deref().filter(|p| !p.is_empty()).unwrap_or("/"),
                 "mode": mode
             });
             if let Some(h) = st.host.as_deref().filter(|h| !h.is_empty()) {
@@ -184,7 +185,8 @@ fn compile_upstream_stream(
             stream["xhttpSettings"] = xhttp;
         }
         Some(OutboundTransport::Httpupgrade) => {
-            let mut hu = json!({ "path": st.path.as_deref().unwrap_or("/") });
+            let mut hu =
+                json!({ "path": st.path.as_deref().filter(|p| !p.is_empty()).unwrap_or("/") });
             if let Some(h) = st.host.as_deref().filter(|h| !h.is_empty()) {
                 hu["host"] = json!(h);
             }
@@ -217,8 +219,8 @@ fn compile_upstream_stream(
                     .as_deref()
                     .filter(|f| !f.is_empty())
                     .unwrap_or("chrome"),
-                "password": st.reality_public_key.as_deref().unwrap_or(""),
-                "shortId": st.reality_short_id.as_deref().unwrap_or("")
+                "password": st.reality_public_key.as_deref().map(str::trim).unwrap_or(""),
+                "shortId": st.reality_short_id.as_deref().map(str::trim).unwrap_or("")
             });
             if let Some(spx) = st.path.as_deref().filter(|p| !p.is_empty())
                 && matches!(st.transport, None | Some(OutboundTransport::Raw))
@@ -646,6 +648,11 @@ impl EgressDomain {
                 {
                     continue;
                 }
+                if !rule.protocols.is_empty() {
+                    // Protocol-specific rules (e.g. bittorrent) do not match generic L4/domain probes
+                    // unless an explicit application protocol is supplied.
+                    continue;
+                }
                 if !rule.domains.is_empty()
                     && !rule
                         .domains
@@ -818,6 +825,11 @@ impl RenderContributor for EgressDomain {
                                 }
                             }
                             entry["inboundTag"] = json!(mapped_tags);
+                        }
+                        if !rule.protocols.is_empty() {
+                            // Protocol-specific rules (e.g. bittorrent) do not match generic L4/domain probes
+                            // unless an explicit application protocol is supplied.
+                            continue;
                         }
                         if !rule.domains.is_empty() {
                             entry["domain"] = json!(rule.domains);
