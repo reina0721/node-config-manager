@@ -14,8 +14,13 @@ pub use http::{EgressApiDoc, EgressHttpContributor};
 
 use nodectl_contracts::{
     Config, DomainDescriptor, DomainModule, HealthCheck, HealthContributor, RenderContributor,
-    catalogue::{Catalogue, Inbound, Listener, adapt_legacy_v1_to_catalogue, seed_inbound_uuid},
-    egress::{Credential, EgressProtocol, Upstream},
+    catalogue::{
+        Catalogue, Inbound, Listener, VlessFlow, XhttpMode, adapt_legacy_v1_to_catalogue,
+        seed_inbound_uuid,
+    },
+    egress::{
+        Credential, EgressProtocol, OutboundSecurity, OutboundTransport, Upstream, read_cidr,
+    },
     spi::RenderContext,
 };
 use nodectl_kernel::DomainError;
@@ -29,7 +34,6 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BalancerStrategy {
     RoundRobin,
-    #[allow(dead_code)]
     LeastPing,
 }
 
@@ -87,13 +91,155 @@ pub fn resolve_rule_inbound_tags(
     }
 }
 
+fn ss2022_method_for_secret(secret: &str) -> &'static str {
+    let first_key = secret.split(':').next().unwrap_or("").trim();
+    let padding = first_key
+        .bytes()
+        .rev()
+        .take(2)
+        .filter(|&b| b == b'=')
+        .count();
+    let decoded_len = if first_key.len() >= padding && first_key.len().is_multiple_of(4) {
+        (first_key.len() / 4) * 3 - padding
+    } else {
+        0
+    };
+    if decoded_len == 32 {
+        "2022-blake3-aes-256-gcm"
+    } else {
+        "2022-blake3-aes-128-gcm"
+    }
+}
+
+fn compile_upstream_stream(
+    upstream: &Upstream,
+    default_network: &str,
+    default_stream: Option<Value>,
+) -> Option<Value> {
+    let Some(st) = &upstream.stream else {
+        return default_stream;
+    };
+
+    if upstream.protocol == EgressProtocol::Hysteria2 {
+        let mut base = default_stream?;
+        if let Some(tls) = base.get_mut("tlsSettings").and_then(Value::as_object_mut) {
+            tls.insert("allowInsecure".into(), json!(st.allow_insecure));
+            if let Some(fp) = st.fingerprint.as_deref().filter(|f| !f.is_empty()) {
+                tls.insert("fingerprint".into(), json!(fp));
+            }
+            if let Some(alpn) = &st.alpn
+                && !alpn.is_empty()
+            {
+                tls.insert("alpn".into(), json!(alpn));
+            }
+        }
+        return Some(base);
+    }
+
+    let network = match st.transport {
+        Some(OutboundTransport::Raw) => "raw",
+        Some(OutboundTransport::Ws) => "ws",
+        Some(OutboundTransport::Grpc) => "grpc",
+        Some(OutboundTransport::Xhttp) => "xhttp",
+        Some(OutboundTransport::Httpupgrade) => "httpupgrade",
+        None => default_network,
+    };
+    let effective_security = st.security.unwrap_or(if upstream.protocol.uses_tls() {
+        OutboundSecurity::Tls
+    } else {
+        OutboundSecurity::None
+    });
+    let sec_str = match effective_security {
+        OutboundSecurity::None => "none",
+        OutboundSecurity::Tls => "tls",
+        OutboundSecurity::Reality => "reality",
+    };
+
+    let mut stream = json!({
+        "network": network,
+        "security": sec_str
+    });
+
+    match st.transport {
+        Some(OutboundTransport::Ws) => {
+            let mut ws = json!({ "path": st.path.as_deref().unwrap_or("/") });
+            if let Some(h) = st.host.as_deref().filter(|h| !h.is_empty()) {
+                ws["headers"] = json!({ "Host": h });
+            }
+            stream["wsSettings"] = ws;
+        }
+        Some(OutboundTransport::Grpc) => {
+            let svc = st.path.as_deref().unwrap_or("").trim_matches('/');
+            stream["grpcSettings"] = json!({ "serviceName": svc });
+        }
+        Some(OutboundTransport::Xhttp) => {
+            let mode = st.xhttp_mode.unwrap_or(XhttpMode::StreamOne).as_str();
+            let mut xhttp = json!({
+                "path": st.path.as_deref().unwrap_or("/"),
+                "mode": mode
+            });
+            if let Some(h) = st.host.as_deref().filter(|h| !h.is_empty()) {
+                xhttp["host"] = json!(h);
+            }
+            stream["xhttpSettings"] = xhttp;
+        }
+        Some(OutboundTransport::Httpupgrade) => {
+            let mut hu = json!({ "path": st.path.as_deref().unwrap_or("/") });
+            if let Some(h) = st.host.as_deref().filter(|h| !h.is_empty()) {
+                hu["host"] = json!(h);
+            }
+            stream["httpupgradeSettings"] = hu;
+        }
+        Some(OutboundTransport::Raw) | None => {}
+    }
+
+    match effective_security {
+        OutboundSecurity::Tls => {
+            let mut tls = json!({
+                "serverName": upstream.server_name,
+                "allowInsecure": st.allow_insecure
+            });
+            if let Some(fp) = st.fingerprint.as_deref().filter(|f| !f.is_empty()) {
+                tls["fingerprint"] = json!(fp);
+            }
+            if let Some(alpn) = &st.alpn
+                && !alpn.is_empty()
+            {
+                tls["alpn"] = json!(alpn);
+            }
+            stream["tlsSettings"] = tls;
+        }
+        OutboundSecurity::Reality => {
+            let mut reality = json!({
+                "serverName": upstream.server_name,
+                "fingerprint": st
+                    .fingerprint
+                    .as_deref()
+                    .filter(|f| !f.is_empty())
+                    .unwrap_or("chrome"),
+                "password": st.reality_public_key.as_deref().unwrap_or(""),
+                "shortId": st.reality_short_id.as_deref().unwrap_or("")
+            });
+            if let Some(spx) = st.path.as_deref().filter(|p| !p.is_empty())
+                && matches!(st.transport, None | Some(OutboundTransport::Raw))
+            {
+                reality["spiderX"] = json!(spx);
+            }
+            stream["realitySettings"] = reality;
+        }
+        OutboundSecurity::None => {}
+    }
+
+    Some(stream)
+}
+
 fn compile_upstream_outbound(
     id: Uuid,
     upstream: &Upstream,
     credential: Option<&Credential>,
     upstreams: &BTreeMap<Uuid, Upstream>,
 ) -> Option<Value> {
-    if !upstream.enabled || upstream.protocol == EgressProtocol::RoundRobin {
+    if !upstream.enabled || upstream.protocol.is_balancer() {
         return None;
     }
 
@@ -109,7 +255,7 @@ fn compile_upstream_outbound(
         })
     };
 
-    let (protocol, settings, stream_settings): (&str, Value, Option<Value>) =
+    let (protocol, settings, default_network, default_stream): (&str, Value, &str, Option<Value>) =
         match upstream.protocol {
             EgressProtocol::Socks5 => {
                 let mut server = json!({
@@ -119,7 +265,7 @@ fn compile_upstream_outbound(
                 if let Some(Credential::Password { username, password }) = credential {
                     server["users"] = json!([{ "user": username, "pass": password }]);
                 }
-                ("socks", json!({ "servers": [server] }), None)
+                ("socks", json!({ "servers": [server] }), "raw", None)
             }
             EgressProtocol::Socks5Tls => {
                 let mut server = json!({
@@ -132,6 +278,7 @@ fn compile_upstream_outbound(
                 (
                     "socks",
                     json!({ "servers": [server] }),
+                    "tcp",
                     Some(tls_stream("tcp")),
                 )
             }
@@ -146,6 +293,7 @@ fn compile_upstream_outbound(
                 (
                     "http",
                     json!({ "servers": [server] }),
+                    "tcp",
                     Some(tls_stream("tcp")),
                 )
             }
@@ -154,16 +302,16 @@ fn compile_upstream_outbound(
                     Some(Credential::Vless { id }) => id.as_str(),
                     _ => "",
                 };
-                (
-                    "vless",
-                    json!({
-                        "address": upstream.address,
-                        "port": upstream.port,
-                        "id": client_id,
-                        "encryption": "none"
-                    }),
-                    Some(tls_stream("raw")),
-                )
+                let mut st = json!({
+                    "address": upstream.address,
+                    "port": upstream.port,
+                    "id": client_id,
+                    "encryption": "none"
+                });
+                if upstream.stream.as_ref().and_then(|s| s.flow) == Some(VlessFlow::Vision) {
+                    st["flow"] = json!("xtls-rprx-vision");
+                }
+                ("vless", st, "raw", Some(tls_stream("raw")))
             }
             EgressProtocol::Vmess => {
                 let client_id = match credential {
@@ -177,6 +325,7 @@ fn compile_upstream_outbound(
                         "port": upstream.port,
                         "id": client_id
                     }),
+                    "raw",
                     Some(tls_stream("raw")),
                 )
             }
@@ -192,6 +341,7 @@ fn compile_upstream_outbound(
                         "port": upstream.port,
                         "password": password
                     }),
+                    "raw",
                     Some(tls_stream("raw")),
                 )
             }
@@ -208,6 +358,7 @@ fn compile_upstream_outbound(
                         "method": "chacha20-ietf-poly1305",
                         "password": password
                     }),
+                    "raw",
                     None,
                 )
             }
@@ -216,14 +367,16 @@ fn compile_upstream_outbound(
                     Some(Credential::Secret { secret }) => secret.as_str(),
                     _ => "",
                 };
+                let method = ss2022_method_for_secret(password);
                 (
                     "shadowsocks",
                     json!({
                         "address": upstream.address,
                         "port": upstream.port,
-                        "method": "2022-blake3-aes-128-gcm",
+                        "method": method,
                         "password": password
                     }),
+                    "raw",
                     None,
                 )
             }
@@ -239,6 +392,7 @@ fn compile_upstream_outbound(
                         "address": upstream.address,
                         "port": upstream.port
                     }),
+                    "hysteria",
                     Some(json!({
                         "network": "hysteria",
                         "hysteriaSettings": {
@@ -256,6 +410,8 @@ fn compile_upstream_outbound(
             EgressProtocol::RoundRobin | EgressProtocol::LeastPing => return None,
         };
 
+    let stream_settings = compile_upstream_stream(upstream, default_network, default_stream);
+
     let mut outbound = json!({
         "tag": tag,
         "protocol": protocol,
@@ -267,7 +423,7 @@ fn compile_upstream_outbound(
     if let Some(via_id) = upstream.via
         && upstreams
             .get(&via_id)
-            .is_some_and(|u| u.enabled && u.protocol != EgressProtocol::RoundRobin)
+            .is_some_and(|u| u.enabled && !u.protocol.is_balancer())
     {
         outbound["proxySettings"] = json!({
             "tag": upstream_tag(via_id)
@@ -349,7 +505,7 @@ fn resolve_rule_target(
         }
         if let Some(u) = upstreams.get(&uid)
             && u.enabled
-            && u.protocol != EgressProtocol::RoundRobin
+            && !u.protocol.is_balancer()
         {
             return Some(("outboundTag", upstream_tag(uid)));
         }
@@ -362,13 +518,47 @@ fn resolve_rule_target(
             if active_balancers.contains(&id) {
                 return Some(("balancerTag", btag));
             }
-            if u.enabled && u.protocol != EgressProtocol::RoundRobin {
+            if u.enabled && !u.protocol.is_balancer() {
                 return Some(("outboundTag", utag));
             }
             return None;
         }
     }
     Some(("outboundTag", raw_outbound.to_owned()))
+}
+
+fn matches_ip_pattern(req_ip: &str, rule_ip: &str) -> bool {
+    let req_trimmed = req_ip.trim();
+    let rule_trimmed = rule_ip.trim();
+    if req_trimmed.is_empty() || rule_trimmed.is_empty() {
+        return false;
+    }
+    if req_trimmed.eq_ignore_ascii_case(rule_trimmed) {
+        return true;
+    }
+    let Ok(target_ip) = req_trimmed.parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let Some((net_ip, prefix)) = read_cidr(rule_trimmed) else {
+        return false;
+    };
+    match (target_ip, net_ip) {
+        (std::net::IpAddr::V4(t), std::net::IpAddr::V4(n)) => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+            (u32::from(t) & mask) == (u32::from(n) & mask)
+        }
+        (std::net::IpAddr::V6(t), std::net::IpAddr::V6(n)) => {
+            if prefix == 0 {
+                return true;
+            }
+            let mask = u128::MAX.checked_shl(128 - u32::from(prefix)).unwrap_or(0);
+            (u128::from(t) & mask) == (u128::from(n) & mask)
+        }
+        _ => false,
+    }
 }
 
 fn matches_domain_pattern(domain_lower: &str, raw_pattern: &str) -> bool {
@@ -464,7 +654,9 @@ impl EgressDomain {
                 {
                     continue;
                 }
-                if !rule.ips.is_empty() && !rule.ips.iter().any(|ip| ip == &req.ip) {
+                if !rule.ips.is_empty()
+                    && !rule.ips.iter().any(|ip| matches_ip_pattern(&req.ip, ip))
+                {
                     continue;
                 }
                 return RoutingMatchResponse {
@@ -546,10 +738,10 @@ impl RenderContributor for EgressDomain {
             }
         }
 
-        // 2. Compile enabled RoundRobin pools into `routing.balancers`.
+        // 2. Compile enabled balancer pools (RoundRobin / LeastPing) into `routing.balancers`.
         let mut active_balancers = BTreeSet::new();
         for (&id, upstream) in &m.upstreams {
-            if !upstream.enabled || upstream.protocol != EgressProtocol::RoundRobin {
+            if !upstream.enabled || !upstream.protocol.is_balancer() {
                 continue;
             }
             let selector: Vec<String> = upstream
@@ -558,20 +750,19 @@ impl RenderContributor for EgressDomain {
                 .filter(|member_id| {
                     m.upstreams
                         .get(member_id)
-                        .is_some_and(|u| u.enabled && u.protocol != EgressProtocol::RoundRobin)
+                        .is_some_and(|u| u.enabled && !u.protocol.is_balancer())
                 })
                 .map(|member_id| upstream_tag(*member_id))
                 .collect();
             if selector.is_empty() {
                 continue;
             }
+            let strategy = match upstream.protocol {
+                EgressProtocol::LeastPing => BalancerStrategy::LeastPing,
+                _ => BalancerStrategy::RoundRobin,
+            };
             active_balancers.insert(id);
-            merge_balancer_entry(
-                xray_json,
-                balancer_tag(id),
-                selector,
-                BalancerStrategy::RoundRobin,
-            );
+            merge_balancer_entry(xray_json, balancer_tag(id), selector, strategy);
         }
 
         // 3. Compile enabled routing rules in ascending `(order, id)` without clobbering existing rules.
@@ -637,6 +828,9 @@ impl RenderContributor for EgressDomain {
                         if let Some(net) = rule.network {
                             entry["network"] = json!(format!("{net:?}").to_ascii_lowercase());
                         }
+                        if !rule.protocols.is_empty() {
+                            entry["protocol"] = json!(rule.protocols);
+                        }
                         match (rule.port_min, rule.port_max) {
                             (Some(min), Some(max)) => entry["port"] = json!(format!("{min}-{max}")),
                             (Some(p), None) | (None, Some(p)) => {
@@ -694,7 +888,7 @@ mod tests {
             Clients, Node, Ports, Reality, Runtime, Tls, Transport as CfgTransport, Warp, Website,
             Ws, Xhttp,
         },
-        egress::{Network, Rule},
+        egress::{Network, Rule, UpstreamStreamSettings},
     };
 
     fn base_config_and_secrets() -> (Config, Secrets) {
@@ -837,6 +1031,7 @@ mod tests {
                 server_name: "exit1.example.com".into(),
                 via: None,
                 members: BTreeSet::new(),
+                stream: None,
             },
         );
         cat.upstreams.insert(
@@ -850,6 +1045,7 @@ mod tests {
                 server_name: "hy2.example.com".into(),
                 via: Some(hop1_id),
                 members: BTreeSet::new(),
+                stream: None,
             },
         );
         cat.upstreams.insert(
@@ -863,6 +1059,7 @@ mod tests {
                 server_name: "socks.example.com".into(),
                 via: None,
                 members: BTreeSet::new(),
+                stream: None,
             },
         );
         cat.upstreams.insert(
@@ -876,6 +1073,7 @@ mod tests {
                 server_name: String::new(),
                 via: None,
                 members: BTreeSet::from([hop1_id, hy2_id]),
+                stream: None,
             },
         );
         cat.rules.insert(
@@ -890,6 +1088,7 @@ mod tests {
                 port_min: Some(80),
                 port_max: Some(443),
                 network: Some(Network::Tcp),
+                protocols: Vec::new(),
                 outbound: pool_id.to_string(),
             },
         );
@@ -1039,6 +1238,7 @@ mod tests {
                 server_name: String::new(),
                 via: None,
                 members: BTreeSet::new(),
+                stream: None,
             },
         );
         cat.upstreams.insert(
@@ -1052,6 +1252,7 @@ mod tests {
                 server_name: String::new(),
                 via: None,
                 members: BTreeSet::new(),
+                stream: None,
             },
         );
         cat.upstreams.insert(
@@ -1065,6 +1266,7 @@ mod tests {
                 server_name: String::new(),
                 via: None,
                 members: BTreeSet::from([disabled_up_id, disabled_up_id_2]),
+                stream: None,
             },
         );
         cat.upstreams.insert(
@@ -1078,6 +1280,7 @@ mod tests {
                 server_name: String::new(),
                 via: None,
                 members: BTreeSet::new(),
+                stream: None,
             },
         );
         cat.rules.insert(
@@ -1092,6 +1295,7 @@ mod tests {
                 port_min: None,
                 port_max: None,
                 network: None,
+                protocols: Vec::new(),
                 outbound: disabled_up_id.to_string(),
             },
         );
@@ -1107,6 +1311,7 @@ mod tests {
                 port_min: None,
                 port_max: None,
                 network: None,
+                protocols: Vec::new(),
                 outbound: empty_pool_id.to_string(),
             },
         );
@@ -1122,6 +1327,7 @@ mod tests {
                 port_min: None,
                 port_max: None,
                 network: None,
+                protocols: Vec::new(),
                 outbound: active_up_id.to_string(),
             },
         );
@@ -1221,5 +1427,289 @@ mod tests {
         let rules = xray_json["routing"]["rules"].as_array().unwrap();
         assert_eq!(rules.len(), 1);
         assert_eq!(rules[0]["outboundTag"], upstream_tag(active_up_id));
+    }
+
+    #[test]
+    fn compiles_least_ping_stream_settings_ss2022_256_protocols_and_cidr_match() {
+        let (mut cfg, mut secrets) = base_config_and_secrets();
+        let ws_tls_id = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+        let reality_id = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+        let ss256_id = Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap();
+        let lp_pool_id = Uuid::parse_str("44444444-4444-4444-8444-444444444444").unwrap();
+        let bt_rule_id = Uuid::parse_str("55555555-5555-4555-8555-555555555555").unwrap();
+        let cidr_rule_id = Uuid::parse_str("66666666-6666-4666-8666-666666666666").unwrap();
+
+        let mut cat = Catalogue::default();
+        cat.upstreams.insert(
+            ws_tls_id,
+            Upstream {
+                name: "VMess WS TLS".into(),
+                enabled: true,
+                protocol: EgressProtocol::Vmess,
+                address: "ws.example.com".into(),
+                port: 443,
+                server_name: "ws.example.com".into(),
+                via: None,
+                members: BTreeSet::new(),
+                stream: Some(UpstreamStreamSettings {
+                    transport: Some(OutboundTransport::Ws),
+                    security: Some(OutboundSecurity::Tls),
+                    path: Some("/ws-egress".into()),
+                    host: Some("cdn.example.com".into()),
+                    fingerprint: Some("firefox".into()),
+                    alpn: Some(vec!["http/1.1".into()]),
+                    allow_insecure: true,
+                    ..Default::default()
+                }),
+            },
+        );
+        cat.upstreams.insert(
+            reality_id,
+            Upstream {
+                name: "VLESS REALITY Vision".into(),
+                enabled: true,
+                protocol: EgressProtocol::Vless,
+                address: "reality.example.com".into(),
+                port: 443,
+                server_name: "www.microsoft.com".into(),
+                via: None,
+                members: BTreeSet::new(),
+                stream: Some(UpstreamStreamSettings {
+                    transport: Some(OutboundTransport::Raw),
+                    security: Some(OutboundSecurity::Reality),
+                    flow: Some(VlessFlow::Vision),
+                    fingerprint: Some("chrome".into()),
+                    reality_public_key: Some("BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into()),
+                    reality_short_id: Some("a1b2c3d4".into()),
+                    ..Default::default()
+                }),
+            },
+        );
+        cat.upstreams.insert(
+            ss256_id,
+            Upstream {
+                name: "SS2022 256".into(),
+                enabled: true,
+                protocol: EgressProtocol::Shadowsocks2022,
+                address: "198.51.100.50".into(),
+                port: 8388,
+                server_name: String::new(),
+                via: None,
+                members: BTreeSet::new(),
+                stream: None,
+            },
+        );
+        cat.upstreams.insert(
+            lp_pool_id,
+            Upstream {
+                name: "Fastest Pool".into(),
+                enabled: true,
+                protocol: EgressProtocol::LeastPing,
+                address: String::new(),
+                port: 0,
+                server_name: String::new(),
+                via: None,
+                members: BTreeSet::from([ws_tls_id, reality_id]),
+                stream: None,
+            },
+        );
+        cat.rules.insert(
+            bt_rule_id,
+            Rule {
+                name: "Block BitTorrent".into(),
+                order: 1,
+                enabled: true,
+                inbounds: BTreeSet::new(),
+                domains: Vec::new(),
+                ips: Vec::new(),
+                port_min: None,
+                port_max: None,
+                network: None,
+                protocols: vec!["bittorrent".into()],
+                outbound: "block".into(),
+            },
+        );
+        cat.rules.insert(
+            cidr_rule_id,
+            Rule {
+                name: "CIDR to LeastPing".into(),
+                order: 2,
+                enabled: true,
+                inbounds: BTreeSet::new(),
+                domains: Vec::new(),
+                ips: vec!["198.51.100.0/24".into(), "2001:db8:abcd::/48".into()],
+                port_min: None,
+                port_max: None,
+                network: None,
+                protocols: Vec::new(),
+                outbound: lp_pool_id.to_string(),
+            },
+        );
+        cfg.management = Some(cat);
+
+        secrets.upstreams.insert(
+            ws_tls_id,
+            Credential::Vmess {
+                id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into(),
+            },
+        );
+        secrets.upstreams.insert(
+            reality_id,
+            Credential::Vless {
+                id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".into(),
+            },
+        );
+        secrets.upstreams.insert(
+            ss256_id,
+            Credential::Secret {
+                // 32-byte key in standard base64 (44 chars)
+                secret: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            },
+        );
+
+        // CIDR matching in match_route
+        let m_v4 = EgressDomain::match_route(
+            &cfg,
+            &RoutingMatchRequest {
+                inbound: String::new(),
+                domain: String::new(),
+                ip: "198.51.100.42".into(),
+                port: 443,
+                network: Network::Tcp,
+            },
+        );
+        assert_eq!(m_v4.matched_rule, Some(bt_rule_id));
+
+        // Disable bt_rule_id to verify CIDR rule directly
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .rules
+            .get_mut(&bt_rule_id)
+            .unwrap()
+            .enabled = false;
+        let m_v4_cidr = EgressDomain::match_route(
+            &cfg,
+            &RoutingMatchRequest {
+                inbound: String::new(),
+                domain: String::new(),
+                ip: "198.51.100.42".into(),
+                port: 443,
+                network: Network::Tcp,
+            },
+        );
+        assert_eq!(m_v4_cidr.matched_rule, Some(cidr_rule_id));
+        let m_v6_cidr = EgressDomain::match_route(
+            &cfg,
+            &RoutingMatchRequest {
+                inbound: String::new(),
+                domain: String::new(),
+                ip: "2001:db8:abcd:1::99".into(),
+                port: 443,
+                network: Network::Tcp,
+            },
+        );
+        assert_eq!(m_v6_cidr.matched_rule, Some(cidr_rule_id));
+        let m_miss = EgressDomain::match_route(
+            &cfg,
+            &RoutingMatchRequest {
+                inbound: String::new(),
+                domain: String::new(),
+                ip: "198.51.101.42".into(),
+                port: 443,
+                network: Network::Tcp,
+            },
+        );
+        assert_eq!(m_miss.matched_rule, None);
+
+        // Re-enable bt_rule_id for Xray compilation check
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .rules
+            .get_mut(&bt_rule_id)
+            .unwrap()
+            .enabled = true;
+
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let ctx = RenderContext {
+            validated: &validated,
+            template_version: "8",
+        };
+        let mut xray_json = json!({
+            "outbounds": [{ "tag": "direct", "protocol": "freedom" }],
+            "routing": { "domainStrategy": "IPIfNonMatch", "rules": [] }
+        });
+        EgressDomain::new()
+            .contribute_xray(&ctx, &mut xray_json)
+            .unwrap();
+
+        let outbounds = xray_json["outbounds"].as_array().unwrap();
+
+        let ws_out = outbounds
+            .iter()
+            .find(|o| o["tag"] == upstream_tag(ws_tls_id))
+            .expect("ws tls outbound");
+        assert_eq!(ws_out["streamSettings"]["network"], "ws");
+        assert_eq!(ws_out["streamSettings"]["security"], "tls");
+        assert_eq!(ws_out["streamSettings"]["wsSettings"]["path"], "/ws-egress");
+        assert_eq!(
+            ws_out["streamSettings"]["wsSettings"]["headers"]["Host"],
+            "cdn.example.com"
+        );
+        assert_eq!(
+            ws_out["streamSettings"]["tlsSettings"]["fingerprint"],
+            "firefox"
+        );
+        assert_eq!(
+            ws_out["streamSettings"]["tlsSettings"]["alpn"],
+            json!(["http/1.1"])
+        );
+        assert_eq!(
+            ws_out["streamSettings"]["tlsSettings"]["allowInsecure"],
+            true
+        );
+
+        let real_out = outbounds
+            .iter()
+            .find(|o| o["tag"] == upstream_tag(reality_id))
+            .expect("reality outbound");
+        assert_eq!(real_out["settings"]["flow"], "xtls-rprx-vision");
+        assert_eq!(real_out["streamSettings"]["network"], "raw");
+        assert_eq!(real_out["streamSettings"]["security"], "reality");
+        assert_eq!(
+            real_out["streamSettings"]["realitySettings"]["serverName"],
+            "www.microsoft.com"
+        );
+        assert_eq!(
+            real_out["streamSettings"]["realitySettings"]["password"],
+            "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"
+        );
+        assert_eq!(
+            real_out["streamSettings"]["realitySettings"]["shortId"],
+            "a1b2c3d4"
+        );
+
+        let ss_out = outbounds
+            .iter()
+            .find(|o| o["tag"] == upstream_tag(ss256_id))
+            .expect("ss2022 256 outbound");
+        assert_eq!(ss_out["settings"]["method"], "2022-blake3-aes-256-gcm");
+
+        // LeastPing balancer + observatory emitted
+        let balancers = xray_json["routing"]["balancers"].as_array().unwrap();
+        assert_eq!(balancers.len(), 1);
+        assert_eq!(balancers[0]["tag"], balancer_tag(lp_pool_id));
+        assert_eq!(balancers[0]["strategy"]["type"], "leastPing");
+        assert_eq!(
+            xray_json["observatory"]["subjectSelector"],
+            json!([upstream_tag(ws_tls_id), upstream_tag(reality_id)])
+        );
+
+        // Rule protocols emitted
+        let rules = xray_json["routing"]["rules"].as_array().unwrap();
+        assert_eq!(rules[0]["protocol"], json!(["bittorrent"]));
+        assert_eq!(rules[0]["outboundTag"], "block");
+        assert_eq!(rules[1]["balancerTag"], balancer_tag(lp_pool_id));
     }
 }

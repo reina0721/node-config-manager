@@ -10,7 +10,9 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use nodectl_contracts::{
+    Config,
     catalogue::{Protocol, adapt_legacy_v1_to_catalogue},
+    config::SubDefaultFormat,
     ports::{
         EnrolledClientView, EnrollmentPort, ProxyAuthMode, ProxyClientLookupPort,
         SubscriptionClientView,
@@ -77,7 +79,21 @@ fn extract_share_token(headers: &HeaderMap, query_token: Option<&str>) -> Option
         .map(str::to_owned)
 }
 
-fn negotiate_format_from_ua(user_agent: Option<&str>) -> &'static str {
+fn sub_default_format_str(fmt: Option<SubDefaultFormat>) -> Option<&'static str> {
+    match fmt {
+        Some(SubDefaultFormat::MihomoWeighted) => Some("mihomo-weighted"),
+        Some(SubDefaultFormat::Mihomo) => Some("mihomo"),
+        Some(SubDefaultFormat::Singbox) => Some("singbox"),
+        Some(SubDefaultFormat::Base64) => Some("base64"),
+        Some(SubDefaultFormat::Xray) => Some("xray"),
+        Some(SubDefaultFormat::Auto) | None => None,
+    }
+}
+
+fn negotiate_format_from_ua(
+    user_agent: Option<&str>,
+    default_format: Option<SubDefaultFormat>,
+) -> &'static str {
     let ua = user_agent.unwrap_or_default().to_ascii_lowercase();
     if ua.contains("clash")
         || ua.contains("mihomo")
@@ -86,11 +102,23 @@ fn negotiate_format_from_ua(user_agent: Option<&str>) -> &'static str {
     {
         "mihomo-weighted"
     } else {
-        "base64"
+        match default_format {
+            Some(SubDefaultFormat::MihomoWeighted) => "mihomo-weighted",
+            Some(SubDefaultFormat::Mihomo) => "mihomo",
+            Some(SubDefaultFormat::Xray) => "xray",
+            Some(SubDefaultFormat::Base64)
+            | Some(SubDefaultFormat::Singbox)
+            | Some(SubDefaultFormat::Auto)
+            | None => "base64",
+        }
     }
 }
 
-fn negotiate_direct_sub_format(user_agent: Option<&str>, accept: Option<&str>) -> &'static str {
+fn negotiate_direct_sub_format(
+    user_agent: Option<&str>,
+    accept: Option<&str>,
+    default_format: Option<SubDefaultFormat>,
+) -> &'static str {
     let ua = user_agent.unwrap_or_default().to_ascii_lowercase();
     let acc = accept.unwrap_or_default().to_ascii_lowercase();
 
@@ -124,7 +152,59 @@ fn negotiate_direct_sub_format(user_agent: Option<&str>, accept: Option<&str>) -
     if !is_proxy_ua && acc.contains("text/html") {
         return "html";
     }
-    "base64"
+    sub_default_format_str(default_format).unwrap_or("base64")
+}
+
+struct DistributionHeaders {
+    profile_title: String,
+    update_interval: String,
+    support_url: Option<String>,
+}
+
+fn build_distribution_headers(cfg: &Config, username: &str) -> DistributionHeaders {
+    let dist = cfg.distribution.as_ref();
+    let raw_title = dist
+        .and_then(|d| d.profile_title.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|tpl| {
+            tpl.replace("{NODE}", &cfg.node.domain)
+                .replace("{USERNAME}", username)
+        })
+        .unwrap_or_else(|| username.to_owned());
+    let profile_title = format!("base64:{}", BASE64_STANDARD.encode(raw_title.as_bytes()));
+
+    let interval_hours = dist
+        .and_then(|d| d.update_interval_hours)
+        .filter(|&h| h > 0)
+        .unwrap_or(12);
+    let update_interval = interval_hours.to_string();
+
+    let support_url = dist
+        .and_then(|d| d.support_url.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    DistributionHeaders {
+        profile_title,
+        update_interval,
+        support_url,
+    }
+}
+
+fn apply_distribution_headers(hdrs: &mut HeaderMap, dist: &DistributionHeaders) {
+    if let Ok(val) = HeaderValue::from_str(&dist.update_interval) {
+        hdrs.insert(HeaderName::from_static("profile-update-interval"), val);
+    }
+    if let Ok(val) = HeaderValue::from_str(&dist.profile_title) {
+        hdrs.insert(HeaderName::from_static("profile-title"), val);
+    }
+    if let Some(url) = &dist.support_url
+        && let Ok(val) = HeaderValue::from_str(url)
+    {
+        hdrs.insert(HeaderName::from_static("support-url"), val);
+    }
 }
 
 fn format_subscription_userinfo(view: &EnrolledClientView) -> String {
@@ -332,16 +412,15 @@ async fn render_subscription_response(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let effective_format = if requested_format == "auto" {
+    let explicit_format = if requested_format == "auto" {
         query
             .format
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
-            .unwrap_or_else(|| negotiate_format_from_ua(user_agent.as_deref()).to_owned())
     } else {
-        requested_format
+        Some(requested_format)
     };
 
     let store = state.store.clone();
@@ -359,10 +438,19 @@ async fn render_subscription_response(
                 ));
             }
             let validated = store.load_validated_inputs()?;
+            let effective_format = explicit_format.unwrap_or_else(|| {
+                let default_fmt = validated
+                    .config()
+                    .distribution
+                    .as_ref()
+                    .and_then(|d| d.default_format);
+                negotiate_format_from_ua(user_agent.as_deref(), default_fmt).to_owned()
+            });
             let mut secrets = validated.secrets().clone();
             let mut identity = ShareClientIdentity::NodeDefault;
             let mut userinfo_header: Option<String> = None;
             let mut device_groups: Vec<uuid::Uuid> = Vec::new();
+            let mut username_for_title = validated.config().node.domain.clone();
 
             if let Some(dev_uuid) = device_id {
                 let lookup = clients.as_ref().ok_or_else(|| {
@@ -399,6 +487,7 @@ async fn render_subscription_response(
                     label: view.label.clone(),
                     transit_uuid: transit,
                 };
+                username_for_title = view.label.clone();
                 userinfo_header = Some(format_subscription_userinfo(&view));
                 device_groups = view.groups.clone();
             }
@@ -502,12 +591,13 @@ async fn render_subscription_response(
                     )));
                 }
             };
-            Ok((ct, body, userinfo_header))
+            let dist_headers = build_distribution_headers(validated.config(), &username_for_title);
+            Ok((ct, body, userinfo_header, dist_headers))
         })
         .await;
 
     match res {
-        Ok((ct, body, userinfo_header)) => {
+        Ok((ct, body, userinfo_header, dist_headers)) => {
             let mut resp = (
                 StatusCode::OK,
                 [
@@ -517,12 +607,13 @@ async fn render_subscription_response(
                 body,
             )
                 .into_response();
+            let hdrs = resp.headers_mut();
             if let Some(info) = userinfo_header
                 && let Ok(val) = HeaderValue::from_str(&info)
             {
-                resp.headers_mut()
-                    .insert(HeaderName::from_static("subscription-userinfo"), val);
+                hdrs.insert(HeaderName::from_static("subscription-userinfo"), val);
             }
+            apply_distribution_headers(hdrs, &dist_headers);
             resp
         }
         Err(err) => error_response(err),
@@ -566,14 +657,11 @@ async fn render_direct_sub_response(
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let effective_format = explicit_format
+    let explicit_clean = explicit_format
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_else(|| {
-            negotiate_direct_sub_format(user_agent.as_deref(), accept.as_deref()).to_owned()
-        });
+        .map(|s| s.to_ascii_lowercase());
 
     let store = state.store.clone();
     let clients = state.clients.clone();
@@ -607,6 +695,11 @@ async fn render_direct_sub_response(
             let validated = store.load_validated_inputs()?;
             let cfg = validated.config();
             let secrets = validated.secrets();
+            let effective_format = explicit_clean.unwrap_or_else(|| {
+                let default_fmt = cfg.distribution.as_ref().and_then(|d| d.default_format);
+                negotiate_direct_sub_format(user_agent.as_deref(), accept.as_deref(), default_fmt)
+                    .to_owned()
+            });
 
             let collect_uris = || -> Result<Vec<String>, DomainError> {
                 let mut uris: Vec<String> =
@@ -674,19 +767,26 @@ async fn render_direct_sub_response(
                 };
 
             let userinfo = format_direct_subscription_userinfo(&client);
-            let title = format!("base64:{}", BASE64_STANDARD.encode(client.name.as_bytes()));
+            let dist_headers = build_distribution_headers(cfg, &client.name);
             let disposition = ext_opt.map(|ext| {
                 format!(
                     "attachment; filename=\"{}.{ext}\"",
                     sanitize_filename(&client.name)
                 )
             });
-            Ok((ct, body, userinfo, title, disposition, ext_opt.is_none()))
+            Ok((
+                ct,
+                body,
+                userinfo,
+                dist_headers,
+                disposition,
+                ext_opt.is_none(),
+            ))
         })
         .await;
 
     match res {
-        Ok((ct, body, userinfo, title, disposition, is_html)) => {
+        Ok((ct, body, userinfo, dist_headers, disposition, is_html)) => {
             let mut resp = (
                 StatusCode::OK,
                 [
@@ -701,13 +801,7 @@ async fn render_direct_sub_response(
             if let Ok(val) = HeaderValue::from_str(&userinfo) {
                 hdrs.insert(HeaderName::from_static("subscription-userinfo"), val);
             }
-            hdrs.insert(
-                HeaderName::from_static("profile-update-interval"),
-                HeaderValue::from_static("12"),
-            );
-            if let Ok(val) = HeaderValue::from_str(&title) {
-                hdrs.insert(HeaderName::from_static("profile-title"), val);
-            }
+            apply_distribution_headers(hdrs, &dist_headers);
             if let Some(disp) = disposition
                 && let Ok(val) = HeaderValue::from_str(&disp)
             {
@@ -1498,6 +1592,124 @@ mod tests {
         assert!(body.contains("standalone-ss22"));
         assert!(body.contains(&expected_user_key));
         assert!(!body.contains("standalone-trojan"));
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn direct_sub_and_profile_honor_custom_distribution_metadata() {
+        use nodectl_contracts::config::{Distribution, SubDefaultFormat};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, token) = seed_store(&tmp);
+        let (mut cfg, secrets) = store.load_raw_inputs().unwrap();
+        cfg.distribution = Some(Distribution {
+            enabled: true,
+            profile_title: Some("Edge-{NODE} ({USERNAME})".into()),
+            update_interval_hours: Some(6),
+            default_format: Some(SubDefaultFormat::Xray),
+            public_base_url: None,
+            support_url: Some("https://support.example.test/help".into()),
+        });
+        let validated = nodectl_contracts::ValidatedConfig::try_new(cfg, secrets).unwrap();
+        store.save_inputs(&validated).unwrap();
+
+        let mut sub_clients = BTreeMap::new();
+        sub_clients.insert(
+            "custom_meta_sub".to_owned(),
+            SubscriptionClientView {
+                account_id: Uuid::new_v4(),
+                name: "Bob".into(),
+                auth_mode: ProxyAuthMode::Direct,
+                uuid: Uuid::new_v4(),
+                password: "bob-password".into(),
+                flow: None,
+                sub_id: "custom_meta_sub".into(),
+                enabled: true,
+                active: true,
+                groups: Vec::new(),
+                inbounds: Vec::new(),
+                used_up_bytes: 0,
+                used_down_bytes: 0,
+                quota_bytes: None,
+                expires_at: None,
+                external_links: Vec::new(),
+            },
+        );
+
+        let shutdown = ShutdownCoordinator::new();
+        let state = Arc::new(SharePortalState {
+            store,
+            enrollment: None,
+            clients: Some(Arc::new(StubClients {
+                items: BTreeMap::new(),
+                sub_clients,
+            })),
+            shutdown: shutdown.clone(),
+            blocking: BlockingPool::new(shutdown),
+        });
+        let router = build_share_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let expected_title = format!(
+            "base64:{}",
+            BASE64_STANDARD.encode(b"Edge-sub.example.test (Bob)")
+        );
+
+        // Generic UA without ?format= falls back to configured default_format (xray JSON)
+        let (st, hdrs, body) = http_get(
+            addr,
+            "/nodes/sub/custom_meta_sub",
+            &[("User-Agent", "curl/8.5.0")],
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(hdrs["content-type"].starts_with("application/json"));
+        let xray: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(xray["client"], "Bob");
+        assert_eq!(
+            hdrs.get("profile-title").map(String::as_str),
+            Some(expected_title.as_str())
+        );
+        assert_eq!(
+            hdrs.get("profile-update-interval").map(String::as_str),
+            Some("6")
+        );
+        assert_eq!(
+            hdrs.get("support-url").map(String::as_str),
+            Some("https://support.example.test/help")
+        );
+
+        // /nodes/api/profiles/auto also honors distribution headers and default_format
+        let expected_node_title = format!(
+            "base64:{}",
+            BASE64_STANDARD.encode(b"Edge-sub.example.test (sub.example.test)")
+        );
+        let (st, hdrs, body) = http_get(
+            addr,
+            &format!("/nodes/api/profiles/auto?token={token}"),
+            &[("User-Agent", "curl/8.5.0")],
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(hdrs["content-type"].starts_with("application/json"));
+        assert!(body.trim_start().starts_with('{'));
+        assert_eq!(
+            hdrs.get("profile-title").map(String::as_str),
+            Some(expected_node_title.as_str())
+        );
+        assert_eq!(
+            hdrs.get("profile-update-interval").map(String::as_str),
+            Some("6")
+        );
+        assert_eq!(
+            hdrs.get("support-url").map(String::as_str),
+            Some("https://support.example.test/help")
+        );
 
         srv.abort();
     }

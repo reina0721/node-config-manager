@@ -9,7 +9,7 @@ use axum::{Json, Router, extract::State, response::Response, routing::post};
 use nodectl_contracts::{
     JobStepStatus,
     api_dto::{ApiErrorResponse, TaskResponse},
-    egress::EgressProtocol,
+    egress::{OutboundSecurity, OutboundTransport, UpstreamStreamSettings},
 };
 use nodectl_http::{
     AuthedWrite, DomainHttpContributor, DomainState, HttpRuntime, error_response, json_ok,
@@ -452,9 +452,9 @@ async fn handle_catalogue_egress_probe(
                 Err(err) => return error_response(err),
             };
 
-            if upstream.protocol == EgressProtocol::RoundRobin {
+            if upstream.protocol.is_balancer() {
                 return error_response(DomainError::validation(
-                    "round-robin load balancer upstream cannot be directly TCP probed",
+                    "load balancer upstream cannot be directly TCP probed",
                 ));
             }
 
@@ -490,6 +490,9 @@ async fn handle_catalogue_egress_probe(
         EgressProbeTarget,
         EgressProbeRequest,
         EgressProbeResponse,
+        OutboundTransport,
+        OutboundSecurity,
+        UpstreamStreamSettings,
         TaskResponse,
     ))
 )]
