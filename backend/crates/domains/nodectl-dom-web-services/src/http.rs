@@ -1,9 +1,8 @@
 use crate::{
     WebServicesDomain,
     dto::{
-        NginxCertificatesSummary, NginxOverviewResponse, NginxRenderedQuery,
-        NginxRenderedResponse, NginxSitesCommitRequest, NginxSitesCommitResponse,
-        NginxTestRequest, NginxTestResponse,
+        NginxCertificatesSummary, NginxOverviewResponse, NginxRenderedQuery, NginxRenderedResponse,
+        NginxSitesCommitRequest, NginxSitesCommitResponse, NginxTestRequest, NginxTestResponse,
     },
 };
 use axum::{
@@ -16,11 +15,10 @@ use nodectl_contracts::{
     Config, FieldDiff, JobStepStatus, Secrets, ValidatedConfig,
     api_dto::ApiErrorResponse,
     edge::{
-        EdgeBackend, EdgeCertRef, EdgeConfig, EdgeEdit, EdgeLocation, EdgeLogPolicy,
-        EdgeMatchKind, EdgeSite, EdgeSiteKind, Effective443Route, Effective443RouteMap,
-        EffectiveRouteSource, LoopbackProxyProfile, RouteConflict, RouteConflictKind,
-        RouteConflictSeverity, adapt_legacy_v1_to_edge, apply_edge_edits,
-        compute_effective_443_routes,
+        EdgeBackend, EdgeCertRef, EdgeConfig, EdgeEdit, EdgeLocation, EdgeLogPolicy, EdgeMatchKind,
+        EdgeSite, EdgeSiteKind, Effective443Route, Effective443RouteMap, EffectiveRouteSource,
+        LoopbackProxyProfile, RouteConflict, RouteConflictKind, RouteConflictSeverity,
+        adapt_legacy_v1_to_edge, apply_edge_edits, compute_effective_443_routes,
     },
     evaluate_mutation,
     spi::{NginxFragments, RenderContext},
@@ -266,8 +264,7 @@ fn spawn_edge_commit_job(
                     &hooks.adapters,
                     hooks.provisioner.as_deref(),
                 )?;
-            let applied =
-                checked.apply_full(&http_bg.store, None, &hooks, "nginx_edge_commit")?;
+            let applied = checked.apply_full(&http_bg.store, None, &hooks, "nginx_edge_commit")?;
             mark_step("transaction_apply", JobStepStatus::Done, None);
 
             mark_step("commit", JobStepStatus::Running, None);
@@ -497,16 +494,12 @@ async fn handle_nginx_rendered(
 
             let raw_conf = if let Some(site_id) = query.site_id {
                 let edge = adapt_legacy_v1_to_edge(validated.config());
-                let site = edge
-                    .sites
-                    .iter()
-                    .find(|s| s.id == site_id)
-                    .ok_or_else(|| {
-                        DomainError::new(
-                            ErrorCode::NotFound,
-                            format!("edge site {site_id} not found"),
-                        )
-                    })?;
+                let site = edge.sites.iter().find(|s| s.id == site_id).ok_or_else(|| {
+                    DomainError::new(
+                        ErrorCode::NotFound,
+                        format!("edge site {site_id} not found"),
+                    )
+                })?;
                 let ctx = RenderContext {
                     validated: &validated,
                     template_version: TEMPLATE_VERSION,

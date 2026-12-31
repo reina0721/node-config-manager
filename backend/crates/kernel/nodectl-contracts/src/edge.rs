@@ -56,7 +56,9 @@ pub enum EdgeCertRef {
     RejectHandshake,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum EdgeLogPolicy {
     /// Standard Nginx access/error logging under `config.runtime.log_root`.
@@ -100,7 +102,9 @@ pub enum EdgeMatchKind {
     Prefix,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum LoopbackProxyProfile {
     /// Hardened standard HTTP/1.1 loopback reverse proxy (`127.0.0.1:<port>`).
@@ -185,14 +189,31 @@ pub struct EdgeLocation {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum EdgeEdit {
-    UpsertSite { site: EdgeSite },
-    DeleteSite { id: Uuid },
-    ToggleSite { id: Uuid, enabled: bool },
-    ReorderSites { order: Vec<Uuid> },
-    UpsertLocation { site_id: Uuid, location: EdgeLocation },
-    DeleteLocation { site_id: Uuid, location_id: Uuid },
+    UpsertSite {
+        site: EdgeSite,
+    },
+    DeleteSite {
+        id: Uuid,
+    },
+    ToggleSite {
+        id: Uuid,
+        enabled: bool,
+    },
+    ReorderSites {
+        order: Vec<Uuid>,
+    },
+    UpsertLocation {
+        site_id: Uuid,
+        location: EdgeLocation,
+    },
+    DeleteLocation {
+        site_id: Uuid,
+        location_id: Uuid,
+    },
     ResetDefaults,
-    SetWebServicesEnabled { enabled: bool },
+    SetWebServicesEnabled {
+        enabled: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
@@ -923,7 +944,9 @@ pub fn compute_effective_443_routes(c: &Config) -> Effective443RouteMap {
                     if c.distribution.is_some()
                         && matches!(
                             site.site_kind,
-                            EdgeSiteKind::Primary | EdgeSiteKind::Companion | EdgeSiteKind::IpDefault
+                            EdgeSiteKind::Primary
+                                | EdgeSiteKind::Companion
+                                | EdgeSiteKind::IpDefault
                         )
                         && config::overlap(&loc.path, "/nodes/")
                     {
@@ -1042,17 +1065,15 @@ fn is_safe_redirect_url(url: &str) -> bool {
     !url.is_empty()
         && url.len() <= 512
         && (url.starts_with("https://") || url.starts_with('/'))
-        && url.bytes().all(|b| {
-            (0x21..=0x7e).contains(&b) && !b";{}\"'\\$".contains(&b)
-        })
+        && url
+            .bytes()
+            .all(|b| (0x21..=0x7e).contains(&b) && !b";{}\"'\\$".contains(&b))
 }
 
 fn is_safe_status_body(body: &str) -> bool {
     body.len() <= 256
         && !body.chars().any(char::is_control)
-        && !body
-            .bytes()
-            .any(|b| b"'\";{}$\\".contains(&b))
+        && !body.bytes().any(|b| b"'\";{}$\\".contains(&b))
 }
 
 /// Validate `Config.edge` using the active `SafetyPolicy`.
@@ -1068,8 +1089,7 @@ pub fn validate_edge(c: &Config, policy: &SafetyPolicy) -> Result<(), DomainErro
     }
 
     let catalogue = adapt_legacy_v1_to_catalogue(c);
-    let mut dedicated_tcp_ports: BTreeSet<u16> =
-        BTreeSet::from([c.ports.http, c.ports.https]);
+    let mut dedicated_tcp_ports: BTreeSet<u16> = BTreeSet::from([c.ports.http, c.ports.https]);
     for ib in catalogue.inbounds.values() {
         if ib.enabled
             && let Some(stack) = ib.checked_stack()

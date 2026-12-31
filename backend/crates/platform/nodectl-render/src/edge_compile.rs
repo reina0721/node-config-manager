@@ -102,7 +102,9 @@ fn render_location(loc: &EdgeLocation) -> String {
                 lines.push(format!("            max_ranges {mr};"));
             }
             if let Some(cc) = cache_control {
-                lines.push(format!("            add_header Cache-Control '{cc}' always;"));
+                lines.push(format!(
+                    "            add_header Cache-Control '{cc}' always;"
+                ));
             }
             if let Some(att) = attachment_filename {
                 lines.push(format!(
@@ -140,7 +142,9 @@ fn render_location(loc: &EdgeLocation) -> String {
                         format!("        {hdr} {{"),
                         "            limit_conn website_connections 32;".into(),
                         "            limit_conn_status 429;".into(),
-                        format!("            proxy_pass http://127.0.0.1:{upstream_port}{pass_suffix};"),
+                        format!(
+                            "            proxy_pass http://127.0.0.1:{upstream_port}{pass_suffix};"
+                        ),
                         "            proxy_set_header Host $host;".into(),
                         "            proxy_set_header X-Real-IP $remote_addr;".into(),
                         "            proxy_set_header X-Forwarded-For $remote_addr;".into(),
@@ -266,7 +270,10 @@ fn render_listeners(c: &Config, is_default_server: bool) -> String {
         } else {
             ""
         };
-        lines.push(format!("        listen {addr}{} ssl{suffix};", c.ports.https));
+        lines.push(format!(
+            "        listen {addr}{} ssl{suffix};",
+            c.ports.https
+        ));
         if c.tls.http3 {
             lines.push(format!(
                 "        listen {addr}{} quic{}{suffix};",
@@ -417,17 +424,20 @@ pub fn compile_nginx_from_edge(c: &Config, fragments: &NginxFragments) -> String
             .any(|s| s.enabled && s.log_policy == EdgeLogPolicy::Safe);
 
     let needs_web_zones = edge.sites.iter().filter(|s| s.enabled).any(|s| {
-        s.locations.iter().filter(|l| l.enabled).any(|l| match &l.backend {
-            EdgeBackend::LoopbackProxy { profile, .. } => matches!(
-                profile,
-                LoopbackProxyProfile::Librespeed | LoopbackProxyProfile::Openlist
-            ),
-            EdgeBackend::StaticDir {
-                attachment_filename,
-                ..
-            } => attachment_filename.is_some(),
-            _ => false,
-        })
+        s.locations
+            .iter()
+            .filter(|l| l.enabled)
+            .any(|l| match &l.backend {
+                EdgeBackend::LoopbackProxy { profile, .. } => matches!(
+                    profile,
+                    LoopbackProxyProfile::Librespeed | LoopbackProxyProfile::Openlist
+                ),
+                EdgeBackend::StaticDir {
+                    attachment_filename,
+                    ..
+                } => attachment_filename.is_some(),
+                _ => false,
+            })
     });
 
     let addresses = if c.node.ipv6.is_empty() {
@@ -447,7 +457,10 @@ pub fn compile_nginx_from_edge(c: &Config, fragments: &NginxFragments) -> String
     out.push(format!("user {};", c.runtime.nginx_user));
     out.push("worker_processes auto;".into());
     out.push("pid /run/nginx.pid;".into());
-    out.push(format!("error_log {}/nginx/error.log warn;", c.runtime.log_root));
+    out.push(format!(
+        "error_log {}/nginx/error.log warn;",
+        c.runtime.log_root
+    ));
     out.push("events { worker_connections 4096; }".into());
     out.push("http {".into());
     out.push(
@@ -496,12 +509,8 @@ pub fn compile_nginx_from_edge(c: &Config, fragments: &NginxFragments) -> String
         out.push("    limit_req_zone $binary_remote_addr zone=nc_login:1m rate=10r/m;".into());
     }
     if needs_web_zones {
-        out.push(
-            "    limit_conn_zone $binary_remote_addr zone=website_connections:10m;".into(),
-        );
-        out.push(
-            "    limit_req_zone $binary_remote_addr zone=website_auth:10m rate=2r/s;".into(),
-        );
+        out.push("    limit_conn_zone $binary_remote_addr zone=website_connections:10m;".into());
+        out.push("    limit_req_zone $binary_remote_addr zone=website_auth:10m rate=2r/s;".into());
     }
     for limit in &fragments.http_limits {
         if !limit.trim().is_empty() {
@@ -528,7 +537,8 @@ pub fn compile_nginx_from_edge(c: &Config, fragments: &NginxFragments) -> String
         http_server.push("        error_log /dev/null;".into());
         http_server.push("        location ^~ /nodes/ { access_log off; return 404; }".into());
     }
-    http_server.push("        location ^~ /.well-known/acme-challenge/ { root /var/www/acme; }".into());
+    http_server
+        .push("        location ^~ /.well-known/acme-challenge/ { root /var/www/acme; }".into());
     http_server.push(format!(
         "        location / {{ return 301 https://$host{redirect_port}$request_uri; }}"
     ));
@@ -548,7 +558,12 @@ pub fn compile_nginx_from_edge(c: &Config, fragments: &NginxFragments) -> String
         if !site.enabled {
             continue;
         }
-        out.push(compile_edge_site_block(c, site, fragments, &transport_blocks));
+        out.push(compile_edge_site_block(
+            c,
+            site,
+            fragments,
+            &transport_blocks,
+        ));
     }
 
     out.push("}".into());
@@ -566,9 +581,7 @@ mod tests {
             WebServices, Website, Ws, Xhttp, XrayDnsConfig, XrayDnsQueryStrategy, XrayDnsServer,
             XrayDomainMatcher, XrayDomainStrategy, XrayLogLevel, XrayRuntimeConfig,
         },
-        edge::{
-            EdgeEdit, apply_edge_edits, materialize_legacy_v1_into_edge, seed_edge_site_uuid,
-        },
+        edge::{EdgeEdit, apply_edge_edits, materialize_legacy_v1_into_edge, seed_edge_site_uuid},
     };
     use std::collections::BTreeMap;
 
@@ -704,7 +717,10 @@ mod tests {
         let nginx = std::str::from_utf8(&v8["nginx.conf"]).unwrap();
         assert!(nginx.contains("server_name speedtest.example.com;"));
         assert!(!nginx.contains("server_name files.example.com;"));
-        assert!(!nginx.contains("alias "), "v8 edge compiler must never emit alias");
+        assert!(
+            !nginx.contains("alias "),
+            "v8 edge compiler must never emit alias"
+        );
         // Single quic reuseport per address family (IPv4 + IPv6 = 2 total on IpDefault only)
         assert_eq!(nginx.matches("quic reuseport").count(), 2);
 

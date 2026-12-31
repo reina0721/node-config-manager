@@ -2325,8 +2325,8 @@ mod tests {
                 shared_console: true,
                 preset: Some("test-preset".into()),
                 policy: Some(SafetyPolicy::standard()),
-            edge: None,
-            xray: None,
+                edge: None,
+                xray: None,
             }
         }
 

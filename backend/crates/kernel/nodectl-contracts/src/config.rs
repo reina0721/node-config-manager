@@ -1,6 +1,4 @@
-use crate::{
-    catalogue::Catalogue, edge::EdgeConfig, egress::Credential, policy::SafetyPolicy,
-};
+use crate::{catalogue::Catalogue, edge::EdgeConfig, egress::Credential, policy::SafetyPolicy};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nodectl_kernel::{DomainError, ErrorCode};
 use schemars::JsonSchema;
@@ -63,7 +61,9 @@ fn default_true_bool() -> bool {
     true
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum XrayLogLevel {
     Debug,
@@ -86,7 +86,9 @@ impl XrayLogLevel {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
 pub enum XrayDomainStrategy {
     AsIs,
     #[default]
@@ -104,7 +106,9 @@ impl XrayDomainStrategy {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum XrayDomainMatcher {
     #[default]
@@ -121,7 +125,9 @@ impl XrayDomainMatcher {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
 pub enum XrayDnsQueryStrategy {
     #[default]
     UseIP,
@@ -209,10 +215,14 @@ pub fn validate_xray_runtime(c: &Config) -> Result<(), DomainError> {
     };
     if let Some(dns) = &xray.dns {
         if dns.servers.len() > 32 {
-            return Err(DomainError::validation("xray.dns.servers exceeds maximum of 32"));
+            return Err(DomainError::validation(
+                "xray.dns.servers exceeds maximum of 32",
+            ));
         }
         if dns.hosts.len() > 128 {
-            return Err(DomainError::validation("xray.dns.hosts exceeds maximum of 128"));
+            return Err(DomainError::validation(
+                "xray.dns.hosts exceeds maximum of 128",
+            ));
         }
         if let Some(tag) = &dns.tag
             && (tag.is_empty()
@@ -232,7 +242,9 @@ pub fn validate_xray_runtime(c: &Config) -> Result<(), DomainError> {
                 return Err(DomainError::validation("invalid xray.dns.server address"));
             }
             if srv.port == Some(0) {
-                return Err(DomainError::validation("xray.dns.server port must be nonzero"));
+                return Err(DomainError::validation(
+                    "xray.dns.server port must be nonzero",
+                ));
             }
         }
         for (k, v) in &dns.hosts {

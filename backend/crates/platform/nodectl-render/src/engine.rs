@@ -235,10 +235,7 @@ pub fn render_xray(
             && dns.enabled
         {
             let mut dns_obj = serde_json::Map::new();
-            dns_obj.insert(
-                "queryStrategy".into(),
-                json!(dns.query_strategy.as_str()),
-            );
+            dns_obj.insert("queryStrategy".into(), json!(dns.query_strategy.as_str()));
             if dns.disable_cache {
                 dns_obj.insert("disableCache".into(), json!(true));
             }

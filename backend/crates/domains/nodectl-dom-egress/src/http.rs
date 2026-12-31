@@ -473,7 +473,11 @@ async fn handle_catalogue_egress_probe(
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(handle_routing_match, handle_outbounds_test, handle_catalogue_egress_probe),
+    paths(
+        handle_routing_match,
+        handle_outbounds_test,
+        handle_catalogue_egress_probe
+    ),
     components(schemas(
         RoutingMatchRequest,
         RoutingMatchResponse,
@@ -510,7 +514,10 @@ impl DomainHttpContributor for EgressHttpContributor {
         Router::new()
             .route("/routing/match", post(handle_routing_match))
             .route("/outbounds/test", post(handle_outbounds_test))
-            .route("/catalogue/egress/probe", post(handle_catalogue_egress_probe))
+            .route(
+                "/catalogue/egress/probe",
+                post(handle_catalogue_egress_probe),
+            )
             .with_state(state)
     }
 
@@ -558,7 +565,10 @@ mod tests {
 
         let (blocked_ok, _, _, blocked_err) =
             run_tcp_probe("127.0.0.1", port, Duration::from_secs(2), true).await;
-        assert!(!blocked_ok, "built-in probe with SSRF guard must block 127.0.0.1");
+        assert!(
+            !blocked_ok,
+            "built-in probe with SSRF guard must block 127.0.0.1"
+        );
         assert_eq!(blocked_err.as_deref(), Some("ssrf_blocked"));
 
         let _ = accept_task.await;

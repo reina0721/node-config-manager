@@ -329,7 +329,6 @@ impl DomainModule for WebServicesDomain {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use utoipa::OpenApi;
     use nodectl_contracts::{
         Secrets, ValidatedConfig,
         config::{
@@ -337,6 +336,7 @@ mod tests {
             WebServices, Website, Ws, Xhttp,
         },
     };
+    use utoipa::OpenApi;
 
     fn sample_config(distributes: bool) -> (Config, Secrets) {
         let mut fp = BTreeMap::new();
