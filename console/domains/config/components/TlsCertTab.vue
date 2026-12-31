@@ -76,6 +76,12 @@ const cfTokenPlaceholder = computed(() =>
     : t('config.nginx.tls.cfTokenPlaceholder'),
 )
 
+const acmeEmailPlaceholder = computed(() =>
+  payload.value?.acme_email_configured
+    ? t('config.nginx.tls.acmeEmailSavedPlaceholder')
+    : t('config.nginx.tls.acmeEmailPlaceholder'),
+)
+
 function computeDaysRemaining(info?: TlsCertInfo | null): number | null {
   if (!info?.not_after) return null
   const ms = Date.parse(info.not_after)
@@ -167,6 +173,7 @@ async function onSaveCredentials() {
       provision: false,
     })
     cloudflareToken.value = ''
+    acmeEmail.value = ''
     toast.success(t('config.nginx.tls.credentialsSaved'))
     await queryClient.invalidateQueries({ queryKey: ['nodectl', 'dns'] })
   } catch (err) {
@@ -246,6 +253,7 @@ async function onStartProvision() {
       acme_email: acmeEmail.value.trim() || null,
     })
     cloudflareToken.value = ''
+    acmeEmail.value = ''
     void jobTracker.pollJob(task.job)
     await pollProvisionJob(task.job)
   } catch (err) {
@@ -373,6 +381,7 @@ function stepTone(status: string): 'success' | 'danger' | 'info' | 'neutral' | '
               { key: 'issuer', label: t('config.nginx.tls.certIssuer'), value: domainCertInfo?.issuer || '—', mono: true },
               { key: 'notAfter', label: t('config.nginx.tls.certNotAfter'), value: domainCertInfo?.not_after || '—', mono: true },
               { key: 'sans', label: 'SANs', value: domainCertInfo?.sans?.join(', ') || '—', mono: true },
+              { key: 'dir', label: t('config.nginx.tls.certDir'), value: certificates?.domain_cert_dir || '—', mono: true },
             ]"
           />
         </DkElevatedCard>
@@ -429,11 +438,16 @@ function stepTone(status: string): 'success' | 'danger' | 'info' | 'neutral' | '
           :title="t('config.nginx.tls.acmeEmailInputLabel')"
           :description="t('config.nginx.tls.acmeEmailInputDesc')"
         >
-          <DkField
-            v-model="acmeEmail"
-            :placeholder="t('config.nginx.tls.acmeEmailPlaceholder')"
-            autocomplete="off"
-          />
+          <div class="nc-token-input-row">
+            <DkBadge :tone="payload?.acme_email_configured ? 'success' : 'neutral'" size="sm">
+              {{ payload?.acme_email_configured ? t('config.nginx.tls.acmeEmailConfiguredBadge') : t('config.nginx.tls.acmeEmailNotConfiguredBadge') }}
+            </DkBadge>
+            <DkField
+              v-model="acmeEmail"
+              :placeholder="acmeEmailPlaceholder"
+              autocomplete="off"
+            />
+          </div>
         </DkSettingRow>
 
         <div class="nc-actions">

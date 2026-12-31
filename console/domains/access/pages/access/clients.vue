@@ -43,6 +43,7 @@ import {
   type ProxyDeviceSummary,
   type ShareLinksResponse,
 } from '../../api/accessApi.ts'
+import ClientBulkAddDialog from '../../components/ClientBulkAddDialog.vue'
 import ClientDetailModal from '../../components/ClientDetailModal.vue'
 import ClientEditorDrawer, { type ClientEditorSubmitPayload } from '../../components/ClientEditorDrawer.vue'
 import {
@@ -93,6 +94,7 @@ const detailModalAccount = ref<ProxyAccountSummary | null>(null)
 const selectedRowIds = ref<string[]>([])
 const batchDeleteOpen = ref(false)
 const batchTask = ref<DkBatchTaskSummary | null>(null)
+const bulkAddOpen = ref(false)
 
 // Import JSON modal state
 const importModalOpen = ref(false)
@@ -949,6 +951,14 @@ async function onSubmitImportJson() {
       </DkButton>
       <DkButton
         variant="tonal"
+        icon="users"
+        :disabled="busy"
+        @click="bulkAddOpen = true"
+      >
+        {{ t('access.clients.bulk.openAction') }}
+      </DkButton>
+      <DkButton
+        variant="tonal"
         icon="upload"
         :disabled="busy"
         @click="openImportModal"
@@ -1336,6 +1346,16 @@ async function onSubmitImportJson() {
       :available-groups="availableGroups"
       @update:open="v => { accountDrawerOpen = v }"
       @submit="onSaveAccount"
+    />
+
+    <ClientBulkAddDialog
+      :open="bulkAddOpen"
+      :domain="catalogueQuery.data.value?.domain ?? ''"
+      :existing-usernames="accounts.map(a => a.username)"
+      :available-inbounds="availableInbounds"
+      :available-groups="availableGroups"
+      @update:open="v => { bulkAddOpen = v }"
+      @created="() => { void refresh() }"
     />
 
     <DkDialog
