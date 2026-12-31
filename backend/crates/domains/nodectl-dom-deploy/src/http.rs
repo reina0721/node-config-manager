@@ -133,7 +133,7 @@ fn build_apply_hooks(http: &HttpRuntime, cfg: &nodectl_contracts::Config) -> App
         provisioner: http.provisioner.clone(),
         systemd: http.systemd.clone(),
         shared_nginx_conf,
-        execute_host_units: cfg!(target_os = "linux"),
+        execute_host_units: cfg!(target_os = "linux") && !http.development,
     }
 }
 
