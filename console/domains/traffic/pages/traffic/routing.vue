@@ -4,9 +4,11 @@ import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
   DkBadge,
+  DkBanner,
   DkButton,
   DkConfirmDangerDialog,
   DkDataTable,
+  DkDialog,
   DkField,
   DkGrid,
   DkIconButton,
@@ -20,6 +22,7 @@ import {
   DkText,
   DkTonalRow,
   DkWorkPage,
+  useToast,
   type DkSelectOption,
   type DkTabItem,
   type DkTableColumn,
@@ -28,6 +31,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   matchRoute,
+  type CatalogueEdit,
   type Network,
   type RoutingMatchResponse,
   type Rule,
@@ -45,8 +49,10 @@ type RuleRow = {
 }
 
 const CUSTOM_INBOUND_SENTINEL = '__custom__'
+const SUPPORTED_SNIFF_PROTOCOLS = new Set(['bittorrent', 'http', 'tls', 'quic'])
 
 const { t } = useConsoleI18n()
+const toast = useToast()
 const router = useRouter()
 const { overviewQuery, overview, committing, runDryRun, commitEdits } = useTrafficCatalogue()
 
@@ -78,8 +84,11 @@ const activeRuleCount = computed(() =>
 const blockPrivateRule = computed(() => rulesMap.value[PRESET_BLOCK_PRIVATE_ID] ?? null)
 const blockBtRule = computed(() => rulesMap.value[PRESET_BLOCK_BT_ID] ?? null)
 
-function nextUniqueOrder(preferred: number): number {
+function nextUniqueOrder(preferred: number, extraUsed?: Set<number>): number {
   const used = new Set(Object.values(rulesMap.value).map(r => r.order))
+  if (extraUsed) {
+    for (const o of extraUsed) used.add(o)
+  }
   let candidate = preferred
   while (used.has(candidate) && candidate < 65535) {
     candidate += 1
@@ -177,6 +186,15 @@ function summarizeMatchers(rule: Rule): string[] {
   if (rule.ips.length > 0) {
     chips.push(`IP: ${rule.ips.slice(0, 2).join(', ')}${rule.ips.length > 2 ? ` +${rule.ips.length - 2}` : ''}`)
   }
+  if ((rule.source_ips?.length ?? 0) > 0) {
+    chips.push(`${t('traffic.routing.chipSourceIp')}: ${rule.source_ips!.slice(0, 2).join(', ')}${rule.source_ips!.length > 2 ? ` +${rule.source_ips!.length - 2}` : ''}`)
+  }
+  if (rule.source_ports?.trim()) {
+    chips.push(`${t('traffic.routing.chipSourcePort')}: ${rule.source_ports.trim()}`)
+  }
+  if ((rule.users?.length ?? 0) > 0) {
+    chips.push(`${t('traffic.routing.chipUser')}: ${rule.users!.slice(0, 2).join(', ')}${rule.users!.length > 2 ? ` +${rule.users!.length - 2}` : ''}`)
+  }
   if ((rule.protocols?.length ?? 0) > 0) {
     chips.push(`${t('traffic.routing.chipProtocol')}: ${rule.protocols!.join(', ')}`)
   }
@@ -198,7 +216,7 @@ const columns = computed<DkTableColumn<RuleRow>[]>(() => [
   { key: 'order', label: t('traffic.routing.colOrder'), width: '108px' },
   { key: 'name', label: t('traffic.routing.colName'), minWidth: '150px' },
   { key: 'matchers', label: t('traffic.routing.colMatchers'), minWidth: '210px' },
-  { key: 'outbound', label: t('traffic.routing.colOutbound'), width: '136px' },
+  { key: 'outbound', label: t('traffic.routing.colOutbound'), width: '148px' },
   { key: 'enabled', label: t('traffic.routing.colEnabled'), width: '76px' },
   { key: 'actions', label: t('traffic.routing.colActions'), width: '116px', align: 'right' },
 ])
@@ -266,12 +284,234 @@ async function confirmDelete() {
   }
 }
 
+// Export / Import Rules JSON
+function exportRulesJson() {
+  const payload = orderedRules.value.map(r => r.rule)
+  const json = JSON.stringify(payload, null, 2)
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = 'nodectl-routing-rules.json'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+  toast.success(t('traffic.routing.exportSuccess', { count: payload.length }))
+}
+
+const importModalOpen = ref(false)
+const importJsonText = ref('')
+const importFileInput = ref<HTMLInputElement | null>(null)
+
+function openImportModal() {
+  importJsonText.value = ''
+  importModalOpen.value = true
+}
+
+function toStringArray(val: unknown): string[] {
+  if (Array.isArray(val)) {
+    return val.map(v => String(v).trim()).filter(Boolean)
+  }
+  if (typeof val === 'string' && val.trim()) {
+    return val.split(/[\n,]+/).map(s => s.trim()).filter(Boolean)
+  }
+  return []
+}
+
+function parseXrayPortRange(raw: unknown): { port_min: number | null; port_max: number | null } {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 1 && raw <= 65535) {
+    return { port_min: raw, port_max: raw }
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (!trimmed) return { port_min: null, port_max: null }
+    const firstPart = trimmed.split(',')[0]?.trim() ?? ''
+    if (firstPart.includes('-')) {
+      const [a, b] = firstPart.split('-').map(s => Number.parseInt(s.trim(), 10))
+      if (a && b && a >= 1 && b <= 65535 && a <= b) {
+        return { port_min: a, port_max: b }
+      }
+    } else {
+      const p = Number.parseInt(firstPart, 10)
+      if (Number.isFinite(p) && p >= 1 && p <= 65535) {
+        return { port_min: p, port_max: p }
+      }
+    }
+  }
+  return { port_min: null, port_max: null }
+}
+
+function parseImportedRules(rawText: string): { rules: Rule[]; error: string | null } {
+  const trimmed = rawText.trim()
+  if (!trimmed) return { rules: [], error: null }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return { rules: [], error: t('traffic.routing.importErrInvalidJson') }
+  }
+
+  let items: unknown[] | null = null
+  if (Array.isArray(parsed)) {
+    items = parsed
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>
+    if (Array.isArray(obj.rules)) {
+      items = obj.rules
+    } else if (obj.routing && typeof obj.routing === 'object' && Array.isArray((obj.routing as Record<string, unknown>).rules)) {
+      items = (obj.routing as Record<string, unknown>).rules as unknown[]
+    }
+  }
+
+  if (!items || items.length === 0) {
+    return { rules: [], error: t('traffic.routing.importErrEmpty') }
+  }
+  if (items.length > 32) {
+    return { rules: [], error: t('traffic.routing.importErrTooMany') }
+  }
+
+  const assignedOrders = new Set<number>()
+  let cursorOrder = nextRuleOrder.value
+  const resultRules: Rule[] = []
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { rules: [], error: t('traffic.routing.importErrInvalidItem', { index: i + 1 }) }
+    }
+    const rec = item as Record<string, unknown>
+
+    // Detect nodectl Rule shape vs raw Xray routing rule shape
+    const isXrayShape =
+      'outboundTag' in rec
+      || 'balancerTag' in rec
+      || 'inboundTag' in rec
+      || 'domain' in rec
+      || 'ip' in rec
+      || 'source' in rec
+      || 'sourcePort' in rec
+      || 'user' in rec
+
+    const preferredOrder =
+      typeof rec.order === 'number' && Number.isFinite(rec.order) && rec.order >= 0 && rec.order <= 65535
+        ? Math.trunc(rec.order)
+        : cursorOrder
+    const order = nextUniqueOrder(preferredOrder, assignedOrders)
+    assignedOrders.add(order)
+    cursorOrder = Math.min(65535, Math.max(cursorOrder, order) + 10)
+
+    if (isXrayShape) {
+      const ruleName =
+        (typeof rec.ruleTag === 'string' && rec.ruleTag.trim())
+        || (typeof rec.name === 'string' && rec.name.trim())
+        || `Imported Rule ${i + 1}`
+      const rawNet = typeof rec.network === 'string' ? rec.network.trim().toLowerCase() : ''
+      const net: Network | null = rawNet === 'tcp' || rawNet === 'udp' ? rawNet : null
+      const { port_min, port_max } = parseXrayPortRange(rec.port)
+      const balancerTagVal = typeof rec.balancerTag === 'string' && rec.balancerTag.trim()
+        ? rec.balancerTag.trim()
+        : null
+      const outboundVal = balancerTagVal
+        ? ''
+        : (typeof rec.outboundTag === 'string' && rec.outboundTag.trim() ? rec.outboundTag.trim() : 'direct')
+      const sourcePortsVal =
+        typeof rec.sourcePort === 'number'
+          ? String(rec.sourcePort)
+          : (typeof rec.sourcePort === 'string' && rec.sourcePort.trim() ? rec.sourcePort.trim() : null)
+
+      resultRules.push({
+        name: ruleName.slice(0, 64),
+        order,
+        enabled: typeof rec.enabled === 'boolean' ? rec.enabled : true,
+        inbounds: toStringArray(rec.inboundTag),
+        domains: toStringArray(rec.domain),
+        ips: toStringArray(rec.ip),
+        source_ips: toStringArray(rec.source),
+        source_ports: sourcePortsVal,
+        users: toStringArray(rec.user),
+        protocols: toStringArray(rec.protocol).filter(p => SUPPORTED_SNIFF_PROTOCOLS.has(p.toLowerCase())).map(p => p.toLowerCase()),
+        port_min,
+        port_max,
+        network: net,
+        outbound: outboundVal,
+        balancer_tag: balancerTagVal,
+      })
+    } else {
+      const ruleName = (typeof rec.name === 'string' && rec.name.trim()) || `Imported Rule ${i + 1}`
+      const rawNet = typeof rec.network === 'string' ? rec.network.trim().toLowerCase() : ''
+      const net: Network | null = rawNet === 'tcp' || rawNet === 'udp' ? rawNet : null
+      const balancerTagVal = typeof rec.balancer_tag === 'string' && rec.balancer_tag.trim()
+        ? rec.balancer_tag.trim()
+        : null
+      const outboundVal = balancerTagVal
+        ? ''
+        : (typeof rec.outbound === 'string' && rec.outbound.trim() ? rec.outbound.trim() : 'direct')
+
+      resultRules.push({
+        name: ruleName.slice(0, 64),
+        order,
+        enabled: typeof rec.enabled === 'boolean' ? rec.enabled : true,
+        inbounds: toStringArray(rec.inbounds),
+        domains: toStringArray(rec.domains),
+        ips: toStringArray(rec.ips),
+        source_ips: toStringArray(rec.source_ips),
+        source_ports: typeof rec.source_ports === 'string' && rec.source_ports.trim() ? rec.source_ports.trim() : null,
+        users: toStringArray(rec.users),
+        protocols: toStringArray(rec.protocols).filter(p => SUPPORTED_SNIFF_PROTOCOLS.has(p.toLowerCase())).map(p => p.toLowerCase()),
+        port_min: typeof rec.port_min === 'number' ? rec.port_min : null,
+        port_max: typeof rec.port_max === 'number' ? rec.port_max : null,
+        network: net,
+        outbound: outboundVal,
+        balancer_tag: balancerTagVal,
+      })
+    }
+  }
+
+  return { rules: resultRules, error: null }
+}
+
+const importPreview = computed(() => parseImportedRules(importJsonText.value))
+
+function onImportFileSelected(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file) return
+  const reader = new FileReader()
+  reader.addEventListener('load', () => {
+    importJsonText.value = typeof reader.result === 'string' ? reader.result : ''
+  })
+  reader.readAsText(file)
+  if (input) input.value = ''
+}
+
+async function handleConfirmImport() {
+  const { rules, error } = importPreview.value
+  if (error || rules.length === 0) {
+    toast.warning(error || t('traffic.routing.importErrEmpty'))
+    return
+  }
+  const edits: CatalogueEdit[] = rules.map(rule => ({
+    kind: 'rule',
+    id: null,
+    value: rule,
+  }))
+  const res = await commitEdits(edits)
+  if (res) {
+    importModalOpen.value = false
+    importJsonText.value = ''
+  }
+}
+
 // Route simulator state
 const selectedInbound = ref('')
 const customInbound = ref('')
 const domain = ref('example.com')
 const ip = ref('')
 const port = ref('443')
+const sourceIp = ref('')
+const sourcePort = ref('')
+const simUser = ref('')
 const network = ref<Network>('tcp')
 const simBusy = ref(false)
 const result = ref<RoutingMatchResponse | null>(null)
@@ -320,12 +560,18 @@ const resolvedResultOutbound = computed(() =>
 async function simulate() {
   simBusy.value = true
   try {
+    const parsedSourcePort = sourcePort.value.trim()
+      ? Number.parseInt(sourcePort.value.trim(), 10)
+      : null
     result.value = await matchRoute({
       inbound: resolvedSimInbound.value || simulatorInboundOptions.value[0]?.value || '',
       domain: domain.value.trim(),
       ip: ip.value.trim(),
       port: Number.parseInt(port.value, 10) || 443,
       network: network.value,
+      source_ip: sourceIp.value.trim() || undefined,
+      source_port: parsedSourcePort !== null && Number.isFinite(parsedSourcePort) ? parsedSourcePort : null,
+      user: simUser.value.trim() || undefined,
     })
   } catch (err) {
     reportApiErrorToast(err)
@@ -353,6 +599,22 @@ async function simulateFromRule(row: RuleRow) {
     ip.value = r.ips[0]!.split('/')[0] ?? ''
   } else {
     ip.value = ''
+  }
+  if ((r.source_ips?.length ?? 0) > 0) {
+    sourceIp.value = r.source_ips![0]!.split('/')[0] ?? ''
+  } else {
+    sourceIp.value = ''
+  }
+  if (r.source_ports?.trim()) {
+    const firstPort = r.source_ports.trim().split(',')[0]?.split('-')[0]?.trim() ?? ''
+    sourcePort.value = firstPort
+  } else {
+    sourcePort.value = ''
+  }
+  if ((r.users?.length ?? 0) > 0) {
+    simUser.value = r.users![0] ?? ''
+  } else {
+    simUser.value = ''
   }
   port.value = String(r.port_min ?? 443)
   network.value = r.network ?? 'tcp'
@@ -476,9 +738,28 @@ async function simulateFromRule(row: RuleRow) {
         :description="t('traffic.routing.rulesDesc')"
       >
         <template #actions>
-          <DkButton variant="filled" size="sm" icon="plus" @click="openCreate">
-            {{ t('traffic.routing.addRule') }}
-          </DkButton>
+          <div class="nc-inline-actions">
+            <DkButton
+              variant="tonal"
+              size="sm"
+              icon="upload"
+              @click="openImportModal"
+            >
+              {{ t('traffic.routing.importJsonAction') }}
+            </DkButton>
+            <DkButton
+              variant="tonal"
+              size="sm"
+              icon="download"
+              :disabled="orderedRules.length === 0"
+              @click="exportRulesJson"
+            >
+              {{ t('traffic.routing.exportJsonAction') }}
+            </DkButton>
+            <DkButton variant="filled" size="sm" icon="plus" @click="openCreate">
+              {{ t('traffic.routing.addRule') }}
+            </DkButton>
+          </div>
         </template>
 
         <DkDataTable
@@ -534,12 +815,17 @@ async function simulateFromRule(row: RuleRow) {
           </template>
 
           <template #cell-outbound="{ row }">
-            <DkBadge
-              :tone="resolveOutboundName(row.rule.outbound, upstreamsMap).tone"
-              size="sm"
-            >
-              {{ resolveOutboundName(row.rule.outbound, upstreamsMap).label }}
-            </DkBadge>
+            <div class="nc-inline-actions">
+              <DkBadge
+                :tone="resolveOutboundName(row.rule.balancer_tag || row.rule.outbound, upstreamsMap).tone"
+                size="sm"
+              >
+                {{ resolveOutboundName(row.rule.balancer_tag || row.rule.outbound, upstreamsMap).label }}
+              </DkBadge>
+              <DkBadge v-if="row.rule.balancer_tag" tone="info" size="sm">
+                {{ t('traffic.routing.balancerBadge') }}
+              </DkBadge>
+            </div>
           </template>
 
           <template #cell-enabled="{ row }">
@@ -642,6 +928,22 @@ async function simulateFromRule(row: RuleRow) {
           <DkField v-model="domain" :label="t('traffic.routing.domain')" />
           <DkField v-model="ip" :label="t('traffic.routing.ip')" />
           <DkField v-model="port" type="number" :label="t('traffic.routing.port')" />
+          <DkField
+            v-model="sourceIp"
+            :label="t('traffic.routing.sourceIp')"
+            placeholder="10.0.0.1"
+          />
+          <DkField
+            v-model="sourcePort"
+            type="number"
+            :label="t('traffic.routing.sourcePort')"
+            placeholder="15000"
+          />
+          <DkField
+            v-model="simUser"
+            :label="t('traffic.routing.user')"
+            placeholder="alice@example.com"
+          />
         </DkGrid>
         <div class="nc-route-actions">
           <DkSegmentedControl
@@ -680,6 +982,72 @@ async function simulateFromRule(row: RuleRow) {
       :on-dry-run="runDryRun"
       :on-commit="commitEdits"
     />
+
+    <DkDialog
+      :open="importModalOpen"
+      :title="t('traffic.routing.importModalTitle')"
+      :description="t('traffic.routing.importModalDesc')"
+      size="lg"
+      @update:open="v => { importModalOpen = v }"
+    >
+      <div class="nc-import-dialog">
+        <div class="nc-import-dialog__file">
+          <input
+            ref="importFileInput"
+            type="file"
+            accept=".json,application/json"
+            class="nc-sr-file-input"
+            @change="onImportFileSelected"
+          >
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="file-up"
+            @click="importFileInput?.click()"
+          >
+            {{ t('traffic.routing.importChooseFile') }}
+          </DkButton>
+          <DkText variant="caption" tone="muted">
+            {{ t('traffic.routing.importFormatHint') }}
+          </DkText>
+        </div>
+
+        <DkField
+          v-model="importJsonText"
+          type="textarea"
+          :rows="10"
+          :label="t('traffic.routing.importJsonLabel')"
+          :placeholder="t('traffic.routing.importJsonPlaceholder')"
+        />
+
+        <DkBanner
+          v-if="importPreview.error"
+          tone="danger"
+          :title="importPreview.error"
+        />
+        <DkBanner
+          v-else-if="importPreview.rules.length > 0"
+          tone="success"
+          :title="t('traffic.routing.importReadyTitle', { count: importPreview.rules.length })"
+          :description="t('traffic.routing.importReadyDesc')"
+        />
+      </div>
+
+      <template #footer>
+        <DkButton variant="text" :disabled="committing" @click="importModalOpen = false">
+          {{ t('traffic.common.cancel') }}
+        </DkButton>
+        <DkButton
+          variant="filled"
+          icon="check"
+          :loading="committing"
+          :disabled="Boolean(importPreview.error) || importPreview.rules.length === 0"
+          @click="handleConfirmImport"
+        >
+          {{ t('traffic.routing.importApplyAction') }}
+        </DkButton>
+      </template>
+    </DkDialog>
 
     <DkConfirmDangerDialog
       :open="Boolean(deleteTarget)"
@@ -729,6 +1097,7 @@ async function simulateFromRule(row: RuleRow) {
 
 .nc-inline-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -805,15 +1174,32 @@ async function simulateFromRule(row: RuleRow) {
 .nc-route-actions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: space-between;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  margin-top: 6px;
+  margin-top: 12px;
 }
 
 .nc-sim-result {
-  margin-top: 12px;
+  margin-top: 14px;
   padding-top: 12px;
   border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.nc-import-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.nc-import-dialog__file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.nc-sr-file-input {
+  display: none;
 }
 </style>

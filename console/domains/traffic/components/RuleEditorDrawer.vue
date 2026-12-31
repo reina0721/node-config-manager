@@ -2,6 +2,7 @@
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkBadge,
+  DkBanner,
   DkButton,
   DkCheckbox,
   DkDrawer,
@@ -25,7 +26,11 @@ import type {
   Rule,
   Upstream,
 } from '../api/trafficApi.ts'
-import { upstreamOutboundTag } from '../composables/useTrafficCatalogue.ts'
+import {
+  isPoolProtocol,
+  upstreamBalancerTag,
+  upstreamOutboundTag,
+} from '../composables/useTrafficCatalogue.ts'
 
 const props = defineProps<{
   open: boolean
@@ -49,20 +54,32 @@ const toast = useToast()
 
 const PROTOCOL_CHOICES = ['bittorrent', 'http', 'tls', 'quic'] as const
 
+type TargetMode = 'outbound' | 'balancer'
+
 const name = ref('')
 const order = ref('10')
 const enabled = ref(true)
+const targetMode = ref<TargetMode>('outbound')
 const outbound = ref('direct')
+const balancerTag = ref('')
 const selectedInbounds = ref<string[]>([])
 const selectedProtocols = ref<string[]>([])
 const domainsText = ref('')
 const ipsText = ref('')
+const sourceIpsText = ref('')
+const sourcePorts = ref('')
+const usersText = ref('')
 const portMin = ref('')
 const portMax = ref('')
 const network = ref<'any' | Network>('any')
 const dryRunResult = ref<CatalogueCommitResponse | null>(null)
 
 const isEditing = computed(() => Boolean(props.editingId))
+
+const targetModeOptions = computed<DkSegmentOption[]>(() => [
+  { value: 'outbound', label: t('traffic.routing.drawer.targetModeOutbound') },
+  { value: 'balancer', label: t('traffic.routing.drawer.targetModeBalancer') },
+])
 
 const networkOptions = computed<DkSegmentOption[]>(() => [
   { value: 'any', label: t('traffic.routing.drawer.networkAny') },
@@ -96,7 +113,22 @@ const outboundOptions = computed<DkSelectOption[]>(() => {
     }
   }
   for (const [id, up] of Object.entries(props.upstreams)) {
+    if (isPoolProtocol(up.protocol)) continue
     const tag = upstreamOutboundTag(id)
+    const suffix = up.enabled ? '' : ` (${t('traffic.common.disabled')})`
+    opts.push({
+      value: tag,
+      label: `${up.name} [${up.protocol}]${suffix}`,
+    })
+  }
+  return opts
+})
+
+const balancerOptions = computed<DkSelectOption[]>(() => {
+  const opts: DkSelectOption[] = []
+  for (const [id, up] of Object.entries(props.upstreams)) {
+    if (!isPoolProtocol(up.protocol)) continue
+    const tag = upstreamBalancerTag(id)
     const suffix = up.enabled ? '' : ` (${t('traffic.common.disabled')})`
     opts.push({
       value: tag,
@@ -116,11 +148,22 @@ watch(
       name.value = init.name
       order.value = String(init.order)
       enabled.value = init.enabled
-      outbound.value = init.outbound
+      if (init.balancer_tag && init.balancer_tag.trim()) {
+        targetMode.value = 'balancer'
+        balancerTag.value = init.balancer_tag.trim()
+        outbound.value = 'direct'
+      } else {
+        targetMode.value = 'outbound'
+        outbound.value = init.outbound || 'direct'
+        balancerTag.value = balancerOptions.value[0]?.value ?? ''
+      }
       selectedInbounds.value = [...init.inbounds]
       selectedProtocols.value = [...(init.protocols ?? [])]
       domainsText.value = init.domains.join('\n')
       ipsText.value = init.ips.join('\n')
+      sourceIpsText.value = (init.source_ips ?? []).join('\n')
+      sourcePorts.value = init.source_ports ?? ''
+      usersText.value = (init.users ?? []).join('\n')
       portMin.value = init.port_min != null ? String(init.port_min) : ''
       portMax.value = init.port_max != null ? String(init.port_max) : ''
       network.value = init.network ?? 'any'
@@ -128,11 +171,16 @@ watch(
       name.value = ''
       order.value = String(props.nextOrder)
       enabled.value = true
+      targetMode.value = 'outbound'
       outbound.value = 'direct'
+      balancerTag.value = balancerOptions.value[0]?.value ?? ''
       selectedInbounds.value = []
       selectedProtocols.value = []
       domainsText.value = ''
       ipsText.value = ''
+      sourceIpsText.value = ''
+      sourcePorts.value = ''
+      usersText.value = ''
       portMin.value = ''
       portMax.value = ''
       network.value = 'any'
@@ -141,9 +189,36 @@ watch(
   { immediate: true },
 )
 
-watch([name, order, enabled, outbound, selectedInbounds, selectedProtocols, domainsText, ipsText, portMin, portMax, network], () => {
-  dryRunResult.value = null
-}, { deep: true })
+watch(targetMode, (nextMode) => {
+  if (nextMode === 'balancer' && !balancerTag.value && balancerOptions.value.length > 0) {
+    balancerTag.value = balancerOptions.value[0]!.value
+  }
+})
+
+watch(
+  [
+    name,
+    order,
+    enabled,
+    targetMode,
+    outbound,
+    balancerTag,
+    selectedInbounds,
+    selectedProtocols,
+    domainsText,
+    ipsText,
+    sourceIpsText,
+    sourcePorts,
+    usersText,
+    portMin,
+    portMax,
+    network,
+  ],
+  () => {
+    dryRunResult.value = null
+  },
+  { deep: true },
+)
 
 function toggleInbound(id: string, checked: boolean) {
   if (checked) {
@@ -194,6 +269,12 @@ function buildEditPayload(): CatalogueEdit | null {
     return null
   }
 
+  if (targetMode.value === 'balancer' && !balancerTag.value.trim()) {
+    toast.warning(t('traffic.routing.drawer.errBalancerRequired'))
+    return null
+  }
+
+  const trimmedSourcePorts = sourcePorts.value.trim()
   return {
     kind: 'rule',
     id: props.editingId ?? null,
@@ -204,11 +285,15 @@ function buildEditPayload(): CatalogueEdit | null {
       inbounds: selectedInbounds.value,
       domains: parseList(domainsText.value),
       ips: parseList(ipsText.value),
+      source_ips: parseList(sourceIpsText.value),
+      source_ports: trimmedSourcePorts || null,
+      users: parseList(usersText.value),
       protocols: selectedProtocols.value,
       port_min: pMin,
       port_max: pMax,
       network: network.value === 'any' ? null : network.value,
-      outbound: outbound.value,
+      outbound: targetMode.value === 'outbound' ? outbound.value : '',
+      balancer_tag: targetMode.value === 'balancer' ? balancerTag.value.trim() : null,
     },
   }
 }
@@ -260,11 +345,34 @@ async function handleCommit() {
         />
       </DkGrid>
 
+      <DkSegmentedControl
+        :model-value="targetMode"
+        name="rule-target-mode"
+        :label="t('traffic.routing.drawer.targetModeLabel')"
+        :options="targetModeOptions"
+        @update:model-value="v => { targetMode = v as TargetMode }"
+      />
+
       <DkSelect
+        v-if="targetMode === 'outbound'"
         v-model="outbound"
         :label="t('traffic.routing.drawer.outboundLabel')"
         :options="outboundOptions"
       />
+      <template v-else>
+        <DkSelect
+          v-if="balancerOptions.length > 0"
+          v-model="balancerTag"
+          :label="t('traffic.routing.drawer.balancerLabel')"
+          :options="balancerOptions"
+        />
+        <DkBanner
+          v-else
+          tone="info"
+          :title="t('traffic.routing.drawer.noBalancerTitle')"
+          :description="t('traffic.routing.drawer.noBalancerDesc')"
+        />
+      </template>
 
       <!-- INBOUNDS MULTI-SELECT -->
       <div class="nc-matcher-section">
@@ -320,6 +428,30 @@ async function handleCommit() {
           placeholder="65535"
         />
       </DkGrid>
+
+      <!-- SOURCE & USER MATCHERS -->
+      <DkGrid :cols="2" gap="md">
+        <DkField
+          v-model="sourceIpsText"
+          type="textarea"
+          :rows="2"
+          :label="t('traffic.routing.drawer.sourceIpsLabel')"
+          :placeholder="t('traffic.routing.drawer.sourceIpsPlaceholder')"
+        />
+        <DkField
+          v-model="usersText"
+          type="textarea"
+          :rows="2"
+          :label="t('traffic.routing.drawer.usersLabel')"
+          :placeholder="t('traffic.routing.drawer.usersPlaceholder')"
+        />
+      </DkGrid>
+
+      <DkField
+        v-model="sourcePorts"
+        :label="t('traffic.routing.drawer.sourcePortsLabel')"
+        :placeholder="t('traffic.routing.drawer.sourcePortsPlaceholder')"
+      />
 
       <!-- PROTOCOL MATCHERS -->
       <div class="nc-matcher-section">

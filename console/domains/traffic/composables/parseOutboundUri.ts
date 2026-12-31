@@ -19,7 +19,22 @@ export interface ParsedOutboundStream {
   alpn: string
   reality_public_key: string
   reality_short_id: string
+  reality_spider_x: string
+  reality_mldsa65_verify: string
+  pinned_peer_cert_sha256: string
+  verify_peer_cert_by_name: string
   allow_insecure: boolean
+}
+
+export interface ParsedOutboundWireguard {
+  local_addresses: string[]
+  peer_public_key: string
+  allowed_ips: string[]
+  mtu: number | null
+  reserved: number[] | null
+  keep_alive: number | null
+  no_kernel_tun: boolean
+  pre_shared_key: string
 }
 
 export interface ParsedOutboundUri {
@@ -29,6 +44,9 @@ export interface ParsedOutboundUri {
   port: number
   serverName: string
   credential: string
+  username?: string
+  password?: string
+  wireguard?: ParsedOutboundWireguard
   stream: ParsedOutboundStream
 }
 
@@ -44,6 +62,10 @@ function emptyStream(): ParsedOutboundStream {
     alpn: '',
     reality_public_key: '',
     reality_short_id: '',
+    reality_spider_x: '',
+    reality_mldsa65_verify: '',
+    pinned_peer_cert_sha256: '',
+    verify_peer_cert_by_name: '',
     allow_insecure: false,
   }
 }
@@ -121,6 +143,19 @@ function parsePort(raw: string | number | undefined, fallback: number): number {
   return fallback
 }
 
+function getParamCI(params: URLSearchParams, ...names: string[]): string {
+  const lowerMap = new Map<string, string>()
+  for (const [k, v] of params.entries()) {
+    const lk = k.toLowerCase()
+    if (!lowerMap.has(lk)) lowerMap.set(lk, v)
+  }
+  for (const name of names) {
+    const val = lowerMap.get(name.toLowerCase())
+    if (val !== undefined && val !== '') return val
+  }
+  return ''
+}
+
 function parseVlessOrTrojan(raw: string, protocol: 'vless' | 'trojan'): ParsedOutboundUri | null {
   let url: URL
   try {
@@ -154,6 +189,10 @@ function parseVlessOrTrojan(raw: string, protocol: 'vless' | 'trojan'): ParsedOu
     alpn: params.get('alpn') || '',
     reality_public_key: params.get('pbk') || '',
     reality_short_id: params.get('sid') || '',
+    reality_spider_x: params.get('spx') || '',
+    reality_mldsa65_verify: params.get('pqv') || '',
+    pinned_peer_cert_sha256: params.get('pcs') || '',
+    verify_peer_cert_by_name: params.get('vcn') || '',
     allow_insecure: parseBoolParam(params.get('allowInsecure') ?? params.get('insecure')),
   }
 
@@ -329,8 +368,143 @@ function parseHysteria2(raw: string): ParsedOutboundUri | null {
     stream: {
       ...emptyStream(),
       alpn: params.get('alpn') || '',
+      pinned_peer_cert_sha256: params.get('pcs') || '',
+      verify_peer_cert_by_name: params.get('vcn') || '',
       allow_insecure: parseBoolParam(params.get('insecure') ?? params.get('allowInsecure')),
     },
+  }
+}
+
+function parseSocksOrHttps(
+  raw: string,
+  protocol: 'socks5' | 'socks5-tls' | 'https-connect',
+): ParsedOutboundUri | null {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    return null
+  }
+  const address = stripIpv6Brackets(url.hostname.trim())
+  if (!address) return null
+
+  const defaultPort = protocol === 'https-connect' ? 443 : 1080
+  const port = parsePort(url.port, defaultPort)
+  const name = safeDecodeURIComponent(url.hash.replace(/^#/, '')).trim()
+  const params = url.searchParams
+
+  let username = safeDecodeURIComponent(url.username)
+  let password = safeDecodeURIComponent(url.password)
+  if (username && !password && protocol !== 'https-connect') {
+    try {
+      const decoded = decodeBase64Utf8(url.username)
+      const colonIdx = decoded.indexOf(':')
+      if (colonIdx > 0 && /^[\x20-\x7E]+$/.test(decoded)) {
+        username = decoded.slice(0, colonIdx)
+        password = decoded.slice(colonIdx + 1)
+      }
+    } catch {
+      // Keep literal username
+    }
+  }
+
+  const usesTls = protocol === 'socks5-tls' || protocol === 'https-connect'
+  const serverName = usesTls ? (params.get('sni') || address) : ''
+
+  return {
+    name,
+    protocol,
+    address,
+    port,
+    serverName,
+    credential: '',
+    username,
+    password,
+    stream: {
+      ...emptyStream(),
+      fingerprint: usesTls ? (params.get('fp') || '') : '',
+      alpn: usesTls ? (params.get('alpn') || '') : '',
+      pinned_peer_cert_sha256: usesTls ? (params.get('pcs') || '') : '',
+      verify_peer_cert_by_name: usesTls ? (params.get('vcn') || '') : '',
+      allow_insecure: usesTls
+        ? parseBoolParam(params.get('allowInsecure') ?? params.get('insecure'))
+        : false,
+    },
+  }
+}
+
+function parseWireguard(raw: string): ParsedOutboundUri | null {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    return null
+  }
+  const address = stripIpv6Brackets(url.hostname.trim())
+  if (!address) return null
+
+  const port = parsePort(url.port, 51820)
+  const secretKey = safeDecodeURIComponent(url.username).trim()
+  const name = safeDecodeURIComponent(url.hash.replace(/^#/, '')).trim()
+  const params = url.searchParams
+
+  const peerPublicKey = getParamCI(params, 'publickey', 'pbk', 'peer_public_key').trim()
+  const localAddressesRaw = getParamCI(params, 'address', 'addresses', 'localaddress', 'local_addresses')
+  const local_addresses = localAddressesRaw
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
+
+  const allowedIpsRaw = getParamCI(params, 'allowedips', 'allowed_ips')
+  const allowed_ips = allowedIpsRaw
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
+
+  const mtuRaw = getParamCI(params, 'mtu')
+  const mtuNum = mtuRaw ? Number.parseInt(mtuRaw, 10) : Number.NaN
+  const mtu = Number.isFinite(mtuNum) && mtuNum >= 576 && mtuNum <= 9000 ? mtuNum : null
+
+  const reservedRaw = getParamCI(params, 'reserved')
+  let reserved: number[] | null = null
+  if (reservedRaw) {
+    const parts = reservedRaw
+      .split(',')
+      .map(s => Number.parseInt(s.trim(), 10))
+      .filter(n => Number.isFinite(n) && n >= 0 && n <= 255)
+    if (parts.length === 3) {
+      reserved = parts
+    }
+  }
+
+  const keepAliveRaw = getParamCI(params, 'keepalive', 'keep_alive')
+  const keepAliveNum = keepAliveRaw ? Number.parseInt(keepAliveRaw, 10) : Number.NaN
+  const keep_alive = Number.isFinite(keepAliveNum) && keepAliveNum >= 0 && keepAliveNum <= 65535
+    ? keepAliveNum
+    : null
+
+  const noKernelTunRaw = getParamCI(params, 'nokerneltun', 'no_kernel_tun')
+  const no_kernel_tun = noKernelTunRaw ? parseBoolParam(noKernelTunRaw) : true
+  const pre_shared_key = getParamCI(params, 'presharedkey', 'psk', 'pre_shared_key').trim()
+
+  return {
+    name,
+    protocol: 'wireguard',
+    address,
+    port,
+    serverName: '',
+    credential: secretKey,
+    wireguard: {
+      local_addresses,
+      peer_public_key: peerPublicKey,
+      allowed_ips,
+      mtu,
+      reserved,
+      keep_alive,
+      no_kernel_tun,
+      pre_shared_key,
+    },
+    stream: emptyStream(),
   }
 }
 
@@ -343,6 +517,10 @@ export function parseOutboundUri(rawInput: string): ParsedOutboundUri | null {
   if (lower.startsWith('vmess://')) return parseVmess(trimmed)
   if (lower.startsWith('ss://')) return parseShadowsocks(trimmed)
   if (lower.startsWith('hy2://') || lower.startsWith('hysteria2://')) return parseHysteria2(trimmed)
+  if (lower.startsWith('socks5://')) return parseSocksOrHttps(trimmed, 'socks5')
+  if (lower.startsWith('socks5s://')) return parseSocksOrHttps(trimmed, 'socks5-tls')
+  if (lower.startsWith('https://')) return parseSocksOrHttps(trimmed, 'https-connect')
+  if (lower.startsWith('wireguard://')) return parseWireguard(trimmed)
   return null
 }
 
@@ -358,6 +536,10 @@ export function hasNonDefaultStream(stream: ParsedOutboundStream): boolean {
     || stream.alpn
     || stream.reality_public_key
     || stream.reality_short_id
+    || stream.reality_spider_x
+    || stream.reality_mldsa65_verify
+    || stream.pinned_peer_cert_sha256
+    || stream.verify_peer_cert_by_name
     || stream.allow_insecure,
   )
 }
