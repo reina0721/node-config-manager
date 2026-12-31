@@ -10,6 +10,8 @@ export type ProxyAccountSummary = ApiSchemas['ProxyAccountSummary']
 export type ProxyDeviceSummary = ApiSchemas['ProxyDeviceSummary']
 export type ProxyAccessActionRequest = ApiSchemas['ProxyAccessActionRequest']
 export type ProxyAccessActionResponse = ApiSchemas['ProxyAccessActionResponse']
+export type ProxyAccessExportData = ApiSchemas['ProxyAccessExportData']
+export type ProxyAccessExportResponse = ApiSchemas['ProxyAccessExportResponse']
 export type DeviceLinksResponse = ApiSchemas['DeviceLinksResponse']
 export type DeviceProfileResponse = ApiSchemas['DeviceProfileResponse']
 export type ShareStatusResponse = ApiSchemas['ShareStatusResponse']
@@ -105,6 +107,10 @@ export function fetchProxyAccess(): Promise<ProxyAccessResponse> {
 
 export function runProxyAccessAction(req: ProxyAccessActionRequest): Promise<ProxyAccessActionResponse> {
   return useApiClient().post<ProxyAccessActionResponse>('/proxy-access', req)
+}
+
+export function fetchProxyAccessExport(): Promise<ProxyAccessExportResponse> {
+  return useApiClient().get<ProxyAccessExportResponse>('/proxy-access/export', { noDedup: true })
 }
 
 export function fetchDeviceLinks(deviceId: string): Promise<DeviceLinksResponse> {
