@@ -135,16 +135,16 @@ async function runCommitEdits(edits: EdgeEdit[]): Promise<boolean> {
   }
 }
 
-// Tab 1: Sites table & editor drawer (1280px/1440px-safe budget <= 748px; sticky right actions)
+// Tab 1: Sites table & editor drawer (non-occluding horizontal scroll; unclipped badges)
 const siteColumns = computed<DkTableColumn<EdgeSite>[]>(() => [
-  { key: 'name', label: t('config.nginx.sites.colName'), minWidth: '110px' },
-  { key: 'hostnames', label: t('config.nginx.sites.colHostnames'), minWidth: '126px' },
-  { key: 'kind', label: t('config.nginx.sites.colKind'), width: '76px' },
-  { key: 'cert', label: t('config.nginx.sites.colCert'), width: '74px' },
-  { key: 'locations', label: t('config.nginx.sites.colLocations'), width: '74px' },
-  { key: 'shared', label: t('config.nginx.sites.colShared'), width: '76px' },
-  { key: 'enabled', label: t('config.nginx.sites.colEnabled'), width: '56px' },
-  { key: 'actions', label: t('config.nginx.sites.colActions'), width: '132px', align: 'right' },
+  { key: 'name', label: t('config.nginx.sites.colName'), minWidth: '136px' },
+  { key: 'hostnames', label: t('config.nginx.sites.colHostnames'), minWidth: '160px' },
+  { key: 'kind', label: t('config.nginx.sites.colKind'), width: '148px' },
+  { key: 'cert', label: t('config.nginx.sites.colCert'), width: '92px' },
+  { key: 'locations', label: t('config.nginx.sites.colLocations'), width: '84px' },
+  { key: 'shared', label: t('config.nginx.sites.colShared'), width: '88px' },
+  { key: 'enabled', label: t('config.nginx.sites.colEnabled'), width: '68px', align: 'center' },
+  { key: 'actions', label: t('config.nginx.sites.colActions'), width: '152px', align: 'right', sticky: 'none' },
 ])
 
 const drawerOpen = ref(false)
@@ -938,6 +938,8 @@ function refreshAll() {
   align-items: center;
   justify-content: flex-end;
   gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .nc-conflict-stack {

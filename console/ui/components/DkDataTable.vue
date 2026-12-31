@@ -38,13 +38,14 @@ export interface DkTableColumn<TRow = Record<string, unknown>> {
   width?: string
   minWidth?: string
   align?: 'left' | 'right' | 'center'
-  sticky?: 'left' | 'right'
+  sticky?: 'left' | 'right' | 'none'
   sortable?: boolean
   skeleton?: DkColumnSkeletonKind
   accessor?: (row: TRow) => unknown
 }
 
 function resolveColumnSticky<TRow>(col: DkTableColumn<TRow>): 'left' | 'right' | undefined {
+  if (col.sticky === 'none') return undefined
   if (col.sticky) return col.sticky
   if (col.key === 'actions') return 'right'
   return undefined

@@ -52,6 +52,7 @@ const busy = ref(false)
 const dryRunResult = ref<CatalogueCommitResponse | null>(null)
 
 // Form state
+const node = ref('local')
 const remark = ref('')
 const description = ref('')
 const inbound = ref('')
@@ -222,6 +223,7 @@ function resetFromProps() {
   dryRunResult.value = null
   const h = props.initialHost
   if (h) {
+    node.value = h.node || 'local'
     remark.value = h.remark
     description.value = h.description ?? ''
     inbound.value = h.inbound
@@ -261,6 +263,7 @@ function resetFromProps() {
     0,
   )
   const firstTarget = targetInbounds.value[0]
+  node.value = 'local'
   remark.value = ''
   description.value = ''
   inbound.value = firstTarget?.id ?? ''
@@ -347,7 +350,7 @@ function buildPayload(): Host {
   const effSec = effectiveSecurity.value
 
   return {
-    node: props.initialHost?.node ?? 'local',
+    node: node.value.trim() || 'local',
     remark: remark.value.trim(),
     description: description.value.trim(),
     inbound: inbound.value,
@@ -438,11 +441,19 @@ async function runSubmit(dryRun: boolean) {
             :options="inboundOptions"
           />
         </div>
-        <DkField
-          v-model="description"
-          :label="t('access.hosts.descriptionLabel')"
-          :placeholder="t('access.hosts.descriptionPlaceholder')"
-        />
+        <div class="nc-grid-2">
+          <DkField
+            v-model="description"
+            :label="t('access.hosts.descriptionLabel')"
+            :placeholder="t('access.hosts.descriptionPlaceholder')"
+          />
+          <DkField
+            v-model="node"
+            :label="t('access.hosts.nodeLabel')"
+            placeholder="local"
+            :supporting-text="t('access.hosts.nodeHint')"
+          />
+        </div>
         <div class="nc-grid-3">
           <DkField v-model="order" type="number" :label="t('access.hosts.orderLabel')" />
           <DkField

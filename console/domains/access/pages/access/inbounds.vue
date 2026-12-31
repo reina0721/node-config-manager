@@ -424,14 +424,14 @@ const tableRows = computed<UnifiedInboundTableRow[]>(() => {
   return out
 })
 
-// Clean 1280px/1440px-safe column budget (total <= 690px with checkbox; sticky right actions)
+// Non-overlapping column widths with generous traffic+reset room
 const columns = computed<DkTableColumn<UnifiedInboundTableRow>[]>(() => [
-  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '52px' },
-  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '148px' },
-  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '120px' },
-  { key: 'clients', label: t('access.inbounds.colClients'), width: '76px' },
-  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '140px' },
-  { key: 'actions', label: t('access.inbounds.colActions'), width: '92px', align: 'right' },
+  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '58px', align: 'center' },
+  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '164px' },
+  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '132px' },
+  { key: 'clients', label: t('access.inbounds.colClients'), width: '88px' },
+  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '212px', minWidth: '212px' },
+  { key: 'actions', label: t('access.inbounds.colActions'), width: '92px', align: 'right', sticky: 'none' },
 ])
 
 function isExpanded(inboundId: string): boolean {
@@ -1215,7 +1215,9 @@ function securityLabel(sec: Security): string {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  width: 100%;
   min-width: 0;
+  white-space: nowrap;
 }
 .nc-mono {
   font-family: var(--dk-font-mono);

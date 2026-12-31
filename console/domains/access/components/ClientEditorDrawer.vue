@@ -38,6 +38,7 @@ export interface ClientEditorSubmitPayload {
   disabled: boolean
   device_limit: number
   password?: string
+  protocol_password?: string
   uuid: string
   sub_id?: string
   rotate_sub_id?: boolean
@@ -354,6 +355,9 @@ function onSubmit() {
   } else {
     if (authMode.value === 'device_claim') {
       payload.password = portalPassword.value
+      if (clientPassword.value.trim()) {
+        payload.protocol_password = clientPassword.value.trim()
+      }
     } else if (clientPassword.value.trim()) {
       payload.password = clientPassword.value.trim()
     }

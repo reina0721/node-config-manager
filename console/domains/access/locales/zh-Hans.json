@@ -126,6 +126,8 @@
       "sectionTransport": "传输与客户端选项",
       "remarkLabel": "备注名称",
       "remarkPlaceholder": "例如：cloudflare-cdn-h3",
+      "nodeLabel": "所属节点标识",
+      "nodeHint": "目标节点名称（默认 local）",
       "descriptionLabel": "说明备注",
       "descriptionPlaceholder": "可选：记录线路用途或运营商",
       "inboundLabel": "目标入站",

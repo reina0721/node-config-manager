@@ -208,14 +208,14 @@ function clearFilters() {
   statusFilter.value = ''
 }
 
-// 1280px- and 1440px-safe column layout (total <= 704px -> zero horizontal overflow; sticky right actions)
+// Clean column layout with crisp single-row order controls and unclipped stack badges
 const columns = computed<DkTableColumn<HostRow>[]>(() => [
-  { key: 'order', label: t('access.hosts.colOrder'), width: '70px' },
-  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '104px' },
-  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '130px' },
-  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '148px' },
-  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '54px' },
-  { key: 'actions', label: t('access.hosts.colActions'), width: '136px', align: 'right' },
+  { key: 'order', label: t('access.hosts.colOrder'), width: '108px' },
+  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '124px' },
+  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '168px' },
+  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '196px' },
+  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '60px', align: 'center' },
+  { key: 'actions', label: t('access.hosts.colActions'), width: '148px', align: 'right', sticky: 'none' },
 ])
 
 function openCreate() {
@@ -553,7 +553,7 @@ function securityLabel(sec: Security): string {
       >
         <template #cell-order="{ row, index }">
           <div class="nc-order-cell">
-            <span class="nc-mono">#{{ row.host.order ?? (index + 1) * 10 }}</span>
+            <span class="nc-mono nc-order-num">#{{ row.host.order ?? (index + 1) * 10 }}</span>
             <div class="nc-order-btns">
               <DkIconButton
                 size="sm"
@@ -826,13 +826,19 @@ function securityLabel(sec: Security): string {
   }
 }
 .nc-order-cell {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
+  white-space: nowrap;
+}
+.nc-order-num {
+  min-width: 26px;
+  flex-shrink: 0;
 }
 .nc-order-btns {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
 }
 .nc-stack-cell {
   display: flex;

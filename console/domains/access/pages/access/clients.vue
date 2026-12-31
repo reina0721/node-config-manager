@@ -290,15 +290,15 @@ const parsedImportState = computed<{
   }
 })
 
-// Compact 1280px/1440px-safe column budget (total min <= 764px; sticky right actions never clip)
+// Non-occluding column widths with clean horizontal scroll at 1015px–1440px
 const columns = computed<DkTableColumn<ClientTableRow>[]>(() => [
-  { key: 'enabled', label: t('access.clients.colEnabled'), width: '52px', align: 'center' },
-  { key: 'account', label: t('access.clients.colAccount'), minWidth: '132px' },
-  { key: 'status', label: t('access.clients.colStatus'), width: '84px' },
-  { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '148px' },
-  { key: 'expiry', label: t('access.clients.colExpiry'), width: '80px' },
-  { key: 'devices', label: t('access.clients.colDevices'), width: '96px' },
-  { key: 'actions', label: t('access.clients.colActions'), width: '148px', align: 'right' },
+  { key: 'enabled', label: t('access.clients.colEnabled'), width: '58px', align: 'center' },
+  { key: 'account', label: t('access.clients.colAccount'), minWidth: '150px' },
+  { key: 'status', label: t('access.clients.colStatus'), width: '88px' },
+  { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '164px' },
+  { key: 'expiry', label: t('access.clients.colExpiry'), width: '92px' },
+  { key: 'devices', label: t('access.clients.colDevices'), width: '124px' },
+  { key: 'actions', label: t('access.clients.colActions'), width: '176px', align: 'right', sticky: 'none' },
 ])
 
 const hasActiveClients = computed(() =>
@@ -509,6 +509,9 @@ async function onSaveAccount(form: ClientEditorSubmitPayload) {
       }
       if (form.password) {
         createPayload.password = form.password
+      }
+      if (form.protocol_password) {
+        createPayload.protocol_password = form.protocol_password
       }
       if (form.sub_id) {
         createPayload.sub_id = form.sub_id
@@ -1129,7 +1132,7 @@ async function onSubmitImportJson() {
         </template>
 
         <template #cell-devices="{ row }">
-          <div v-if="row.rowType === 'account'" class="nc-inline-row">
+          <div v-if="row.rowType === 'account'" class="nc-devices-row">
             <DkBadge
               v-if="(row.account.auth_mode ?? 'direct') === 'direct'"
               tone="info"
@@ -1691,11 +1694,20 @@ async function onSubmitImportJson() {
   gap: 4px;
   flex-wrap: wrap;
 }
+.nc-devices-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
 .nc-action-cell {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .nc-drawer-form,
 .nc-dialog-form {

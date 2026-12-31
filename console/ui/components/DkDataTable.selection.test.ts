@@ -103,6 +103,17 @@ it('applies sticky-right classes to actions columns by default and respects expl
     const cells = table.findAll('.dk-table__row .dk-table__td')
     expect(cells[0]?.classes()).toContain('dk-table__td--sticky-left')
     expect(cells[1]?.classes()).toContain('dk-table__td--sticky-right')
+
+    await table.setProps({
+      columns: [
+        { key: 'name', label: 'Name' },
+        { key: 'actions', label: 'Actions', width: '120px', align: 'right', sticky: 'none' },
+      ],
+    })
+    const updatedHeaders = table.findAll('.dk-table__th')
+    expect(updatedHeaders[1]?.classes()).not.toContain('dk-table__th--sticky-right')
+    const updatedCells = table.findAll('.dk-table__row .dk-table__td')
+    expect(updatedCells[1]?.classes()).not.toContain('dk-table__td--sticky-right')
   } finally {
     table.unmount()
     height.mockRestore()

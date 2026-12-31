@@ -126,6 +126,8 @@
       "sectionTransport": "Transport & Client Options",
       "remarkLabel": "Remark",
       "remarkPlaceholder": "e.g. cloudflare-cdn-h3",
+      "nodeLabel": "Node Identifier",
+      "nodeHint": "Target node name (defaults to local)",
       "descriptionLabel": "Description",
       "descriptionPlaceholder": "Optional notes on route or carrier",
       "inboundLabel": "Target Inbound",
