@@ -131,7 +131,7 @@ async function copyBundle() {
       t('access.shareLinks.bundleCopiedToast', { count: shareLinks.value?.links.length ?? 0 }),
     )
   } catch {
-    toast.error(t('access.common.close'))
+    toast.error(t('access.common.copyFailed'))
   }
 }
 </script>

@@ -9,6 +9,7 @@
       "saving": "正在应用...",
       "cancel": "取消",
       "close": "关闭",
+      "copyFailed": "复制到剪贴板失败",
       "edit": "编辑",
       "clone": "克隆",
       "delete": "删除",

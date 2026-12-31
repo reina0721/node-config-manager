@@ -7,32 +7,37 @@ import {
   DkButton,
   DkCheckbox,
   DkCodeBlock,
+  DkCopyable,
   DkDrawer,
   DkField,
   DkSection,
+  DkSegmentedControl,
   DkSelect,
   DkSwitch,
   DkTabs,
   DkTonalRow,
   useToast,
+  type DkSegmentOption,
   type DkSelectOption,
   type DkTabItem,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
-import type {
-  CatalogueCapabilitiesResponse,
-  CatalogueCommitResponse,
-  CatalogueOverviewResponse,
-  CatalogueTransport,
-  Host,
-  Inbound,
-  InboundStackCapability,
-  Listener,
-  Protocol,
-  Security,
-  TunnelNetwork,
-  VlessFlow,
-  XhttpMode,
+import {
+  generateCatalogueKey,
+  type CatalogueCapabilitiesResponse,
+  type CatalogueCommitResponse,
+  type CatalogueOverviewResponse,
+  type CatalogueTransport,
+  type Host,
+  type Inbound,
+  type InboundStackCapability,
+  type KeygenKind,
+  type Listener,
+  type Protocol,
+  type Security,
+  type TunnelNetwork,
+  type VlessFlow,
+  type XhttpMode,
 } from '../api/accessApi.ts'
 import { formatImpactToken, useAccessCatalogueMutations } from '../composables/useAccessCatalogue.ts'
 
@@ -107,6 +112,18 @@ const routeOnly = ref(false)
 
 // Tab 6: Advanced JSON
 const streamExtra = ref('')
+type JsonPreviewSlice = 'all' | 'settings' | 'stream' | 'sniffing'
+const jsonPreviewSlice = ref<JsonPreviewSlice>('all')
+
+// 1-Click Server Keygen state
+const keygenBusy = ref<KeygenKind | null>(null)
+const ssMethod = ref<'2022-blake3-aes-128-gcm' | '2022-blake3-aes-256-gcm' | '2022-blake3-chacha20-poly1305'>('2022-blake3-aes-128-gcm')
+const generatedVlessEnc = ref<{ encryption: string; decryption: string } | null>(null)
+const generatedUuid = ref('')
+const generatedSsPassword = ref('')
+const generatedWgKeys = ref<{ privateKey: string; publicKey: string } | null>(null)
+const generatedRealityKeys = ref<{ privateKey: string; publicKey: string } | null>(null)
+const generatedShortIds = ref<string[]>([])
 
 const SNIFFING_PROTOCOLS = ['http', 'tls', 'quic', 'fakedns'] as const
 const STREAM_EXTRA_MAX_BYTES = 4096
@@ -213,6 +230,8 @@ const needsPath = computed(() =>
 const needsFallbackParent = computed(() => listener.value === 'fallback')
 const isXhttp = computed(() => transport.value === 'xhttp')
 const isVless = computed(() => protocol.value === 'vless')
+const isShadowsocks = computed(() => protocol.value === 'shadowsocks' || protocol.value === 'shadowsocks-2022')
+const isWireguard = computed(() => protocol.value === 'wireguard' || protocol.value === 'amneziawg')
 const isTunnel = computed(() => protocol.value === 'tunnel')
 const isTun = computed(() => protocol.value === 'tun')
 const isReality = computed(() => security.value === 'reality')
@@ -220,6 +239,23 @@ const isTls = computed(() => security.value === 'tls')
 const canCreateDefaultHost = computed(() =>
   !props.inboundId && !isTunnel.value && !isTun.value,
 )
+
+const ssMethodOptions: DkSelectOption[] = [
+  { value: '2022-blake3-aes-128-gcm', label: '2022-blake3-aes-128-gcm (16B)' },
+  { value: '2022-blake3-aes-256-gcm', label: '2022-blake3-aes-256-gcm (32B)' },
+  { value: '2022-blake3-chacha20-poly1305', label: '2022-blake3-chacha20-poly1305 (32B)' },
+]
+
+const ssKeygenKind = computed<KeygenKind>(() =>
+  ssMethod.value === '2022-blake3-aes-128-gcm' ? 'ss2022_aes128' : 'ss2022_aes256',
+)
+
+const jsonSliceOptions = computed<DkSegmentOption[]>(() => [
+  { value: 'all', label: t('access.inbounds.jsonSliceAll') },
+  { value: 'settings', label: t('access.inbounds.jsonSliceSettings') },
+  { value: 'stream', label: t('access.inbounds.jsonSliceStream') },
+  { value: 'sniffing', label: t('access.inbounds.jsonSliceSniffing') },
+])
 
 const xhttpModeOptions: DkSelectOption[] = [
   { value: '', label: 'auto' },
@@ -373,6 +409,15 @@ function snapToValidCombination(prefer?: { listener?: Listener }) {
 function resetForm() {
   activeTab.value = 'basic'
   dryRunResult.value = null
+  jsonPreviewSlice.value = 'all'
+  keygenBusy.value = null
+  ssMethod.value = '2022-blake3-aes-128-gcm'
+  generatedVlessEnc.value = null
+  generatedUuid.value = ''
+  generatedSsPassword.value = ''
+  generatedWgKeys.value = null
+  generatedRealityKeys.value = null
+  generatedShortIds.value = []
 
   tunnelListen.value = '127.0.0.1'
   tunnelNetwork.value = 'tcp'
@@ -546,7 +591,108 @@ function buildPayload(): Inbound {
   }
 }
 
-const configPreviewJson = computed(() => JSON.stringify(buildPayload(), null, 2))
+const activePreviewJson = computed(() => {
+  const payload = buildPayload()
+  if (jsonPreviewSlice.value === 'settings') {
+    const slice: Record<string, unknown> = {
+      protocol: payload.protocol,
+    }
+    if (payload.flow) slice.flow = payload.flow
+    if (payload.vless_encryption !== null && payload.vless_encryption !== undefined) {
+      slice.vless_encryption = payload.vless_encryption
+    }
+    if (payload.fallback_parent) slice.fallback_parent = payload.fallback_parent
+    if (payload.tunnel) slice.tunnel = payload.tunnel
+    if (payload.tun) slice.tun = payload.tun
+    return JSON.stringify(slice, null, 2)
+  }
+  if (jsonPreviewSlice.value === 'stream') {
+    let parsedExtra: Record<string, unknown> | undefined
+    if (payload.stream_extra) {
+      try {
+        const parsed: unknown = JSON.parse(payload.stream_extra)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          parsedExtra = parsed as Record<string, unknown>
+        }
+      } catch {
+        // Ignore partial JSON while user is typing
+      }
+    }
+    const slice: Record<string, unknown> = {
+      listener: payload.listener,
+      transport: payload.transport,
+      security: payload.security,
+    }
+    if (payload.listen) slice.listen = payload.listen
+    if (payload.port) slice.port = payload.port
+    if (payload.path) slice.path = payload.path
+    if (payload.xhttp_mode) slice.xhttp_mode = payload.xhttp_mode
+    if (payload.uds_socket) slice.uds_socket = payload.uds_socket
+    if (payload.reality_target) slice.reality_target = payload.reality_target
+    if (payload.reality_server_names) slice.reality_server_names = payload.reality_server_names
+    if (payload.xver) slice.xver = payload.xver
+    if (parsedExtra) slice.stream_extra = parsedExtra
+    return JSON.stringify(slice, null, 2)
+  }
+  if (jsonPreviewSlice.value === 'sniffing') {
+    return JSON.stringify(
+      {
+        enabled: Boolean(payload.sniffing),
+        destOverride: payload.sniffing_override ?? [],
+        routeOnly: Boolean(payload.route_only),
+      },
+      null,
+      2,
+    )
+  }
+  return JSON.stringify(payload, null, 2)
+})
+
+async function runKeygen(kind: KeygenKind) {
+  keygenBusy.value = kind
+  try {
+    const res = await generateCatalogueKey({ kind })
+    if (kind === 'vless_encryption' && res.encryption && res.decryption) {
+      generatedVlessEnc.value = {
+        encryption: res.encryption,
+        decryption: res.decryption,
+      }
+      vlessEncryption.value = true
+    } else if (kind === 'uuid' && res.uuid) {
+      generatedUuid.value = res.uuid
+    } else if ((kind === 'ss2022_aes128' || kind === 'ss2022_aes256') && res.password) {
+      generatedSsPassword.value = res.password
+    } else if (kind === 'wireguard' && res.private_key && res.public_key) {
+      generatedWgKeys.value = {
+        privateKey: res.private_key,
+        publicKey: res.public_key,
+      }
+    } else if (kind === 'x25519' && res.private_key && res.public_key) {
+      generatedRealityKeys.value = {
+        privateKey: res.private_key,
+        publicKey: res.public_key,
+      }
+    } else if (kind === 'short_id' && res.short_id) {
+      if (!generatedShortIds.value.includes(res.short_id)) {
+        generatedShortIds.value = [...generatedShortIds.value, res.short_id]
+      }
+    }
+    toast.success(t('access.inbounds.keygenSuccessToast'))
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    keygenBusy.value = null
+  }
+}
+
+async function copyPreviewJson() {
+  try {
+    await navigator.clipboard.writeText(activePreviewJson.value)
+    toast.success(t('access.inbounds.jsonCopiedToast'))
+  } catch {
+    toast.error(t('access.common.copyFailed'))
+  }
+}
 
 function buildDefaultHostForInbound(inboundUuid: string, ib: Inbound): Host {
   const maxOrder = Object.values(props.overview.catalogue.hosts).reduce(
@@ -729,7 +875,95 @@ async function runSubmit(dryRun: boolean) {
             justify="between"
             :label="t('access.inbounds.vlessEncLabel')"
           />
+          <DkSection :title="t('access.inbounds.keygenSectionTitle')">
+            <div class="nc-keygen-actions">
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="sparkles"
+                :loading="keygenBusy === 'vless_encryption'"
+                :disabled="keygenBusy !== null"
+                @click="runKeygen('vless_encryption')"
+              >
+                {{ t('access.inbounds.keygenVlessEncAction') }}
+              </DkButton>
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="key"
+                :loading="keygenBusy === 'uuid'"
+                :disabled="keygenBusy !== null"
+                @click="runKeygen('uuid')"
+              >
+                {{ t('access.inbounds.keygenUuidAction') }}
+              </DkButton>
+            </div>
+            <div v-if="generatedVlessEnc" class="nc-keygen-output">
+              <DkTonalRow :label="t('access.inbounds.keygenEncryptionLabel')">
+                <DkCopyable :value="generatedVlessEnc.encryption" mono />
+              </DkTonalRow>
+              <DkTonalRow :label="t('access.inbounds.keygenDecryptionLabel')">
+                <DkCopyable :value="generatedVlessEnc.decryption" mono />
+              </DkTonalRow>
+            </div>
+            <div v-if="generatedUuid" class="nc-keygen-output">
+              <DkTonalRow :label="t('access.inbounds.keygenUuidLabel')">
+                <DkCopyable :value="generatedUuid" mono />
+              </DkTonalRow>
+            </div>
+          </DkSection>
         </template>
+
+        <DkSection v-if="isShadowsocks" :title="t('access.inbounds.keygenSectionTitle')">
+          <div class="nc-grid-2">
+            <DkSelect
+              :model-value="ssMethod"
+              :label="t('access.inbounds.keygenSsMethodLabel')"
+              :options="ssMethodOptions"
+              @update:model-value="v => { ssMethod = v as typeof ssMethod }"
+            />
+            <div class="nc-keygen-align">
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="key"
+                :loading="keygenBusy === ssKeygenKind"
+                :disabled="keygenBusy !== null"
+                @click="runKeygen(ssKeygenKind)"
+              >
+                {{ t('access.inbounds.keygenSsPasswordAction') }}
+              </DkButton>
+            </div>
+          </div>
+          <div v-if="generatedSsPassword" class="nc-keygen-output">
+            <DkTonalRow :label="t('access.inbounds.keygenPasswordLabel')">
+              <DkCopyable :value="generatedSsPassword" mono />
+            </DkTonalRow>
+          </div>
+        </DkSection>
+
+        <DkSection v-if="isWireguard" :title="t('access.inbounds.keygenSectionTitle')">
+          <div class="nc-keygen-actions">
+            <DkButton
+              variant="tonal"
+              size="sm"
+              icon="key-round"
+              :loading="keygenBusy === 'wireguard'"
+              :disabled="keygenBusy !== null"
+              @click="runKeygen('wireguard')"
+            >
+              {{ t('access.inbounds.keygenWgAction') }}
+            </DkButton>
+          </div>
+          <div v-if="generatedWgKeys" class="nc-keygen-output">
+            <DkTonalRow :label="t('access.inbounds.keygenPrivateKeyLabel')">
+              <DkCopyable :value="generatedWgKeys.privateKey" mono />
+            </DkTonalRow>
+            <DkTonalRow :label="t('access.inbounds.keygenPublicKeyLabel')">
+              <DkCopyable :value="generatedWgKeys.publicKey" mono />
+            </DkTonalRow>
+          </div>
+        </DkSection>
 
         <DkSelect
           v-if="needsFallbackParent"
@@ -840,6 +1074,52 @@ async function runSubmit(dryRun: boolean) {
           >
             <DkBadge tone="info" size="sm">{{ t('access.inbounds.pqSafeBadge') }}</DkBadge>
           </DkTonalRow>
+
+          <DkSection :title="t('access.inbounds.keygenSectionTitle')">
+            <div class="nc-keygen-actions">
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="key-round"
+                :loading="keygenBusy === 'x25519'"
+                :disabled="keygenBusy !== null"
+                @click="runKeygen('x25519')"
+              >
+                {{ t('access.inbounds.keygenX25519Action') }}
+              </DkButton>
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="sparkles"
+                :loading="keygenBusy === 'short_id'"
+                :disabled="keygenBusy !== null"
+                @click="runKeygen('short_id')"
+              >
+                {{ t('access.inbounds.keygenShortIdAction') }}
+              </DkButton>
+              <DkButton
+                v-if="generatedShortIds.length > 0"
+                variant="text"
+                size="sm"
+                @click="generatedShortIds = []"
+              >
+                {{ t('access.inbounds.keygenClearShortIds') }}
+              </DkButton>
+            </div>
+            <div v-if="generatedRealityKeys" class="nc-keygen-output">
+              <DkTonalRow :label="t('access.inbounds.keygenPrivateKeyLabel')">
+                <DkCopyable :value="generatedRealityKeys.privateKey" mono />
+              </DkTonalRow>
+              <DkTonalRow :label="t('access.inbounds.keygenPublicKeyLabel')">
+                <DkCopyable :value="generatedRealityKeys.publicKey" mono />
+              </DkTonalRow>
+            </div>
+            <div v-if="generatedShortIds.length > 0" class="nc-keygen-output">
+              <DkTonalRow :label="t('access.inbounds.keygenShortIdLabel')">
+                <DkCopyable :value="generatedShortIds.join(', ')" mono />
+              </DkTonalRow>
+            </div>
+          </DkSection>
         </template>
 
         <DkTonalRow
@@ -911,7 +1191,24 @@ async function runSubmit(dryRun: boolean) {
         />
 
         <DkSection :title="t('access.inbounds.configPreviewTitle')">
-          <DkCodeBlock :code="configPreviewJson" language="json" />
+          <div class="nc-preview-toolbar">
+            <DkSegmentedControl
+              :model-value="jsonPreviewSlice"
+              :options="jsonSliceOptions"
+              :label="t('access.inbounds.jsonSliceLabel')"
+              hide-label
+              @update:model-value="v => { jsonPreviewSlice = v as JsonPreviewSlice }"
+            />
+            <DkButton
+              variant="tonal"
+              size="sm"
+              icon="copy"
+              @click="copyPreviewJson"
+            >
+              {{ t('access.inbounds.copyJsonAction') }}
+            </DkButton>
+          </div>
+          <DkCodeBlock :code="activePreviewJson" />
         </DkSection>
       </div>
     </div>
@@ -975,6 +1272,31 @@ async function runSubmit(dryRun: boolean) {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+.nc-preview-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.nc-keygen-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.nc-keygen-align {
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: 2px;
+}
+.nc-keygen-output {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
 }
 .nc-muted {
   margin: 0;

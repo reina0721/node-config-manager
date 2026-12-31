@@ -560,7 +560,6 @@ const availableUpdateTag = computed(() =>
   gap: 8px;
   inline-size: 100%;
   min-block-size: 34px;
-  padding: 5px 10px;
   border: 1px solid color-mix(in srgb, var(--dk-sidebar-muted) 22%, transparent);
   border-radius: var(--dk-radius-pill);
   background: color-mix(in srgb, var(--dk-sidebar-muted) 8%, transparent);
@@ -570,14 +569,13 @@ const availableUpdateTag = computed(() =>
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
+.dk-sidebar__search-pill:not(.dk-nav-item--compact) {
+  padding: 5px 10px;
+}
 .dk-sidebar__search-pill:hover {
   background: var(--dk-sidebar-hover);
   color: var(--dk-sidebar-on-surface);
   border-color: color-mix(in srgb, var(--dk-sidebar-muted) 36%, transparent);
-}
-.dk-sidebar__search-pill--compact {
-  justify-content: center;
-  padding-inline: 0;
 }
 .dk-sidebar__search-text {
   flex: 1 1 auto;
