@@ -2459,6 +2459,12 @@ mod tests {
                 sniffing_override: None,
                 route_only: None,
                 stream_extra: None,
+                sniffing_metadata_only: None,
+                sniffing_domains_excluded: Vec::new(),
+                sniffing_ips_excluded: Vec::new(),
+                protocol_settings: None,
+                transport_settings: None,
+                security_settings: None,
             },
         );
         cat.inbounds.insert(
@@ -2489,6 +2495,12 @@ mod tests {
                 sniffing_override: None,
                 route_only: None,
                 stream_extra: None,
+                sniffing_metadata_only: None,
+                sniffing_domains_excluded: Vec::new(),
+                sniffing_ips_excluded: Vec::new(),
+                protocol_settings: None,
+                transport_settings: None,
+                security_settings: None,
             },
         );
 
@@ -2825,6 +2837,12 @@ mod tests {
             sniffing_override: None,
             route_only: None,
             stream_extra: None,
+            sniffing_metadata_only: None,
+            sniffing_domains_excluded: Vec::new(),
+            sniffing_ips_excluded: Vec::new(),
+            protocol_settings: None,
+            transport_settings: None,
+            security_settings: None,
         };
 
         let mut cat = Catalogue {
@@ -3350,6 +3368,12 @@ mod tests {
                 sniffing_override: None,
                 route_only: None,
                 stream_extra: None,
+                sniffing_metadata_only: None,
+                sniffing_domains_excluded: Vec::new(),
+                sniffing_ips_excluded: Vec::new(),
+                protocol_settings: None,
+                transport_settings: None,
+                security_settings: None,
             },
         );
         cat.hosts.insert(

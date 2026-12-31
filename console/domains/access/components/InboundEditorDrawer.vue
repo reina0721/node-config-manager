@@ -761,6 +761,7 @@ function buildSecretPatch(): InboundSecretPatch | null {
     reality_short_id: realitySid,
     vless_encryption_key: vlessEnc,
     wg_private_key: wgPriv,
+    mldsa65_seed: null,
   }
 }
 

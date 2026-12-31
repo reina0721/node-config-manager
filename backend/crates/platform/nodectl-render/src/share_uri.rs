@@ -1114,6 +1114,12 @@ mod tests {
             sniffing_override: None,
             route_only: None,
             stream_extra: None,
+            sniffing_metadata_only: None,
+            sniffing_domains_excluded: Vec::new(),
+            sniffing_ips_excluded: Vec::new(),
+            protocol_settings: None,
+            transport_settings: None,
+            security_settings: None,
         };
         let uid_vmess = "11111111-1111-4111-8111-111111111111".parse().unwrap();
         let uid_trojan = "22222222-2222-4222-8222-222222222222".parse().unwrap();
@@ -1352,6 +1358,12 @@ mod tests {
                 sniffing_override: None,
                 route_only: None,
                 stream_extra: None,
+                sniffing_metadata_only: None,
+                sniffing_domains_excluded: Vec::new(),
+                sniffing_ips_excluded: Vec::new(),
+                protocol_settings: None,
+                transport_settings: None,
+                security_settings: None,
             };
 
         let mut cat = Catalogue {

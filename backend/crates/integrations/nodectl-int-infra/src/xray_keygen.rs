@@ -46,6 +46,36 @@ impl XrayKeyGenerator {
             encryption: extract("encryption")?,
         })
     }
+
+    fn extract_labeled_field(output: &str, name: &str) -> Result<String, DomainError> {
+        output
+            .lines()
+            .find_map(|line| {
+                let (label, value) = line.trim().split_once(':')?;
+                (label.trim().trim_matches('"') == name).then(|| {
+                    let clean = value.trim().trim_matches('"');
+                    (!clean.is_empty()).then(|| clean.to_owned())
+                })?
+            })
+            .ok_or_else(|| {
+                DomainError::new(
+                    ErrorCode::RuntimeFailed,
+                    format!("Xray keygen output missing `{name}`"),
+                )
+            })
+    }
+
+    fn parse_mldsa65(output: &str) -> Result<(String, String), DomainError> {
+        let seed = Self::extract_labeled_field(output, "Seed")?;
+        let verify = Self::extract_labeled_field(output, "Verify")?;
+        Ok((seed, verify))
+    }
+
+    fn parse_ech(output: &str) -> Result<(String, String), DomainError> {
+        let server_keys = Self::extract_labeled_field(output, "ECHServerKeys")?;
+        let config_list = Self::extract_labeled_field(output, "ECHConfigList")?;
+        Ok((server_keys, config_list))
+    }
 }
 
 impl KeyGeneratorPort for XrayKeyGenerator {
@@ -84,5 +114,61 @@ impl KeyGeneratorPort for XrayKeyGenerator {
             ws: self.generate_vless_encryption_pair(config)?,
             reality: self.generate_vless_encryption_pair(config)?,
         })
+    }
+
+    fn generate_mldsa65(&self, config: &Config) -> Result<(String, String), DomainError> {
+        let out = self
+            .runner
+            .run(&CommandSpec::new(&config.runtime.xray_binary, ["mldsa65"]))?;
+        Self::parse_mldsa65(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    fn generate_ech(
+        &self,
+        config: &Config,
+        server_name: Option<&str>,
+    ) -> Result<(String, String), DomainError> {
+        let mut args: Vec<String> = vec!["tls".into(), "ech".into()];
+        if let Some(sn) = server_name.map(str::trim).filter(|s| !s.is_empty()) {
+            if !nodectl_contracts::config::domain(sn) {
+                return Err(DomainError::validation(
+                    "invalid ECH server_name: must be a lowercase DNS domain",
+                ));
+            }
+            args.push("--serverName".into());
+            args.push(sn.to_owned());
+        }
+        let out = self
+            .runner
+            .run(&CommandSpec::new(&config.runtime.xray_binary, args))?;
+        Self::parse_ech(&String::from_utf8_lossy(&out.stdout))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_mldsa65_extracts_seed_and_verify() {
+        let sample =
+            "Seed: ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef_\nVerify: VERIFY_PUBKEY_BASE64URL\n";
+        let (seed, verify) = XrayKeyGenerator::parse_mldsa65(sample).unwrap();
+        assert_eq!(seed, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdef_");
+        assert_eq!(verify, "VERIFY_PUBKEY_BASE64URL");
+
+        assert!(XrayKeyGenerator::parse_mldsa65("Seed: only-seed\n").is_err());
+        assert!(XrayKeyGenerator::parse_mldsa65("Seed: \nVerify: v\n").is_err());
+    }
+
+    #[test]
+    fn parse_ech_extracts_server_keys_and_config_list() {
+        let sample = "ECHServerKeys: AAAA_SERVER_KEY_DATA\nECHConfigList: BBBB_CONFIG_LIST_DATA\n";
+        let (keys, list) = XrayKeyGenerator::parse_ech(sample).unwrap();
+        assert_eq!(keys, "AAAA_SERVER_KEY_DATA");
+        assert_eq!(list, "BBBB_CONFIG_LIST_DATA");
+
+        assert!(XrayKeyGenerator::parse_ech("ECHServerKeys: only-keys\n").is_err());
+        assert!(XrayKeyGenerator::parse_ech("ECHServerKeys: k\nECHConfigList: \n").is_err());
     }
 }

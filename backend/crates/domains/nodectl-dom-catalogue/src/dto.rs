@@ -1,7 +1,8 @@
 use nodectl_contracts::{
     FieldDiff,
     catalogue::{
-        Catalogue, CatalogueEdit, Host, HostSecurity, Listener, Protocol, Security, Transport,
+        Catalogue, CatalogueEdit, Host, HostSecurity, Listener, Protocol, ProtocolCapabilityEntry,
+        Security, Transport,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -131,6 +132,7 @@ pub struct InboundStackCapability {
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct CatalogueCapabilitiesResponse {
     pub combinations: Vec<InboundStackCapability>,
+    pub protocols: Vec<ProtocolCapabilityEntry>,
     pub fingerprints: Vec<String>,
     pub reality_fingerprints: Vec<String>,
     pub alpns: Vec<String>,
@@ -250,11 +252,15 @@ pub enum KeygenKind {
     Wireguard,
     ShortId,
     Uuid,
+    Mldsa65,
+    Ech,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct KeygenRequest {
     pub kind: KeygenKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
@@ -273,4 +279,12 @@ pub struct KeygenResponse {
     pub short_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa65_seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa65_verify: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ech_server_keys: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ech_config_list: Option<String>,
 }
