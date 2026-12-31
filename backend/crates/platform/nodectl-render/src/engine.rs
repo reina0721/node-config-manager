@@ -417,6 +417,76 @@ pub(crate) fn wg_public_key_from_private(private_key: &str) -> Result<String, Do
     Ok(BASE64_STANDARD.encode(pub_bytes))
 }
 
+pub(crate) fn derive_wg_client_keypair(
+    s: &Secrets,
+    inbound_id: &str,
+) -> Result<(String, String), DomainError> {
+    use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
+    let uid = inbound_id
+        .parse()
+        .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
+    let client_priv = BASE64_STANDARD.encode(
+        nodectl_contracts::catalogue::derive_inbound_secret_bytes(s, uid, "wireguard-client-key"),
+    );
+    let client_pub = wg_public_key_from_private(&client_priv)?;
+    Ok((client_priv, client_pub))
+}
+
+/// Derive distinct client peer CIDR addresses from server `wg_addresses` (host +1 inside the
+/// configured IPv4/IPv6 subnet, falling back to `10.66.0.2/32`) so client configs never collide
+/// with the server's own WireGuard interface address.
+pub(crate) fn derive_wg_client_addresses(server_addresses: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in server_addresses {
+        let trimmed = raw.trim();
+        let (ip_str, prefix_opt) = match trimmed.split_once('/') {
+            Some((ip, p)) => (ip, p.parse::<u8>().ok()),
+            None => (trimmed, None),
+        };
+        if let Ok(ip) = ip_str.parse::<std::net::IpAddr>() {
+            match ip {
+                std::net::IpAddr::V4(v4) => {
+                    let bits = u32::from(v4);
+                    let prefix = prefix_opt.unwrap_or(32).min(32);
+                    let candidate = if prefix < 31 {
+                        let mask = if prefix == 0 {
+                            0u32
+                        } else {
+                            !0u32 << (32 - prefix)
+                        };
+                        let net = bits & mask;
+                        let bcast = net | !mask;
+                        let next = bits.wrapping_add(1);
+                        if next > net && next < bcast {
+                            next
+                        } else {
+                            bits.wrapping_sub(1)
+                        }
+                    } else if bits == u32::MAX {
+                        bits - 1
+                    } else {
+                        bits + 1
+                    };
+                    out.push(format!("{}/32", std::net::Ipv4Addr::from(candidate)));
+                }
+                std::net::IpAddr::V6(v6) => {
+                    let bits = u128::from(v6);
+                    let candidate = if bits == u128::MAX {
+                        bits - 1
+                    } else {
+                        bits + 1
+                    };
+                    out.push(format!("{}/128", std::net::Ipv6Addr::from(candidate)));
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push("10.66.0.2/32".to_owned());
+    }
+    out
+}
+
 /// Synthesize an Xray outbound JSON object for one explicit `(Host, address)` target.
 pub fn render_host_outbound(
     c: &Config,
@@ -439,10 +509,10 @@ pub fn render_host_outbound_with_identity(
     identity: Option<&crate::share_uri::ShareClientIdentity>,
 ) -> Result<Value, DomainError> {
     use nodectl_contracts::catalogue::{
-        Catalogue, HysteriaCongestion, MkcpHeaderType, Protocol, Security, Transport, VlessFlow,
-        XhttpMode, derive_inbound_secret_bytes, resolve_inbound_client_uuid,
-        resolve_inbound_password, resolve_inbound_reality_keys, resolve_inbound_ss_method,
-        resolve_inbound_ss2022_key, resolve_inbound_vless_pair, resolve_inbound_wg_private_key,
+        Catalogue, HysteriaCongestion, Protocol, Security, Transport, VlessFlow, XhttpMode,
+        resolve_inbound_client_uuid, resolve_inbound_password, resolve_inbound_reality_keys,
+        resolve_inbound_ss_method, resolve_inbound_ss2022_key, resolve_inbound_vless_pair,
+        resolve_inbound_wg_private_key,
     };
 
     let target = Catalogue::resolve_inbound_target(c, &host.inbound)
@@ -453,19 +523,12 @@ pub fn render_host_outbound_with_identity(
         .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
 
     if target.protocol == Protocol::Wireguard {
-        use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
         let server_priv = resolve_inbound_wg_private_key(s, target_uid);
         let server_pub = wg_public_key_from_private(&server_priv)?;
-        let client_priv = BASE64_STANDARD.encode(derive_inbound_secret_bytes(
-            s,
-            target_uid,
-            "wireguard-client-key",
-        ));
+        let (client_priv, _) = derive_wg_client_keypair(s, &target.id)?;
         let ps = target.protocol_settings.as_ref();
-        let addresses = ps
-            .filter(|p| !p.wg_addresses.is_empty())
-            .map(|p| p.wg_addresses.clone())
-            .unwrap_or_else(|| vec!["10.0.0.2/32".to_owned()]);
+        let addresses =
+            derive_wg_client_addresses(ps.map(|p| p.wg_addresses.as_slice()).unwrap_or(&[]));
         let endpoint = crate::share_uri::format_uri_authority(address, host.port);
         let mut peer = json!({
             "publicKey": server_pub,
@@ -585,37 +648,26 @@ pub fn render_host_outbound_with_identity(
                 if let Some(v) = ts.kcp_max_sending_window {
                     kcp_obj.insert("maxSendingWindow".into(), json!(v));
                 }
-                let hdr_str = ts.kcp_header_type.and_then(|ht| match ht {
-                    MkcpHeaderType::None => None,
-                    MkcpHeaderType::Srtp => Some("srtp"),
-                    MkcpHeaderType::Utp => Some("utp"),
-                    MkcpHeaderType::WechatVideo => Some("wechat-video"),
-                    MkcpHeaderType::Dtls => Some("dtls"),
-                    MkcpHeaderType::Wireguard => Some("wireguard"),
-                    MkcpHeaderType::Dns => Some("dns"),
-                });
-                let seed_str = ts.kcp_seed.as_deref().filter(|v| !v.is_empty());
-                if hdr_str.is_some() || seed_str.is_some() {
-                    let mut fm_settings = serde_json::Map::new();
-                    if let Some(h) = hdr_str {
-                        fm_settings.insert("header".into(), json!({ "type": h }));
-                    }
-                    if let Some(seed) = seed_str {
-                        fm_settings.insert("seed".into(), json!(seed));
-                    }
-                    stream["finalmask"] = json!({
-                        "udp": [{
-                            "type": "mkcp-legacy",
-                            "settings": Value::Object(fm_settings)
-                        }]
-                    });
+                let udp_masks = crate::inbound_compile::mkcp_finalmask_udp_entries(
+                    ts.kcp_header_type,
+                    ts.kcp_seed.as_deref(),
+                );
+                if !udp_masks.is_empty() {
+                    stream["finalmask"] = json!({ "udp": udp_masks });
                 }
             }
             stream["kcpSettings"] = Value::Object(kcp_obj);
         }
         Transport::Hysteria => {
-            stream["hysteriaSettings"] = json!({ "auth": resolve_inbound_password(s, target_uid) });
+            let mut hy_obj = json!({ "auth": resolve_inbound_password(s, target_uid) });
             if let Some(ps) = target.protocol_settings.as_ref() {
+                if let Some(hop) = ps.hy2_udphop.as_ref().filter(|h| !h.ports.is_empty()) {
+                    let mut hop_obj = json!({ "port": hop.ports });
+                    if let Some(iv) = hop.interval.as_deref().filter(|v| !v.is_empty()) {
+                        hop_obj["interval"] = json!(iv);
+                    }
+                    hy_obj["udphop"] = hop_obj;
+                }
                 let mut fm = serde_json::Map::new();
                 if ps.hy2_congestion.is_some()
                     || ps.hy2_brutal_up_mbps.is_some()
@@ -656,6 +708,7 @@ pub fn render_host_outbound_with_identity(
                     stream["finalmask"] = Value::Object(fm);
                 }
             }
+            stream["hysteriaSettings"] = hy_obj;
         }
         _ => {}
     }

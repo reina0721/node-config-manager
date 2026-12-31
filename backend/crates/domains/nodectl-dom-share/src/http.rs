@@ -82,7 +82,7 @@ async fn handle_share_rotate(
                 .load_raw_inputs()
                 .ok()
                 .map(|(c, _)| format!("{}/nodes/", c.public_subscription_base_url()))
-                .unwrap_or_else(|| "https:///nodes/".to_owned());
+                .unwrap_or_else(|| "/nodes/".to_owned());
             let qr_svg = render_qr_svg(&endpoint_url).ok();
             // best-effort: token already atomically rotated on disk.
             let _ = audit.append("admin", "share_rotate", true, None);

@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
   "package_version": "0.34.0",
-  "node_schema_sha256": "83b21b9cbd10a14d0e30f6aa0de1a66529e83d77c12f28ede0b432414e3ef78e",
-  "openapi_sha256": "4f644a83922de7b2251eb39059a7401e633d649122a1604b33b60fdff4b0a928",
+  "node_schema_sha256": "2688b93c720d57ecaca789418debb87ae8d1e35daa5a1c0c46b2b6e9dc0bf37b",
+  "openapi_sha256": "8b990733c992f55276be79d5edfb206e4a6e9739bdd2b7bf47c2dd2d517c3139",
   "preset_defaults_sha256": "1618c0f4781b8a6c36121acf844cdfc04c279e7edfe7c961cdbecf6f6b88063b",
   "openapi_paths": [
     "/audit",
@@ -386,7 +386,6 @@
     "InboundSecuritySettings.tls_cert_file",
     "InboundSecuritySettings.tls_cipher_suites",
     "InboundSecuritySettings.tls_curve_preferences",
-    "InboundSecuritySettings.tls_ech_server_keys",
     "InboundSecuritySettings.tls_enable_session_resumption",
     "InboundSecuritySettings.tls_key_file",
     "InboundSecuritySettings.tls_max_version",

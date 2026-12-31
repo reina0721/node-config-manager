@@ -1,7 +1,8 @@
 use crate::{
     engine::{
-        format_host_remark, protocol_supports_xray_host_export, render_host_outbound,
-        render_profiles, wg_public_key_from_private,
+        derive_wg_client_addresses, derive_wg_client_keypair, format_host_remark,
+        protocol_supports_xray_host_export, render_host_outbound, render_profiles,
+        wg_public_key_from_private,
     },
     share_uri::{collect_client_hosts, format_uri_authority, synthesize_direct_host},
 };
@@ -9,8 +10,8 @@ use nodectl_contracts::{
     Config, Secrets,
     catalogue::{
         Catalogue, Format, Host, Protocol, Security, SubSortMode, Transport,
-        adapt_legacy_v1_to_catalogue, derive_inbound_secret_bytes, derive_ss2022_user_key,
-        resolve_inbound_ss_method, resolve_inbound_ss2022_key, resolve_inbound_wg_private_key,
+        adapt_legacy_v1_to_catalogue, derive_ss2022_user_key, resolve_inbound_ss_method,
+        resolve_inbound_ss2022_key, resolve_inbound_wg_private_key,
     },
     ports::SubscriptionClientView,
 };
@@ -234,6 +235,23 @@ fn mihomo_managed_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
                 .filter(|v| !v.is_empty())
             {
                 hy["down"] = json!(down);
+            }
+            if let Some(ports) = stream["hysteriaSettings"]["udphop"]["port"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+            {
+                hy["ports"] = json!(ports);
+            }
+            if let Some(iv) = stream["hysteriaSettings"]["udphop"]["interval"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+            {
+                let trimmed = iv.trim().trim_end_matches('s');
+                if let Ok(secs) = trimmed.parse::<u64>() {
+                    hy["hop-interval"] = json!(secs);
+                } else {
+                    hy["hop-interval"] = json!(iv);
+                }
             }
             hy
         }
@@ -1379,6 +1397,38 @@ pub fn singbox_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
             {
                 hy["down_mbps"] = json!(down);
             }
+            if let Some(ports) = stream["hysteriaSettings"]["udphop"]["port"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+            {
+                let server_ports: Vec<String> = ports
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|seg| {
+                        if seg.contains('-') {
+                            seg.replace('-', ":")
+                        } else {
+                            format!("{seg}:{seg}")
+                        }
+                    })
+                    .collect();
+                if !server_ports.is_empty() {
+                    hy["server_ports"] = json!(server_ports);
+                }
+            }
+            if let Some(iv) = stream["hysteriaSettings"]["udphop"]["interval"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+            {
+                let trimmed = iv.trim();
+                let formatted = if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                    format!("{trimmed}s")
+                } else {
+                    trimmed.to_owned()
+                };
+                hy["hop_interval"] = json!(formatted);
+            }
             hy
         }
         other => json!({
@@ -1460,8 +1510,6 @@ pub fn render_wireguard_client_conf(
     host: &Host,
     address: &str,
 ) -> Result<String, DomainError> {
-    use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
-
     let target = Catalogue::resolve_inbound_target(c, &host.inbound)
         .ok_or_else(|| DomainError::validation("host references an unknown inbound"))?;
     if target.protocol != Protocol::Wireguard {
@@ -1475,16 +1523,10 @@ pub fn render_wireguard_client_conf(
         .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
     let server_priv = resolve_inbound_wg_private_key(s, target_uid);
     let server_pub = wg_public_key_from_private(&server_priv)?;
-    let client_priv = BASE64_STANDARD.encode(derive_inbound_secret_bytes(
-        s,
-        target_uid,
-        "wireguard-client-key",
-    ));
+    let (client_priv, _) = derive_wg_client_keypair(s, &target.id)?;
     let ps = target.protocol_settings.as_ref();
-    let addr_line = ps
-        .filter(|p| !p.wg_addresses.is_empty())
-        .map(|p| p.wg_addresses.join(", "))
-        .unwrap_or_else(|| "10.0.0.2/32".to_owned());
+    let addr_line =
+        derive_wg_client_addresses(ps.map(|p| p.wg_addresses.as_slice()).unwrap_or(&[])).join(", ");
     let dns = ps
         .and_then(|p| p.wg_remote_dns.as_deref())
         .filter(|v| !v.is_empty())
@@ -1518,6 +1560,9 @@ pub fn singbox_config_doc_for_client(
     let mut tags = Vec::with_capacity(expanded.len());
     let mut proxy_outbounds = Vec::with_capacity(expanded.len());
     for (name, outbound, host, _) in expanded {
+        if outbound["protocol"] == "wireguard" || outbound["streamSettings"]["network"] == "kcp" {
+            continue;
+        }
         tags.push(name.clone());
         proxy_outbounds.push(singbox_node(&name, &outbound, Some(&host)));
     }
@@ -2510,6 +2555,10 @@ mod tests {
         );
         hy2_ib.protocol_settings = Some(InboundProtocolSettings {
             hy2_salamander_password: Some("sal-secret".into()),
+            hy2_udphop: Some(nodectl_contracts::catalogue::HysteriaUdphop {
+                ports: "20000-25000".into(),
+                interval: Some("30".into()),
+            }),
             hy2_congestion: Some(HysteriaCongestion::Brutal),
             hy2_brutal_up_mbps: Some(50),
             hy2_brutal_down_mbps: Some(150),
@@ -2560,6 +2609,14 @@ mod tests {
 
         let hy2_prof = arr.iter().find(|p| p["name"] == "hy2-obfs").unwrap();
         assert_eq!(
+            hy2_prof["outbound"]["streamSettings"]["hysteriaSettings"]["udphop"]["port"],
+            "20000-25000"
+        );
+        assert_eq!(
+            hy2_prof["outbound"]["streamSettings"]["hysteriaSettings"]["udphop"]["interval"],
+            "30"
+        );
+        assert_eq!(
             hy2_prof["outbound"]["streamSettings"]["finalmask"]["udp"][0]["type"],
             "salamander"
         );
@@ -2576,16 +2633,26 @@ mod tests {
         );
         assert_eq!(
             kcp_prof["outbound"]["streamSettings"]["finalmask"]["udp"][0]["type"],
-            "mkcp-legacy"
+            "mkcp-aes128gcm"
+        );
+        assert_eq!(
+            kcp_prof["outbound"]["streamSettings"]["finalmask"]["udp"][0]["settings"]["password"],
+            "seed-123"
+        );
+        assert_eq!(
+            kcp_prof["outbound"]["streamSettings"]["finalmask"]["udp"][1]["type"],
+            "header-srtp"
         );
 
-        // Mihomo & sing-box emit Hysteria2 obfs + up/down
+        // Mihomo & sing-box emit Hysteria2 obfs + up/down + udphop
         let mihomo = mihomo_nodes(&cfg, &secrets).unwrap();
         let mh_hy2 = mihomo.iter().find(|n| n["name"] == "hy2-obfs").unwrap();
         assert_eq!(mh_hy2["obfs"], "salamander");
         assert_eq!(mh_hy2["obfs-password"], "sal-secret");
         assert_eq!(mh_hy2["up"], "50 mbps");
         assert_eq!(mh_hy2["down"], "150 mbps");
+        assert_eq!(mh_hy2["ports"], "20000-25000");
+        assert_eq!(mh_hy2["hop-interval"], 30);
 
         let sb = singbox_config_doc(&cfg, &secrets).unwrap();
         let sb_hy2 = sb["outbounds"]
@@ -2598,6 +2665,40 @@ mod tests {
         assert_eq!(sb_hy2["obfs"]["password"], "sal-secret");
         assert_eq!(sb_hy2["up_mbps"], 50);
         assert_eq!(sb_hy2["down_mbps"], 150);
+        assert_eq!(sb_hy2["server_ports"], json!(["20000:25000"]));
+        assert_eq!(sb_hy2["hop_interval"], "30s");
+
+        // singbox_config_doc_for_client also filters wireguard and kcp
+        let sub_client = SubscriptionClientView {
+            account_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".parse().unwrap(),
+            name: "alice".into(),
+            auth_mode: nodectl_contracts::ports::ProxyAuthMode::Direct,
+            uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".parse().unwrap(),
+            password: "alice-password".into(),
+            flow: None,
+            sub_id: "sub_alice".into(),
+            enabled: true,
+            active: true,
+            groups: Vec::new(),
+            inbounds: Vec::new(),
+            used_up_bytes: 0,
+            used_down_bytes: 0,
+            quota_bytes: None,
+            expires_at: None,
+            external_links: Vec::new(),
+        };
+        let sb_client = singbox_config_doc_for_client(&cfg, &secrets, &sub_client).unwrap();
+        let sb_client_outbounds = sb_client["outbounds"].as_array().unwrap();
+        assert!(
+            sb_client_outbounds
+                .iter()
+                .all(|o| o["tag"] != "wg-standalone" && o["tag"] != "kcp-vless"),
+            "singbox_config_doc_for_client must filter wireguard and kcp"
+        );
+        assert!(
+            sb_client_outbounds.iter().any(|o| o["tag"] == "hy2-obfs"),
+            "singbox_config_doc_for_client must include hy2-obfs"
+        );
 
         // WireGuard .conf helper
         let wg_host = Host {
@@ -2633,7 +2734,8 @@ mod tests {
         };
         let conf = render_wireguard_client_conf(&cfg, &secrets, &wg_host, "203.0.113.10").unwrap();
         assert!(conf.contains("[Interface]"));
-        assert!(conf.contains("Address = 10.77.0.2/32"));
+        assert!(conf.contains("Address = 10.77.0.3/32"));
+        assert!(!conf.contains("Address = 10.77.0.2/32"));
         assert!(conf.contains("DNS = 9.9.9.9"));
         assert!(conf.contains("MTU = 1380"));
         assert!(conf.contains("Endpoint = 203.0.113.10:51820"));

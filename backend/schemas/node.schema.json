@@ -1855,12 +1855,6 @@
             "type": "string"
           }
         },
-        "tls_ech_server_keys": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "tls_enable_session_resumption": {
           "type": [
             "boolean",

@@ -112,7 +112,6 @@ describe('inboundFormModel', () => {
 
     const realitySettings = buildSecuritySettings('reality', draft)
     expect(realitySettings?.tls_server_name).toBeNull()
-    expect(realitySettings?.tls_ech_server_keys).toBeNull()
     expect(realitySettings?.reality_spider_x).toBe('/api')
     expect(realitySettings?.reality_limit_fallback_upload).toEqual({
       after_bytes: 1024,

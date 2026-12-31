@@ -429,6 +429,8 @@ pub struct InboundSecret {
     pub wg_private_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mldsa65_seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ech_server_keys: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -625,6 +627,9 @@ impl Secrets {
                 values.push(v);
             }
             if let Some(v) = &ib_secret.mldsa65_seed {
+                values.push(v);
+            }
+            if let Some(v) = &ib_secret.ech_server_keys {
                 values.push(v);
             }
         }

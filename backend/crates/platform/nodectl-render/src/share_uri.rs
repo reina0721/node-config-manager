@@ -693,6 +693,17 @@ pub fn compile_share_uri(
                     utf8_percent_encode(pw, URI_COMPONENT_SET).to_string(),
                 ));
             }
+            if let Some(hop) = target
+                .protocol_settings
+                .as_ref()
+                .and_then(|ps| ps.hy2_udphop.as_ref())
+                .filter(|h| !h.ports.is_empty())
+            {
+                params.push((
+                    "mport".into(),
+                    utf8_percent_encode(&hop.ports, URI_COMPONENT_SET).to_string(),
+                ));
+            }
             let query = if params.is_empty() {
                 String::new()
             } else {
@@ -777,7 +788,7 @@ pub fn compile_host_share_links(
 /// effective port (`ports.https` for `SharedHttps`), and effective security (`HostSecurity::Tls`
 /// for `SharedHttps`, `HostSecurity::Same` otherwise).
 pub fn synthesize_direct_host(c: &Config, target: &InboundTargetSpec) -> Option<Host> {
-    if !target.enabled {
+    if !target.is_effective_enabled(now_unix_secs()) {
         return None;
     }
     let address = if !c.node.domain.trim().is_empty() {
@@ -1721,6 +1732,10 @@ mod tests {
         );
         hy2.protocol_settings = Some(InboundProtocolSettings {
             hy2_salamander_password: Some("sal-pw".into()),
+            hy2_udphop: Some(nodectl_contracts::catalogue::HysteriaUdphop {
+                ports: "20000-25000".into(),
+                interval: Some("30".into()),
+            }),
             ..Default::default()
         });
         let mut expired = mk_ib(
@@ -1808,6 +1823,11 @@ mod tests {
         .unwrap();
         assert!(hy2_link.uri.contains("obfs=salamander"));
         assert!(hy2_link.uri.contains("obfs-password=sal-pw"));
+        assert!(hy2_link.uri.contains("mport=20000-25000"));
+
+        // synthesize_direct_host returns None for expired inbound even when enabled=true
+        let exp_target = Catalogue::resolve_inbound_target(&cfg, &uid_expired.to_string()).unwrap();
+        assert!(synthesize_direct_host(&cfg, &exp_target).is_none());
 
         // Expired inbound rejected directly by compile_share_uri
         let mut exp_host = hy2_host.clone();

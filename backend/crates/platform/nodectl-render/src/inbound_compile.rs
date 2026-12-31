@@ -4,9 +4,9 @@ use nodectl_contracts::{
         HysteriaCongestion, HysteriaMasqueradeKind, Inbound, InboundFallback, Listener, MixedAuth,
         MkcpHeaderType, Protocol, RealityLimitFallback, Security, SockoptSettings, Transport, Tun,
         TunnelNetwork, VlessFlow, XhttpMode, XmuxSettings, adapt_legacy_v1_to_catalogue,
-        resolve_inbound_client_uuid, resolve_inbound_mldsa65_seed, resolve_inbound_password,
-        resolve_inbound_reality_keys, resolve_inbound_ss_method, resolve_inbound_ss2022_key,
-        resolve_inbound_vless_pair, resolve_inbound_wg_private_key,
+        resolve_inbound_client_uuid, resolve_inbound_ech_server_keys, resolve_inbound_mldsa65_seed,
+        resolve_inbound_password, resolve_inbound_reality_keys, resolve_inbound_ss_method,
+        resolve_inbound_ss2022_key, resolve_inbound_vless_pair, resolve_inbound_wg_private_key,
     },
 };
 use nodectl_kernel::DomainError;
@@ -26,16 +26,34 @@ fn fallback_uds_socket(id_simple: &str) -> String {
     format!("/tmp/nodectl-fb-{id_simple}.sock")
 }
 
-fn mkcp_header_type_str(ht: MkcpHeaderType) -> Option<&'static str> {
-    match ht {
-        MkcpHeaderType::None => None,
-        MkcpHeaderType::Srtp => Some("srtp"),
-        MkcpHeaderType::Utp => Some("utp"),
-        MkcpHeaderType::WechatVideo => Some("wechat-video"),
-        MkcpHeaderType::Dtls => Some("dtls"),
-        MkcpHeaderType::Wireguard => Some("wireguard"),
-        MkcpHeaderType::Dns => Some("dns"),
+pub(crate) fn mkcp_finalmask_udp_entries(
+    header_type: Option<MkcpHeaderType>,
+    seed: Option<&str>,
+) -> Vec<Value> {
+    let mut entries = Vec::new();
+    let header = header_type.filter(|h| *h != MkcpHeaderType::None);
+    let seed_clean = seed.filter(|s| !s.is_empty());
+    if let Some(password) = seed_clean {
+        entries.push(json!({
+            "type": "mkcp-aes128gcm",
+            "settings": { "password": password }
+        }));
+    } else if header.is_some() {
+        entries.push(json!({ "type": "mkcp-original" }));
     }
+    if let Some(h) = header {
+        let header_mask = match h {
+            MkcpHeaderType::Srtp => "header-srtp",
+            MkcpHeaderType::Utp => "header-utp",
+            MkcpHeaderType::WechatVideo => "header-wechat",
+            MkcpHeaderType::Dtls => "header-dtls",
+            MkcpHeaderType::Wireguard => "header-wireguard",
+            MkcpHeaderType::Dns => "header-dns",
+            MkcpHeaderType::None => unreachable!(),
+        };
+        entries.push(json!({ "type": header_mask }));
+    }
+    entries
 }
 
 fn compile_explicit_fallback(fb: &InboundFallback) -> Value {
@@ -118,7 +136,7 @@ fn compile_sockopt(so: &SockoptSettings) -> Option<Value> {
         obj.insert("tcpKeepAliveIdle".into(), json!(v));
     }
     if let Some(v) = so.tcp_congestion.as_deref().filter(|s| !s.is_empty()) {
-        obj.insert("tcpCongestion".into(), json!(v));
+        obj.insert("tcpcongestion".into(), json!(v));
     }
     if let Some(v) = so.tcp_window_clamp {
         obj.insert("tcpWindowClamp".into(), json!(v));
@@ -472,7 +490,7 @@ pub fn compile_xray_inbounds_at(
                 Value::Object(st)
             }
             Protocol::Wireguard => {
-                let peers: Vec<Value> = ps
+                let mut peers: Vec<Value> = ps
                     .map(|p| {
                         p.wg_peers
                             .iter()
@@ -502,6 +520,17 @@ pub fn compile_xray_inbounds_at(
                             .collect()
                     })
                     .unwrap_or_default();
+                if peers.is_empty() {
+                    let (_, client_pub) =
+                        crate::engine::derive_wg_client_keypair(s, &id.to_string())?;
+                    let client_addrs = crate::engine::derive_wg_client_addresses(
+                        ps.map(|p| p.wg_addresses.as_slice()).unwrap_or(&[]),
+                    );
+                    peers.push(json!({
+                        "publicKey": client_pub,
+                        "allowedIPs": client_addrs
+                    }));
+                }
                 let mut st = json!({
                     "secretKey": resolve_inbound_wg_private_key(s, *id),
                     "peers": peers
@@ -768,23 +797,10 @@ pub fn compile_xray_inbounds_at(
                     if let Some(v) = ts.kcp_max_sending_window {
                         kcp_obj.insert("maxSendingWindow".into(), json!(v));
                     }
-                    let hdr_str = ts.kcp_header_type.and_then(mkcp_header_type_str);
-                    let seed_str = ts.kcp_seed.as_deref().filter(|s| !s.is_empty());
-                    if hdr_str.is_some() || seed_str.is_some() {
-                        let mut fm_settings = Map::new();
-                        if let Some(h) = hdr_str {
-                            fm_settings.insert("header".into(), json!({ "type": h }));
-                        }
-                        if let Some(seed) = seed_str {
-                            fm_settings.insert("seed".into(), json!(seed));
-                        }
-                        push_finalmask_udp(
-                            &mut stream,
-                            json!({
-                                "type": "mkcp-legacy",
-                                "settings": Value::Object(fm_settings)
-                            }),
-                        );
+                    for entry in
+                        mkcp_finalmask_udp_entries(ts.kcp_header_type, ts.kcp_seed.as_deref())
+                    {
+                        push_finalmask_udp(&mut stream, entry);
                     }
                 }
                 stream["kcpSettings"] = Value::Object(kcp_obj);
@@ -829,13 +845,6 @@ pub fn compile_xray_inbounds_at(
                             m_obj["content"] = json!(content);
                         }
                         hy_obj["masquerade"] = m_obj;
-                    }
-                    if let Some(hop) = p.hy2_udphop.as_ref().filter(|h| !h.ports.is_empty()) {
-                        let mut hop_obj = json!({ "port": hop.ports });
-                        if let Some(iv) = hop.interval.as_deref().filter(|v| !v.is_empty()) {
-                            hop_obj["interval"] = json!(iv);
-                        }
-                        hy_obj["udphop"] = hop_obj;
                     }
                     if p.hy2_congestion.is_some()
                         || p.hy2_brutal_up_mbps.is_some()
@@ -929,9 +938,9 @@ pub fn compile_xray_inbounds_at(
                 if let Some(v) = sec.tls_enable_session_resumption {
                     tls_obj["enableSessionResumption"] = json!(v);
                 }
-                if let Some(v) = sec.tls_ech_server_keys.as_deref().filter(|s| !s.is_empty()) {
-                    tls_obj["echServerKeys"] = json!(v);
-                }
+            }
+            if let Some(v) = resolve_inbound_ech_server_keys(s, *id) {
+                tls_obj["echServerKeys"] = json!(v);
             }
             stream["security"] = json!("tls");
             stream["tlsSettings"] = tls_obj;
@@ -992,30 +1001,44 @@ pub fn compile_xray_inbounds_at(
             stream["realitySettings"] = real_obj;
         }
 
-        if let Some(so_val) = ts
+        let compiled_sockopt = ts
             .and_then(|t| t.sockopt.as_ref())
-            .and_then(compile_sockopt)
-        {
-            stream["sockopt"] = so_val;
-        }
-
-        if let Some(extra_raw) = &ib.stream_extra
-            && let Ok(Value::Object(extra_map)) = serde_json::from_str::<Value>(extra_raw)
-            && let Some(stream_obj) = stream.as_object_mut()
-        {
-            for (k, v) in extra_map {
-                if k != "network" && k != "security" {
-                    stream_obj.insert(k, v);
-                }
-            }
-        }
+            .and_then(compile_sockopt);
+        let is_non_stream = matches!(
+            ib.protocol,
+            Protocol::Wireguard | Protocol::Tunnel | Protocol::Tun
+        );
 
         let mut node = json!({
             "tag": tag,
             "protocol": xray_protocol_name(ib.protocol),
-            "settings": settings,
-            "streamSettings": stream
+            "settings": settings
         });
+
+        if is_non_stream {
+            if let Some(so_val) = compiled_sockopt {
+                node["streamSettings"] = json!({
+                    "network": "raw",
+                    "security": "none",
+                    "sockopt": so_val
+                });
+            }
+        } else {
+            if let Some(so_val) = compiled_sockopt {
+                stream["sockopt"] = so_val;
+            }
+            if let Some(extra_raw) = &ib.stream_extra
+                && let Ok(Value::Object(extra_map)) = serde_json::from_str::<Value>(extra_raw)
+                && let Some(stream_obj) = stream.as_object_mut()
+            {
+                for (k, v) in extra_map {
+                    if k != "network" && k != "security" {
+                        stream_obj.insert(k, v);
+                    }
+                }
+            }
+            node["streamSettings"] = stream;
+        }
 
         match stack.listener {
             Listener::SharedHttps => {
@@ -1076,13 +1099,22 @@ pub fn compile_xray_inbounds_at(
             let v6_tag = format!("{tag}-ipv6");
             v6_node["tag"] = json!(v6_tag);
             v6_node["listen"] = json!("::");
-            if let Some(sockopt) = v6_node["streamSettings"]
-                .get_mut("sockopt")
+            if let Some(stream_obj) = v6_node
+                .get_mut("streamSettings")
                 .and_then(Value::as_object_mut)
             {
-                sockopt.insert("v6only".to_owned(), json!(true));
+                if let Some(sockopt) = stream_obj.get_mut("sockopt").and_then(Value::as_object_mut)
+                {
+                    sockopt.insert("v6only".to_owned(), json!(true));
+                } else {
+                    stream_obj.insert("sockopt".to_owned(), json!({ "v6only": true }));
+                }
             } else {
-                v6_node["streamSettings"]["sockopt"] = json!({ "v6only": true });
+                v6_node["streamSettings"] = json!({
+                    "network": "raw",
+                    "security": "none",
+                    "sockopt": { "v6only": true }
+                });
             }
             if stats_enabled
                 && let Some(clients) = v6_node["settings"]["clients"].as_array_mut()
@@ -1718,13 +1750,19 @@ mod tests {
             tls_max_version: Some("1.3".into()),
             tls_reject_unknown_sni: Some(true),
             tls_enable_session_resumption: Some(true),
-            tls_ech_server_keys: Some("ech-key-material".into()),
             tls_cert_file: Some("/etc/custom/cert.pem".into()),
             tls_key_file: Some("/etc/custom/key.pem".into()),
             tls_ocsp_stapling: Some(3600),
             ..Default::default()
         });
         m.inbounds.insert(vless_id, vless_ib);
+        secrets.inbounds.insert(
+            vless_id,
+            InboundSecret {
+                ech_server_keys: Some("ech-key-material".into()),
+                ..Default::default()
+            },
+        );
 
         // Fallback child Trojan
         let mut fb_child = blank_inbound(
@@ -1999,6 +2037,7 @@ mod tests {
             .unwrap();
         assert_eq!(vless_v6["streamSettings"]["sockopt"]["v6only"], true);
         assert_eq!(vless_v6["streamSettings"]["sockopt"]["tcpFastOpen"], true);
+        assert_eq!(vless["streamSettings"]["sockopt"]["tcpcongestion"], "bbr");
 
         let fb_node = compiled.iter().find(|i| i["tag"] == "trojan-fb").unwrap();
         assert_eq!(
@@ -2031,9 +2070,11 @@ mod tests {
             hy2["streamSettings"]["hysteriaSettings"]["masquerade"]["type"],
             "proxy"
         );
-        assert_eq!(
-            hy2["streamSettings"]["hysteriaSettings"]["udphop"]["port"],
-            "20000-25000"
+        assert!(
+            hy2["streamSettings"]["hysteriaSettings"]
+                .get("udphop")
+                .is_none(),
+            "hy2_udphop must NOT be emitted on server inbound"
         );
         assert_eq!(
             hy2["streamSettings"]["finalmask"]["quicParams"]["congestion"],
@@ -2066,15 +2107,15 @@ mod tests {
         );
         assert_eq!(
             kcp["streamSettings"]["finalmask"]["udp"][0]["type"],
-            "mkcp-legacy"
+            "mkcp-aes128gcm"
         );
         assert_eq!(
-            kcp["streamSettings"]["finalmask"]["udp"][0]["settings"]["header"]["type"],
-            "wechat-video"
-        );
-        assert_eq!(
-            kcp["streamSettings"]["finalmask"]["udp"][0]["settings"]["seed"],
+            kcp["streamSettings"]["finalmask"]["udp"][0]["settings"]["password"],
             "my-kcp-seed"
+        );
+        assert_eq!(
+            kcp["streamSettings"]["finalmask"]["udp"][1]["type"],
+            "header-wechat"
         );
 
         // Check HTTP, Mixed noauth, Tunnel, TUN, gRPC REALITY
@@ -2124,5 +2165,106 @@ mod tests {
             grpc["streamSettings"]["realitySettings"]["limitFallbackUpload"]["afterBytes"],
             1024
         );
+    }
+
+    #[test]
+    fn non_stream_inbounds_omit_invalid_stream_settings_and_wg_auto_registers_client_peer() {
+        use nodectl_contracts::catalogue::{
+            InboundProtocolSettings, InboundTransportSettings, Tunnel,
+        };
+        use std::net::IpAddr;
+
+        let (mut cfg, secrets) = base_test_cfg_and_secrets();
+        cfg.node.ipv6.clear();
+        let m = cfg.management.as_mut().unwrap();
+
+        let wg_id = "aaaaaaaa-1111-4111-8111-111111111111".parse().unwrap();
+        let mut wg_ib = blank_inbound(
+            "wg-auto",
+            Protocol::Wireguard,
+            Transport::Wireguard,
+            Security::None,
+            Listener::Dedicated,
+            51821,
+        );
+        wg_ib.protocol_settings = Some(InboundProtocolSettings {
+            wg_addresses: vec!["10.66.0.1/24".into()],
+            ..Default::default()
+        });
+        m.inbounds.insert(wg_id, wg_ib);
+
+        let tunnel_id = "aaaaaaaa-2222-4222-8222-222222222222".parse().unwrap();
+        let mut tunnel_ib = blank_inbound(
+            "tunnel-sockopt",
+            Protocol::Tunnel,
+            Transport::Tunnel,
+            Security::None,
+            Listener::Dedicated,
+            19001,
+        );
+        tunnel_ib.tunnel = Some(Tunnel {
+            listen: "127.0.0.1".parse::<IpAddr>().unwrap(),
+            sources: BTreeSet::from(["10.0.0.0/8".into()]),
+            target: "198.51.100.5".parse::<IpAddr>().unwrap(),
+            target_port: 443,
+            network: TunnelNetwork::Tcp,
+        });
+        tunnel_ib.transport_settings = Some(InboundTransportSettings {
+            sockopt: Some(SockoptSettings {
+                tproxy: Some("tproxy".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        m.inbounds.insert(tunnel_id, tunnel_ib);
+
+        let tun_id = "aaaaaaaa-3333-4333-8333-333333333333".parse().unwrap();
+        let tun_ib = blank_inbound(
+            "tun-plain",
+            Protocol::Tun,
+            Transport::Tun,
+            Security::None,
+            Listener::Namespace,
+            0,
+        );
+        m.inbounds.insert(tun_id, tun_ib);
+
+        let compiled = compile_xray_inbounds_at(&cfg, &secrets, false, 1_700_000_000).unwrap();
+
+        let wg = compiled.iter().find(|i| i["tag"] == "wg-auto").unwrap();
+        assert!(wg.get("streamSettings").is_none());
+        let (_, expected_client_pub) =
+            crate::engine::derive_wg_client_keypair(&secrets, &wg_id.to_string()).unwrap();
+        assert_eq!(wg["settings"]["peers"][0]["publicKey"], expected_client_pub);
+        assert_eq!(
+            wg["settings"]["peers"][0]["allowedIPs"],
+            json!(["10.66.0.2/32"])
+        );
+
+        let tunnel = compiled
+            .iter()
+            .find(|i| i["tag"] == "tunnel-sockopt")
+            .unwrap();
+        assert_eq!(tunnel["streamSettings"]["network"], "raw");
+        assert_eq!(tunnel["streamSettings"]["security"], "none");
+        assert_eq!(tunnel["streamSettings"]["sockopt"]["tproxy"], "tproxy");
+
+        let tun = compiled.iter().find(|i| i["tag"] == "tun-plain").unwrap();
+        assert!(tun.get("streamSettings").is_none());
+
+        // Ensure no compiled inbound has invalid non-stream network values
+        for node in &compiled {
+            if let Some(net) = node
+                .get("streamSettings")
+                .and_then(|s| s.get("network"))
+                .and_then(Value::as_str)
+            {
+                assert!(
+                    !matches!(net, "wireguard" | "tunnel" | "tun"),
+                    "unexpected non-stream network `{net}` on inbound {}",
+                    node["tag"]
+                );
+            }
+        }
     }
 }

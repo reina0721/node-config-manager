@@ -1055,8 +1055,6 @@ pub struct InboundSecuritySettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_enable_session_resumption: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tls_ech_server_keys: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_cert_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_key_file: Option<String>,
@@ -1502,6 +1500,8 @@ pub struct InboundSecretPatch {
     pub wg_private_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mldsa65_seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ech_server_keys: Option<String>,
 }
 
 impl std::fmt::Debug for InboundSecretPatch {
@@ -1532,6 +1532,10 @@ impl std::fmt::Debug for InboundSecretPatch {
             .field(
                 "mldsa65_seed",
                 &self.mldsa65_seed.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "ech_server_keys",
+                &self.ech_server_keys.as_ref().map(|_| "<redacted>"),
             )
             .finish()
     }
@@ -1648,6 +1652,17 @@ impl InboundSecretPatch {
             if decoded.len() != 32 || decoded.iter().all(|&b| b == 0) {
                 return Err(DomainError::validation(
                     "inbound secret mldsa65_seed must be a nonzero 32-byte URL-safe base64 seed",
+                ));
+            }
+        }
+        if let Some(keys) = &self.ech_server_keys {
+            let trimmed = keys.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 8192
+                || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(DomainError::validation(
+                    "invalid inbound secret ech_server_keys",
                 ));
             }
         }
@@ -2079,6 +2094,10 @@ impl CatalogueEdit {
                         entry.mldsa65_seed = Some(v.trim().to_owned());
                         secrets_changed = true;
                     }
+                    if let Some(v) = patch.ech_server_keys {
+                        entry.ech_server_keys = Some(v.trim().to_owned());
+                        secrets_changed = true;
+                    }
                 }
                 ("inbound".to_owned(), uid, deleted)
             }
@@ -2453,6 +2472,15 @@ pub fn resolve_inbound_mldsa65_seed(s: &Secrets, id: Uuid) -> Option<String> {
     s.inbounds
         .get(&id)
         .and_then(|ib| ib.mldsa65_seed.as_deref())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+/// Resolve the optional TLS ECH server keys for an inbound.
+pub fn resolve_inbound_ech_server_keys(s: &Secrets, id: Uuid) -> Option<String> {
+    s.inbounds
+        .get(&id)
+        .and_then(|ib| ib.ech_server_keys.as_deref())
         .filter(|v| !v.is_empty())
         .map(str::to_owned)
 }
@@ -3317,6 +3345,169 @@ fn validate_hy2_udphop(hop: &HysteriaUdphop) -> Result<(), DomainError> {
     Ok(())
 }
 
+fn validate_fallback_dest(dest: &str) -> Result<(), DomainError> {
+    if dest.is_empty()
+        || dest.len() > 256
+        || dest.chars().any(|c| c.is_whitespace() || c.is_control())
+        || dest.starts_with('@')
+    {
+        return Err(DomainError::validation("invalid fallback dest"));
+    }
+    if let Ok(port) = dest.parse::<u16>() {
+        if port == 0 {
+            return Err(DomainError::validation(
+                "fallback dest port must be 1..=65535",
+            ));
+        }
+        return Ok(());
+    }
+    if dest.starts_with('/') {
+        if !config::abs_path(dest) || config::overlap(dest, "/run/nodectl") {
+            return Err(DomainError::validation(
+                "invalid or forbidden fallback UDS dest path",
+            ));
+        }
+        return Ok(());
+    }
+    // Must be `host:port` (supporting `[ipv6]:port`, `ipv4:port`, or `hostname:port`).
+    let (host, port_str) = if let Some(rest) = dest.strip_prefix('[') {
+        let (ip_str, after) = rest
+            .split_once("]:")
+            .ok_or_else(|| DomainError::validation("invalid fallback dest"))?;
+        if ip_str.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(DomainError::validation("invalid fallback dest ipv6 host"));
+        }
+        (ip_str, after)
+    } else {
+        dest.rsplit_once(':')
+            .ok_or_else(|| DomainError::validation("invalid fallback dest"))?
+    };
+    let port: u16 = port_str
+        .parse()
+        .map_err(|_| DomainError::validation("invalid fallback dest port"))?;
+    if port == 0 || host.is_empty() {
+        return Err(DomainError::validation("invalid fallback dest"));
+    }
+    let valid_host = host.parse::<IpAddr>().is_ok()
+        || host.eq_ignore_ascii_case("localhost")
+        || config::domain(&host.to_ascii_lowercase());
+    if !valid_host {
+        return Err(DomainError::validation("invalid fallback dest host"));
+    }
+    Ok(())
+}
+
+fn is_forbidden_ssrf_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback() || v4.is_unspecified() || v4.is_link_local() || v4.is_private()
+        }
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_forbidden_ssrf_ip(IpAddr::V4(mapped));
+            }
+            let seg0 = v6.segments()[0];
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (seg0 & 0xffc0) == 0xfe80
+                || (seg0 & 0xfe00) == 0xfc00
+        }
+    }
+}
+
+fn validate_hy2_masquerade_url(u: &str) -> Result<(), DomainError> {
+    if u.len() > 256 || u.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(DomainError::validation(
+            "hy2_masquerade kind=proxy requires valid http(s) url",
+        ));
+    }
+    let rest = u
+        .strip_prefix("https://")
+        .or_else(|| u.strip_prefix("http://"))
+        .ok_or_else(|| {
+            DomainError::validation("hy2_masquerade kind=proxy requires valid http(s) url")
+        })?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty() || authority.contains('@') {
+        return Err(DomainError::validation(
+            "hy2_masquerade kind=proxy requires valid http(s) url",
+        ));
+    }
+    let host_raw = if let Some(bracketed) = authority.strip_prefix('[') {
+        let (ip_str, tail) = bracketed.split_once(']').ok_or_else(|| {
+            DomainError::validation("hy2_masquerade kind=proxy has malformed IPv6 authority")
+        })?;
+        if !tail.is_empty() {
+            let port_str = tail.strip_prefix(':').ok_or_else(|| {
+                DomainError::validation("hy2_masquerade kind=proxy has malformed port")
+            })?;
+            let port: u16 = port_str.parse().map_err(|_| {
+                DomainError::validation("hy2_masquerade kind=proxy has malformed port")
+            })?;
+            if port == 0 {
+                return Err(DomainError::validation(
+                    "hy2_masquerade kind=proxy port must be nonzero",
+                ));
+            }
+        }
+        ip_str
+    } else if let Some((h, port_str)) = authority.rsplit_once(':') {
+        let port: u16 = port_str
+            .parse()
+            .map_err(|_| DomainError::validation("hy2_masquerade kind=proxy has malformed port"))?;
+        if port == 0 {
+            return Err(DomainError::validation(
+                "hy2_masquerade kind=proxy port must be nonzero",
+            ));
+        }
+        h
+    } else {
+        authority
+    };
+    let host = host_raw.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host == "localhost" || host.ends_with(".localhost") {
+        return Err(DomainError::validation(
+            "hy2_masquerade kind=proxy forbids loopback/internal host",
+        ));
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if is_forbidden_ssrf_ip(ip) {
+            return Err(DomainError::validation(
+                "hy2_masquerade kind=proxy forbids loopback, link-local, unspecified, or RFC1918 IP",
+            ));
+        }
+    } else if !config::domain(&host) {
+        return Err(DomainError::validation(
+            "hy2_masquerade kind=proxy requires a valid public hostname or IP",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_hy2_masquerade_dir(dir: &str) -> Result<(), DomainError> {
+    if !config::abs_path(dir) {
+        return Err(DomainError::validation(
+            "hy2_masquerade kind=file requires absolute dir path",
+        ));
+    }
+    const FORBIDDEN_PREFIXES: &[&str] = &[
+        "/etc",
+        "/proc",
+        "/sys",
+        "/root",
+        "/run",
+        "/var/lib/nodectl",
+        "/boot",
+        "/dev",
+    ];
+    if FORBIDDEN_PREFIXES.iter().any(|p| config::overlap(dir, p)) {
+        return Err(DomainError::validation(
+            "hy2_masquerade kind=file forbids sensitive system directory",
+        ));
+    }
+    Ok(())
+}
+
 fn validate_protocol_settings(
     inbound: &Inbound,
     ps: &InboundProtocolSettings,
@@ -3346,13 +3537,7 @@ fn validate_protocol_settings(
             ));
         }
         for fb in &ps.fallbacks {
-            let dest = fb.dest.trim();
-            if dest.is_empty()
-                || dest.len() > 256
-                || dest.chars().any(|c| c.is_whitespace() || c.is_control())
-            {
-                return Err(DomainError::validation("invalid fallback dest"));
-            }
+            validate_fallback_dest(fb.dest.trim())?;
             if let Some(xver) = fb.xver
                 && xver > 2
             {
@@ -3479,23 +3664,20 @@ fn validate_protocol_settings(
         if let Some(masq) = &ps.hy2_masquerade {
             match masq.kind {
                 HysteriaMasqueradeKind::File => {
-                    if !masq.dir.as_deref().is_some_and(config::abs_path) {
-                        return Err(DomainError::validation(
+                    let dir = masq.dir.as_deref().ok_or_else(|| {
+                        DomainError::validation(
                             "hy2_masquerade kind=file requires absolute dir path",
-                        ));
-                    }
+                        )
+                    })?;
+                    validate_hy2_masquerade_dir(dir)?;
                 }
                 HysteriaMasqueradeKind::Proxy => {
-                    let ok = masq.url.as_deref().is_some_and(|u| {
-                        (u.starts_with("http://") || u.starts_with("https://"))
-                            && u.len() <= 256
-                            && !u.chars().any(|c| c.is_whitespace() || c.is_control())
-                    });
-                    if !ok {
-                        return Err(DomainError::validation(
+                    let url = masq.url.as_deref().ok_or_else(|| {
+                        DomainError::validation(
                             "hy2_masquerade kind=proxy requires valid http(s) url",
-                        ));
-                    }
+                        )
+                    })?;
+                    validate_hy2_masquerade_url(url)?;
                 }
                 HysteriaMasqueradeKind::None | HysteriaMasqueradeKind::String => {}
             }
@@ -3721,7 +3903,6 @@ fn validate_security_settings(
         || !ss.tls_curve_preferences.is_empty()
         || ss.tls_reject_unknown_sni.is_some()
         || ss.tls_enable_session_resumption.is_some()
-        || ss.tls_ech_server_keys.is_some()
         || ss.tls_cert_file.is_some()
         || ss.tls_key_file.is_some()
         || ss.tls_ocsp_stapling.is_some();
@@ -4792,6 +4973,7 @@ mod tests {
             }),
             wg_private_key: Some(BASE64_STANDARD.encode([0x11u8; 32])),
             mldsa65_seed: Some(URL_SAFE_NO_PAD.encode([0x22u8; 32])),
+            ech_server_keys: Some("AQIDBAUGBwg=".into()),
         };
         patch.validate().expect("valid 16-byte SS-2022 key passes");
 
@@ -5515,5 +5697,267 @@ mod tests {
             Some(good_seed.as_str())
         );
         assert!(secrets.sensitive().contains(&good_seed.as_str()));
+
+        // ech_server_keys validation, redaction, persistence, and resolution
+        let bad_ech = InboundSecretPatch {
+            ech_server_keys: Some("has space".into()),
+            ..Default::default()
+        };
+        assert!(bad_ech.validate().is_err());
+        let empty_ech = InboundSecretPatch {
+            ech_server_keys: Some("   ".into()),
+            ..Default::default()
+        };
+        assert!(empty_ech.validate().is_err());
+        let huge_ech = InboundSecretPatch {
+            ech_server_keys: Some("A".repeat(8193)),
+            ..Default::default()
+        };
+        assert!(huge_ech.validate().is_err());
+
+        let good_ech = "AQIDBAUGBwgJCgsMDQ4PEA==".to_owned();
+        let good_ech_patch = InboundSecretPatch {
+            ech_server_keys: Some(good_ech.clone()),
+            ..Default::default()
+        };
+        good_ech_patch.validate().unwrap();
+        assert!(!format!("{good_ech_patch:?}").contains(&good_ech));
+        let mut cfg_ech = sample_cfg();
+        let ib_ech = make_base_inbound(
+            "vless-tls-ech",
+            Protocol::Vless,
+            Transport::Raw,
+            Security::Tls,
+            Listener::Dedicated,
+            10509,
+            "",
+        );
+        let (_, ech_id, _, ech_changed) = CatalogueEdit::Inbound {
+            id: None,
+            value: Some(ib_ech),
+            secrets: Some(good_ech_patch),
+        }
+        .apply_returning_id(&mut cfg_ech, &mut secrets)
+        .unwrap();
+        assert!(ech_changed);
+        assert_eq!(
+            resolve_inbound_ech_server_keys(&secrets, ech_id).as_deref(),
+            Some(good_ech.as_str())
+        );
+        assert!(secrets.sensitive().contains(&good_ech.as_str()));
+    }
+
+    #[test]
+    fn negative_controls_fallback_dest_and_hy2_masquerade_ssrf_and_dir() {
+        let id = Uuid::new_v4();
+
+        // 1. fallback.dest negative controls
+        for bad_dest in [
+            "0",
+            "99999",
+            "@abstract-socket",
+            "/run/nodectl/admin.sock",
+            "/run/nodectl",
+            "../etc/passwd",
+            "not-a-host-or-port",
+            "127.0.0.1:0",
+            ":8080",
+            "[::1]:0",
+        ] {
+            let mut cfg = sample_cfg();
+            let mut ib = make_base_inbound(
+                "fb-bad",
+                Protocol::Vless,
+                Transport::Raw,
+                Security::Tls,
+                Listener::Dedicated,
+                10601,
+                "",
+            );
+            ib.protocol_settings = Some(InboundProtocolSettings {
+                fallbacks: vec![InboundFallback {
+                    dest: bad_dest.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            cfg.management = Some(Catalogue {
+                inbounds: BTreeMap::from([(id, ib)]),
+                ..Default::default()
+            });
+            assert!(
+                validate_catalogue(&cfg).is_err(),
+                "fallback dest `{bad_dest}` must be rejected"
+            );
+        }
+        for good_dest in [
+            "8080",
+            "127.0.0.1:8080",
+            "[::1]:8080",
+            "backend.example.com:443",
+            "/tmp/app-fallback.sock",
+        ] {
+            let mut cfg = sample_cfg();
+            let mut ib = make_base_inbound(
+                "fb-good",
+                Protocol::Vless,
+                Transport::Raw,
+                Security::Tls,
+                Listener::Dedicated,
+                10601,
+                "",
+            );
+            ib.protocol_settings = Some(InboundProtocolSettings {
+                fallbacks: vec![InboundFallback {
+                    dest: good_dest.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            cfg.management = Some(Catalogue {
+                inbounds: BTreeMap::from([(id, ib)]),
+                ..Default::default()
+            });
+            validate_catalogue(&cfg)
+                .unwrap_or_else(|e| panic!("fallback dest `{good_dest}` must pass: {e}"));
+        }
+
+        // 2. hy2_masquerade.url SSRF negative controls
+        for bad_url in [
+            "http://127.0.0.1:8080",
+            "https://127.0.0.2/admin",
+            "http://localhost:80",
+            "https://sub.localhost/",
+            "http://[::1]:8080/",
+            "http://0.0.0.0/",
+            "http://[::]/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fe80::1]/",
+            "http://10.0.0.1/",
+            "http://172.16.0.1/",
+            "http://192.168.1.1/",
+            "http://[fc00::1]/",
+            "http://[fd12:3456::1]/",
+            "http://[::ffff:127.0.0.1]/",
+        ] {
+            let mut cfg = sample_cfg();
+            let mut ib = make_base_inbound(
+                "hy2-ssrf",
+                Protocol::Hysteria2,
+                Transport::Hysteria,
+                Security::Tls,
+                Listener::Dedicated,
+                10602,
+                "",
+            );
+            ib.protocol_settings = Some(InboundProtocolSettings {
+                hy2_masquerade: Some(HysteriaMasquerade {
+                    kind: HysteriaMasqueradeKind::Proxy,
+                    url: Some(bad_url.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            cfg.management = Some(Catalogue {
+                inbounds: BTreeMap::from([(id, ib)]),
+                ..Default::default()
+            });
+            assert!(
+                validate_catalogue(&cfg).is_err(),
+                "hy2_masquerade url `{bad_url}` must be rejected"
+            );
+        }
+        {
+            let mut cfg = sample_cfg();
+            let mut ib = make_base_inbound(
+                "hy2-ok-url",
+                Protocol::Hysteria2,
+                Transport::Hysteria,
+                Security::Tls,
+                Listener::Dedicated,
+                10602,
+                "",
+            );
+            ib.protocol_settings = Some(InboundProtocolSettings {
+                hy2_masquerade: Some(HysteriaMasquerade {
+                    kind: HysteriaMasqueradeKind::Proxy,
+                    url: Some("https://example.org/".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            cfg.management = Some(Catalogue {
+                inbounds: BTreeMap::from([(id, ib)]),
+                ..Default::default()
+            });
+            validate_catalogue(&cfg).expect("public https://example.org/ must pass");
+        }
+
+        // 3. hy2_masquerade.dir sensitive prefix negative controls
+        for bad_dir in [
+            "/etc",
+            "/etc/ssl",
+            "/proc/self",
+            "/sys/kernel",
+            "/root",
+            "/root/.ssh",
+            "/run/nodectl",
+            "/var/lib/nodectl",
+            "/var/lib/nodectl/secrets",
+            "/boot",
+            "/dev/shm",
+        ] {
+            let mut cfg = sample_cfg();
+            let mut ib = make_base_inbound(
+                "hy2-bad-dir",
+                Protocol::Hysteria2,
+                Transport::Hysteria,
+                Security::Tls,
+                Listener::Dedicated,
+                10603,
+                "",
+            );
+            ib.protocol_settings = Some(InboundProtocolSettings {
+                hy2_masquerade: Some(HysteriaMasquerade {
+                    kind: HysteriaMasqueradeKind::File,
+                    dir: Some(bad_dir.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            cfg.management = Some(Catalogue {
+                inbounds: BTreeMap::from([(id, ib)]),
+                ..Default::default()
+            });
+            assert!(
+                validate_catalogue(&cfg).is_err(),
+                "hy2_masquerade dir `{bad_dir}` must be rejected"
+            );
+        }
+        {
+            let mut cfg = sample_cfg();
+            let mut ib = make_base_inbound(
+                "hy2-ok-dir",
+                Protocol::Hysteria2,
+                Transport::Hysteria,
+                Security::Tls,
+                Listener::Dedicated,
+                10603,
+                "",
+            );
+            ib.protocol_settings = Some(InboundProtocolSettings {
+                hy2_masquerade: Some(HysteriaMasquerade {
+                    kind: HysteriaMasqueradeKind::File,
+                    dir: Some("/var/www/decoy".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            cfg.management = Some(Catalogue {
+                inbounds: BTreeMap::from([(id, ib)]),
+                ..Default::default()
+            });
+            validate_catalogue(&cfg).expect("/var/www/decoy must pass");
+        }
     }
 }

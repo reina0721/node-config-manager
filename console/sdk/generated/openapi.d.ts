@@ -2772,6 +2772,8 @@ export interface components {
             /** @default null */
             client_uuid: string | null;
             /** @default null */
+            ech_server_keys: string | null;
+            /** @default null */
             mldsa65_seed: string | null;
             /** @default null */
             password: string | null;
@@ -2812,8 +2814,6 @@ export interface components {
             tls_cipher_suites: string | null;
             /** @default [] */
             tls_curve_preferences: string[];
-            /** @default null */
-            tls_ech_server_keys: string | null;
             /** @default null */
             tls_enable_session_resumption: boolean | null;
             /** @default null */

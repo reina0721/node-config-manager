@@ -704,7 +704,7 @@ export function hydrateSecurityDraft(ib: Inbound): InboundSecurityDraft {
   draft.tls_curve_preferences = [...(ss.tls_curve_preferences ?? [])]
   draft.tls_reject_unknown_sni = Boolean(ss.tls_reject_unknown_sni)
   draft.tls_enable_session_resumption = Boolean(ss.tls_enable_session_resumption)
-  draft.tls_ech_server_keys = ss.tls_ech_server_keys ?? ''
+  draft.tls_ech_server_keys = ''
   draft.tls_cert_file = ss.tls_cert_file ?? ''
   draft.tls_key_file = ss.tls_key_file ?? ''
   draft.tls_ocsp_stapling = ss.tls_ocsp_stapling !== null && ss.tls_ocsp_stapling !== undefined
@@ -1303,7 +1303,6 @@ export function buildSecuritySettings(
     tls_cert_file: null,
     tls_cipher_suites: null,
     tls_curve_preferences: [],
-    tls_ech_server_keys: null,
     tls_enable_session_resumption: null,
     tls_key_file: null,
     tls_max_version: null,
@@ -1326,7 +1325,6 @@ export function buildSecuritySettings(
     }
     if (draft.tls_reject_unknown_sni) { out.tls_reject_unknown_sni = true; hasAny = true }
     if (draft.tls_enable_session_resumption) { out.tls_enable_session_resumption = true; hasAny = true }
-    if (draft.tls_ech_server_keys.trim()) { out.tls_ech_server_keys = draft.tls_ech_server_keys.trim(); hasAny = true }
     if (draft.tls_cert_file.trim()) { out.tls_cert_file = draft.tls_cert_file.trim(); hasAny = true }
     if (draft.tls_key_file.trim()) { out.tls_key_file = draft.tls_key_file.trim(); hasAny = true }
     const ocsp = parseOptInt(draft.tls_ocsp_stapling)

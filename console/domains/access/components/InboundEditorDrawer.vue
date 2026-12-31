@@ -853,8 +853,9 @@ function buildSecretPatch(): InboundSecretPatch | null {
       }
     : null
   const wgPriv = isWireguard.value ? (wgPrivateKey.value.trim() || null) : null
+  const echKeys = isTls.value ? (securityDraft.value.tls_ech_server_keys.trim() || null) : null
 
-  if (!clientUuid && !password && !ssMethodVal && !realityPriv && !realitySid && !mldsaSeed && !vlessEnc && !wgPriv) {
+  if (!clientUuid && !password && !ssMethodVal && !realityPriv && !realitySid && !mldsaSeed && !vlessEnc && !wgPriv && !echKeys) {
     return null
   }
   return {
@@ -866,6 +867,7 @@ function buildSecretPatch(): InboundSecretPatch | null {
     vless_encryption_key: vlessEnc,
     wg_private_key: wgPriv,
     mldsa65_seed: mldsaSeed,
+    ech_server_keys: echKeys,
   }
 }
 
