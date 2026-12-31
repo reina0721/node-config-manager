@@ -117,15 +117,17 @@ const streamExtra = ref('')
 type JsonPreviewSlice = 'all' | 'settings' | 'stream' | 'sniffing'
 const jsonPreviewSlice = ref<JsonPreviewSlice>('all')
 
-// 1-Click Server Keygen state
+// 1-Click Server Keygen & Manual Paste state
 const keygenBusy = ref<KeygenKind | null>(null)
 const ssMethod = ref<'2022-blake3-aes-128-gcm' | '2022-blake3-aes-256-gcm' | '2022-blake3-chacha20-poly1305'>('2022-blake3-aes-128-gcm')
 const generatedVlessEnc = ref<{ encryption: string; decryption: string } | null>(null)
 const generatedUuid = ref('')
 const generatedSsPassword = ref('')
-const generatedWgKeys = ref<{ privateKey: string; publicKey: string } | null>(null)
-const generatedRealityKeys = ref<{ privateKey: string; publicKey: string } | null>(null)
-const generatedShortIds = ref<string[]>([])
+const wgPrivateKey = ref('')
+const wgPublicKey = ref('')
+const realityPrivateKey = ref('')
+const realityPublicKey = ref('')
+const realityShortId = ref('')
 
 const SNIFFING_PROTOCOLS = ['http', 'tls', 'quic', 'fakedns'] as const
 const STREAM_EXTRA_MAX_BYTES = 4096
@@ -232,6 +234,7 @@ const needsPath = computed(() =>
 const needsFallbackParent = computed(() => listener.value === 'fallback')
 const isXhttp = computed(() => transport.value === 'xhttp')
 const isVless = computed(() => protocol.value === 'vless')
+const supportsVlessFlow = computed(() => isVless.value && transport.value === 'raw')
 const isShadowsocks = computed(() => protocol.value === 'shadowsocks' || protocol.value === 'shadowsocks-2022')
 const isWireguard = computed(() => protocol.value === 'wireguard' || protocol.value === 'amneziawg')
 const isTunnel = computed(() => protocol.value === 'tunnel')
@@ -415,9 +418,11 @@ function resetForm() {
   generatedVlessEnc.value = null
   generatedUuid.value = ''
   generatedSsPassword.value = ''
-  generatedWgKeys.value = null
-  generatedRealityKeys.value = null
-  generatedShortIds.value = []
+  wgPrivateKey.value = ''
+  wgPublicKey.value = ''
+  realityPrivateKey.value = ''
+  realityPublicKey.value = ''
+  realityShortId.value = ''
 
   tunnelListen.value = '127.0.0.1'
   tunnelNetwork.value = 'tcp'
@@ -520,21 +525,33 @@ watch(
 function onProtocolChange(next: string) {
   protocol.value = next as Protocol
   snapToValidCombination()
+  if (transport.value !== 'raw') {
+    flow.value = 'none'
+  }
 }
 
 function onTransportChange(next: string) {
   transport.value = next as CatalogueTransport
   snapToValidCombination()
+  if (transport.value !== 'raw') {
+    flow.value = 'none'
+  }
 }
 
 function onSecurityChange(next: string) {
   security.value = next as Security
   snapToValidCombination()
+  if (transport.value !== 'raw') {
+    flow.value = 'none'
+  }
 }
 
 function onListenerChange(next: string) {
   listener.value = next as Listener
   snapToValidCombination({ listener: listener.value })
+  if (transport.value !== 'raw') {
+    flow.value = 'none'
+  }
 }
 
 function buildPayload(): Inbound {
@@ -559,7 +576,7 @@ function buildPayload(): Inbound {
     uds_socket: isSharedHttps.value && trimmedUds ? trimmedUds : null,
     fallback_parent: needsFallbackParent.value && fallbackParent.value ? fallbackParent.value : null,
     xhttp_mode: isXhttp.value && xhttpMode.value ? (xhttpMode.value as XhttpMode) : null,
-    flow: isVless.value && flow.value && flow.value !== 'none' ? (flow.value as VlessFlow) : null,
+    flow: supportsVlessFlow.value && flow.value && flow.value !== 'none' ? (flow.value as VlessFlow) : null,
     vless_encryption: isVless.value ? vlessEncryption.value : null,
     reality_target: isReality.value && trimmedRealityTarget ? trimmedRealityTarget : null,
     reality_server_names: isReality.value && serverNames.length > 0 ? serverNames : null,
@@ -663,19 +680,13 @@ async function runKeygen(kind: KeygenKind) {
     } else if ((kind === 'ss2022_aes128' || kind === 'ss2022_aes256') && res.password) {
       generatedSsPassword.value = res.password
     } else if (kind === 'wireguard' && res.private_key && res.public_key) {
-      generatedWgKeys.value = {
-        privateKey: res.private_key,
-        publicKey: res.public_key,
-      }
+      wgPrivateKey.value = res.private_key
+      wgPublicKey.value = res.public_key
     } else if (kind === 'x25519' && res.private_key && res.public_key) {
-      generatedRealityKeys.value = {
-        privateKey: res.private_key,
-        publicKey: res.public_key,
-      }
+      realityPrivateKey.value = res.private_key
+      realityPublicKey.value = res.public_key
     } else if (kind === 'short_id' && res.short_id) {
-      if (!generatedShortIds.value.includes(res.short_id)) {
-        generatedShortIds.value = [...generatedShortIds.value, res.short_id]
-      }
+      realityShortId.value = res.short_id
     }
     toast.success(t('access.inbounds.keygenSuccessToast'))
   } catch (err) {
@@ -729,17 +740,17 @@ function buildSecretPatch(): InboundSecretPatch | null {
   const clientUuid = isVless.value ? (generatedUuid.value.trim() || null) : null
   const password = isShadowsocks.value ? (generatedSsPassword.value.trim() || null) : null
   const ssMethodVal = password && isShadowsocks.value ? ssMethod.value : null
-  const realityPriv = isReality.value ? (generatedRealityKeys.value?.privateKey.trim() || null) : null
-  const realityShortId = isReality.value ? (generatedShortIds.value[0]?.trim() || null) : null
+  const realityPriv = isReality.value ? (realityPrivateKey.value.trim() || null) : null
+  const realitySid = isReality.value ? (realityShortId.value.trim() || null) : null
   const vlessEnc = isVless.value && generatedVlessEnc.value
     ? {
         encryption: generatedVlessEnc.value.encryption,
         decryption: generatedVlessEnc.value.decryption,
       }
     : null
-  const wgPriv = isWireguard.value ? (generatedWgKeys.value?.privateKey.trim() || null) : null
+  const wgPriv = isWireguard.value ? (wgPrivateKey.value.trim() || null) : null
 
-  if (!clientUuid && !password && !ssMethodVal && !realityPriv && !realityShortId && !vlessEnc && !wgPriv) {
+  if (!clientUuid && !password && !ssMethodVal && !realityPriv && !realitySid && !vlessEnc && !wgPriv) {
     return null
   }
   return {
@@ -747,7 +758,7 @@ function buildSecretPatch(): InboundSecretPatch | null {
     password,
     ss_method: ssMethodVal,
     reality_private_key: realityPriv,
-    reality_short_id: realityShortId,
+    reality_short_id: realitySid,
     vless_encryption_key: vlessEnc,
     wg_private_key: wgPriv,
   }
@@ -899,6 +910,7 @@ async function runSubmit(dryRun: boolean) {
 
         <template v-if="isVless">
           <DkSelect
+            v-if="supportsVlessFlow"
             v-model="flow"
             :label="t('access.inbounds.flowLabel')"
             :options="flowOptions"
@@ -909,6 +921,24 @@ async function runSubmit(dryRun: boolean) {
             :label="t('access.inbounds.vlessEncLabel')"
           />
           <DkSection :title="t('access.inbounds.keygenSectionTitle')">
+            <div class="nc-keygen-field-row">
+              <DkField
+                v-model="generatedUuid"
+                class="nc-keygen-field-row__input"
+                :label="t('access.inbounds.keygenUuidLabel')"
+                :placeholder="t('access.inbounds.keygenUuidPlaceholder')"
+              />
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="key"
+                :loading="keygenBusy === 'uuid'"
+                :disabled="keygenBusy !== null"
+                @click="runKeygen('uuid')"
+              >
+                {{ t('access.inbounds.keygenGenerateAction') }}
+              </DkButton>
+            </div>
             <div class="nc-keygen-actions">
               <DkButton
                 variant="tonal"
@@ -920,16 +950,6 @@ async function runSubmit(dryRun: boolean) {
               >
                 {{ t('access.inbounds.keygenVlessEncAction') }}
               </DkButton>
-              <DkButton
-                variant="tonal"
-                size="sm"
-                icon="key"
-                :loading="keygenBusy === 'uuid'"
-                :disabled="keygenBusy !== null"
-                @click="runKeygen('uuid')"
-              >
-                {{ t('access.inbounds.keygenUuidAction') }}
-              </DkButton>
             </div>
             <div v-if="generatedVlessEnc" class="nc-keygen-output">
               <DkTonalRow :label="t('access.inbounds.keygenEncryptionLabel')">
@@ -939,44 +959,45 @@ async function runSubmit(dryRun: boolean) {
                 <DkCopyable :value="generatedVlessEnc.decryption" mono />
               </DkTonalRow>
             </div>
-            <div v-if="generatedUuid" class="nc-keygen-output">
-              <DkTonalRow :label="t('access.inbounds.keygenUuidLabel')">
-                <DkCopyable :value="generatedUuid" mono />
-              </DkTonalRow>
-            </div>
           </DkSection>
         </template>
 
         <DkSection v-if="isShadowsocks" :title="t('access.inbounds.keygenSectionTitle')">
-          <div class="nc-grid-2">
-            <DkSelect
-              :model-value="ssMethod"
-              :label="t('access.inbounds.keygenSsMethodLabel')"
-              :options="ssMethodOptions"
-              @update:model-value="v => { ssMethod = v as typeof ssMethod }"
+          <DkSelect
+            :model-value="ssMethod"
+            :label="t('access.inbounds.keygenSsMethodLabel')"
+            :options="ssMethodOptions"
+            @update:model-value="v => { ssMethod = v as typeof ssMethod }"
+          />
+          <div class="nc-keygen-field-row">
+            <DkField
+              v-model="generatedSsPassword"
+              class="nc-keygen-field-row__input"
+              :label="t('access.inbounds.keygenPasswordLabel')"
+              :placeholder="t('access.inbounds.keygenPasswordPlaceholder')"
             />
-            <div class="nc-keygen-align">
-              <DkButton
-                variant="tonal"
-                size="sm"
-                icon="key"
-                :loading="keygenBusy === ssKeygenKind"
-                :disabled="keygenBusy !== null"
-                @click="runKeygen(ssKeygenKind)"
-              >
-                {{ t('access.inbounds.keygenSsPasswordAction') }}
-              </DkButton>
-            </div>
-          </div>
-          <div v-if="generatedSsPassword" class="nc-keygen-output">
-            <DkTonalRow :label="t('access.inbounds.keygenPasswordLabel')">
-              <DkCopyable :value="generatedSsPassword" mono />
-            </DkTonalRow>
+            <DkButton
+              variant="tonal"
+              size="sm"
+              icon="key"
+              :loading="keygenBusy === ssKeygenKind"
+              :disabled="keygenBusy !== null"
+              @click="runKeygen(ssKeygenKind)"
+            >
+              {{ t('access.inbounds.keygenGenerateAction') }}
+            </DkButton>
           </div>
         </DkSection>
 
         <DkSection v-if="isWireguard" :title="t('access.inbounds.keygenSectionTitle')">
-          <div class="nc-keygen-actions">
+          <div class="nc-keygen-field-row">
+            <DkField
+              :model-value="wgPrivateKey"
+              class="nc-keygen-field-row__input"
+              :label="t('access.inbounds.keygenPrivateKeyLabel')"
+              :placeholder="t('access.inbounds.keygenPrivateKeyPlaceholder')"
+              @update:model-value="v => { wgPrivateKey = v; wgPublicKey = '' }"
+            />
             <DkButton
               variant="tonal"
               size="sm"
@@ -985,15 +1006,12 @@ async function runSubmit(dryRun: boolean) {
               :disabled="keygenBusy !== null"
               @click="runKeygen('wireguard')"
             >
-              {{ t('access.inbounds.keygenWgAction') }}
+              {{ t('access.inbounds.keygenGenerateAction') }}
             </DkButton>
           </div>
-          <div v-if="generatedWgKeys" class="nc-keygen-output">
-            <DkTonalRow :label="t('access.inbounds.keygenPrivateKeyLabel')">
-              <DkCopyable :value="generatedWgKeys.privateKey" mono />
-            </DkTonalRow>
+          <div v-if="wgPublicKey" class="nc-keygen-output">
             <DkTonalRow :label="t('access.inbounds.keygenPublicKeyLabel')">
-              <DkCopyable :value="generatedWgKeys.publicKey" mono />
+              <DkCopyable :value="wgPublicKey" mono />
             </DkTonalRow>
           </div>
         </DkSection>
@@ -1109,7 +1127,14 @@ async function runSubmit(dryRun: boolean) {
           </DkTonalRow>
 
           <DkSection :title="t('access.inbounds.keygenSectionTitle')">
-            <div class="nc-keygen-actions">
+            <div class="nc-keygen-field-row">
+              <DkField
+                :model-value="realityPrivateKey"
+                class="nc-keygen-field-row__input"
+                :label="t('access.inbounds.keygenPrivateKeyLabel')"
+                :placeholder="t('access.inbounds.keygenPrivateKeyPlaceholder')"
+                @update:model-value="v => { realityPrivateKey = v; realityPublicKey = '' }"
+              />
               <DkButton
                 variant="tonal"
                 size="sm"
@@ -1118,8 +1143,21 @@ async function runSubmit(dryRun: boolean) {
                 :disabled="keygenBusy !== null"
                 @click="runKeygen('x25519')"
               >
-                {{ t('access.inbounds.keygenX25519Action') }}
+                {{ t('access.inbounds.keygenGenerateAction') }}
               </DkButton>
+            </div>
+            <div v-if="realityPublicKey" class="nc-keygen-output">
+              <DkTonalRow :label="t('access.inbounds.keygenPublicKeyLabel')">
+                <DkCopyable :value="realityPublicKey" mono />
+              </DkTonalRow>
+            </div>
+            <div class="nc-keygen-field-row">
+              <DkField
+                v-model="realityShortId"
+                class="nc-keygen-field-row__input"
+                :label="t('access.inbounds.keygenShortIdLabel')"
+                :placeholder="t('access.inbounds.keygenShortIdPlaceholder')"
+              />
               <DkButton
                 variant="tonal"
                 size="sm"
@@ -1128,29 +1166,8 @@ async function runSubmit(dryRun: boolean) {
                 :disabled="keygenBusy !== null"
                 @click="runKeygen('short_id')"
               >
-                {{ t('access.inbounds.keygenShortIdAction') }}
+                {{ t('access.inbounds.keygenGenerateAction') }}
               </DkButton>
-              <DkButton
-                v-if="generatedShortIds.length > 0"
-                variant="text"
-                size="sm"
-                @click="generatedShortIds = []"
-              >
-                {{ t('access.inbounds.keygenClearShortIds') }}
-              </DkButton>
-            </div>
-            <div v-if="generatedRealityKeys" class="nc-keygen-output">
-              <DkTonalRow :label="t('access.inbounds.keygenPrivateKeyLabel')">
-                <DkCopyable :value="generatedRealityKeys.privateKey" mono />
-              </DkTonalRow>
-              <DkTonalRow :label="t('access.inbounds.keygenPublicKeyLabel')">
-                <DkCopyable :value="generatedRealityKeys.publicKey" mono />
-              </DkTonalRow>
-            </div>
-            <div v-if="generatedShortIds.length > 0" class="nc-keygen-output">
-              <DkTonalRow :label="t('access.inbounds.keygenShortIdLabel')">
-                <DkCopyable :value="generatedShortIds.join(', ')" mono />
-              </DkTonalRow>
             </div>
           </DkSection>
         </template>
@@ -1319,6 +1336,17 @@ async function runSubmit(dryRun: boolean) {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  margin-top: 8px;
+}
+.nc-keygen-field-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+.nc-keygen-field-row__input {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .nc-keygen-align {
   display: flex;

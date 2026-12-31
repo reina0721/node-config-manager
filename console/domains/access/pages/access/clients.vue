@@ -5,6 +5,8 @@ import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
   DkBadge,
+  DkBanner,
+  DkBatchTaskBar,
   DkButton,
   DkConfirmDangerDialog,
   DkCopyable,
@@ -18,14 +20,16 @@ import {
   DkSelect,
   DkSettingRow,
   DkSpinner,
+  DkStickyActionBar,
   DkSwitch,
   DkTrafficPill,
   DkWorkPage,
   useToast,
+  type DkBatchTaskSummary,
   type DkSelectOption,
   type DkTableColumn,
 } from '~/ui'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   fetchDeviceLinks,
@@ -80,12 +84,21 @@ const devicesByAccount = computed(() => {
 })
 
 const search = ref('')
-type ClientStatusPill = '' | 'active' | 'disabled' | 'over_quota' | 'soon'
+type ClientStatusPill = '' | 'active' | 'disabled' | 'quota_exceeded' | 'soon'
 type ClientSortKey = 'newest' | 'alpha' | 'traffic' | 'devices' | 'expiring'
 const statusFilter = ref<ClientStatusPill>('')
 const sortBy = ref<ClientSortKey>('newest')
 const expandedAccountIds = ref<string[]>([])
 const detailModalAccount = ref<ProxyAccountSummary | null>(null)
+const selectedRowIds = ref<string[]>([])
+const batchDeleteOpen = ref(false)
+const batchTask = ref<DkBatchTaskSummary | null>(null)
+
+// Import JSON modal state
+const importModalOpen = ref(false)
+const importJsonText = ref('')
+const importingAccounts = ref(false)
+const importFileInputRef = ref<HTMLInputElement | null>(null)
 
 const SOON_WINDOW_SECS = 7 * 86_400
 
@@ -98,20 +111,20 @@ function isExpiringSoon(acct: ProxyAccountSummary): boolean {
 const statusCounts = computed(() => {
   let active = 0
   let disabled = 0
-  let overQuota = 0
+  let quotaExceeded = 0
   let soon = 0
   for (const acct of accounts.value) {
     const eff = resolveEffectiveStatus(acct)
     if (eff === 'active') active += 1
     else if (eff === 'disabled') disabled += 1
-    else if (eff === 'over_quota') overQuota += 1
+    else if (eff === 'quota_exceeded') quotaExceeded += 1
     if (eff === 'expired' || isExpiringSoon(acct)) soon += 1
   }
   return {
     all: accounts.value.length,
     active,
     disabled,
-    over_quota: overQuota,
+    quota_exceeded: quotaExceeded,
     soon,
   }
 })
@@ -120,7 +133,7 @@ const statusPills = computed<Array<{ value: ClientStatusPill; label: string; cou
   { value: '', label: t('access.clients.filterStatusAll'), count: statusCounts.value.all },
   { value: 'active', label: t('access.clients.filterStatusEnabled'), count: statusCounts.value.active },
   { value: 'disabled', label: t('access.clients.filterStatusDisabled'), count: statusCounts.value.disabled },
-  { value: 'over_quota', label: t('access.clients.filterStatusDepleted'), count: statusCounts.value.over_quota },
+  { value: 'quota_exceeded', label: t('access.clients.filterStatusDepleted'), count: statusCounts.value.quota_exceeded },
   { value: 'soon', label: t('access.clients.filterStatusSoon'), count: statusCounts.value.soon },
 ])
 
@@ -163,6 +176,8 @@ const filteredAccounts = computed<ProxyAccountSummary[]>(() => {
       .join(' ')
     const haystack = [
       acct.username,
+      acct.uuid ?? '',
+      acct.sub_id ?? '',
       groupNames,
       ...acctDevs.map(d => `${d.label} ${d.id}`),
     ]
@@ -216,6 +231,63 @@ const tableRows = computed<ClientTableRow[]>(() => {
     }
   }
   return out
+})
+
+const accountRowMap = computed(() => {
+  const map = new Map<string, ProxyAccountSummary>()
+  for (const acct of accounts.value) {
+    map.set(`acct:${acct.id}`, acct)
+  }
+  return map
+})
+
+watch(accounts, () => {
+  const valid = selectedRowIds.value.filter(id => accountRowMap.value.has(id))
+  if (valid.length !== selectedRowIds.value.length) {
+    selectedRowIds.value = valid
+  }
+})
+
+const selectedAccounts = computed<ProxyAccountSummary[]>(() =>
+  selectedRowIds.value
+    .map(id => accountRowMap.value.get(id))
+    .filter((acct): acct is ProxyAccountSummary => Boolean(acct)),
+)
+
+function onUpdateSelectedRowIds(keys: string[]) {
+  selectedRowIds.value = keys.filter(id => accountRowMap.value.has(id))
+}
+
+function clearSelection() {
+  selectedRowIds.value = []
+}
+
+const parsedImportState = computed<{
+  accounts: Record<string, unknown>[]
+  error: string | null
+}>(() => {
+  const raw = importJsonText.value.trim()
+  if (!raw) return { accounts: [], error: null }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    let list: unknown
+    if (Array.isArray(parsed)) {
+      list = parsed
+    } else if (parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).accounts)) {
+      list = (parsed as Record<string, unknown>).accounts
+    } else {
+      return { accounts: [], error: t('access.clients.importInvalidJson') }
+    }
+    if (!Array.isArray(list) || list.some(item => !item || typeof item !== 'object' || Array.isArray(item))) {
+      return { accounts: [], error: t('access.clients.importInvalidJson') }
+    }
+    if (list.length === 0 || list.length > 50) {
+      return { accounts: [], error: t('access.clients.importRangeError', { count: list.length }) }
+    }
+    return { accounts: list as Record<string, unknown>[], error: null }
+  } catch {
+    return { accounts: [], error: t('access.clients.importInvalidJson') }
+  }
 })
 
 // Compact 1280px/1440px-safe column budget (total min <= 764px; sticky right actions never clip)
@@ -276,26 +348,28 @@ const deleteAccountTarget = ref<ProxyAccountSummary | null>(null)
 const revokeDeviceTarget = ref<ProxyDeviceSummary | null>(null)
 
 function resolveEffectiveStatus(acct: ProxyAccountSummary): string {
-  if (acct.effective_status) return acct.effective_status
+  if (acct.effective_status) {
+    return acct.effective_status === 'over_quota' ? 'quota_exceeded' : acct.effective_status
+  }
   if (acct.disabled) return 'disabled'
   const nowSec = Math.floor(Date.now() / 1000)
   if (acct.expires_at && acct.expires_at <= nowSec) return 'expired'
   const used = (acct.used_up_bytes ?? 0) + (acct.used_down_bytes ?? 0)
-  if (acct.quota_bytes && acct.quota_bytes > 0 && used >= acct.quota_bytes) return 'over_quota'
+  if (acct.quota_bytes && acct.quota_bytes > 0 && used >= acct.quota_bytes) return 'quota_exceeded'
   return 'active'
 }
 
 function statusBadgeTone(status: string): 'success' | 'warning' | 'danger' | 'neutral' {
   if (status === 'active') return 'success'
   if (status === 'expired') return 'warning'
-  if (status === 'over_quota') return 'danger'
+  if (status === 'quota_exceeded' || status === 'over_quota') return 'danger'
   return 'neutral'
 }
 
 function statusLabel(status: string): string {
   if (status === 'active') return t('access.clients.statusActive')
   if (status === 'expired') return t('access.clients.statusExpired')
-  if (status === 'over_quota') return t('access.clients.statusOverQuota')
+  if (status === 'quota_exceeded' || status === 'over_quota') return t('access.clients.statusOverQuota')
   return t('access.clients.statusDisabled')
 }
 
@@ -625,6 +699,220 @@ async function onConfirmRevokeDevice() {
     busy.value = false
   }
 }
+
+async function onBatchSetEnabled(nextEnabled: boolean) {
+  const targets = [...selectedAccounts.value]
+  if (targets.length === 0) return
+  const taskId = `clients-batch-${nextEnabled ? 'enable' : 'disable'}-${Date.now()}`
+  const taskLabel = nextEnabled
+    ? t('access.clients.batchEnableTaskLabel', { count: targets.length })
+    : t('access.clients.batchDisableTaskLabel', { count: targets.length })
+  batchTask.value = {
+    id: taskId,
+    label: taskLabel,
+    total: targets.length,
+    succeeded: 0,
+    failed: 0,
+    status: 'running',
+  }
+  busy.value = true
+  let succeeded = 0
+  let failed = 0
+  try {
+    for (const acct of targets) {
+      try {
+        await runProxyAccessAction({
+          action: 'update_account',
+          payload: { id: acct.id, disabled: !nextEnabled },
+        })
+        succeeded += 1
+      } catch (err) {
+        failed += 1
+        reportApiErrorToast(err)
+      }
+      batchTask.value = {
+        id: taskId,
+        label: taskLabel,
+        total: targets.length,
+        succeeded,
+        failed,
+        status: 'running',
+      }
+    }
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: targets.length,
+      succeeded,
+      failed,
+      status: 'completed',
+    }
+    if (succeeded > 0) {
+      toast.success(
+        nextEnabled
+          ? t('access.clients.batchEnabledToast', { count: succeeded })
+          : t('access.clients.batchDisabledToast', { count: succeeded }),
+      )
+      selectedRowIds.value = []
+      await refresh()
+    }
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onBatchResetTraffic() {
+  const targets = [...selectedAccounts.value]
+  if (targets.length === 0) return
+  const resetKeys: string[] = []
+  for (const acct of targets) {
+    const acctDevs = devicesByAccount.value.get(acct.id) ?? []
+    for (const dev of acctDevs) {
+      resetKeys.push(dev.id)
+    }
+    if (acct.uuid) {
+      resetKeys.push(`client:${acct.uuid}`)
+    }
+  }
+  if (resetKeys.length === 0) {
+    toast.info(t('access.clients.resetTrafficNoDevices'))
+    return
+  }
+  const taskId = `clients-batch-reset-${Date.now()}`
+  const taskLabel = t('access.clients.batchResetTrafficTaskLabel', { count: targets.length })
+  batchTask.value = {
+    id: taskId,
+    label: taskLabel,
+    total: targets.length,
+    succeeded: 0,
+    failed: 0,
+    status: 'running',
+  }
+  busy.value = true
+  try {
+    await resetStats({ account_devices: resetKeys })
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: targets.length,
+      succeeded: targets.length,
+      failed: 0,
+      status: 'completed',
+    }
+    selectedRowIds.value = []
+    toast.success(t('access.clients.batchTrafficResetToast', { count: targets.length }))
+    await refresh()
+  } catch (err) {
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: targets.length,
+      succeeded: 0,
+      failed: targets.length,
+      status: 'completed',
+    }
+    reportApiErrorToast(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onConfirmBatchDelete() {
+  const targets = [...selectedAccounts.value]
+  if (targets.length === 0) return
+  const taskId = `clients-batch-delete-${Date.now()}`
+  const taskLabel = t('access.clients.batchDeleteTaskLabel', { count: targets.length })
+  batchTask.value = {
+    id: taskId,
+    label: taskLabel,
+    total: targets.length,
+    succeeded: 0,
+    failed: 0,
+    status: 'running',
+  }
+  busy.value = true
+  let succeeded = 0
+  let failed = 0
+  try {
+    for (const acct of targets) {
+      try {
+        await runProxyAccessAction({
+          action: 'delete_account',
+          payload: { id: acct.id },
+        })
+        succeeded += 1
+      } catch (err) {
+        failed += 1
+        reportApiErrorToast(err)
+      }
+      batchTask.value = {
+        id: taskId,
+        label: taskLabel,
+        total: targets.length,
+        succeeded,
+        failed,
+        status: 'running',
+      }
+    }
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: targets.length,
+      succeeded,
+      failed,
+      status: 'completed',
+    }
+    batchDeleteOpen.value = false
+    if (succeeded > 0) {
+      selectedRowIds.value = []
+      toast.success(t('access.clients.batchDeletedToast', { count: succeeded }))
+      await refresh()
+    }
+  } finally {
+    busy.value = false
+  }
+}
+
+function openImportModal() {
+  importJsonText.value = ''
+  importModalOpen.value = true
+}
+
+function onImportFileSelected(event: Event) {
+  const input = event.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file) return
+  const reader = new FileReader()
+  reader.addEventListener('load', () => {
+    if (typeof reader.result === 'string') {
+      importJsonText.value = reader.result
+    }
+  })
+  reader.readAsText(file)
+  if (input) input.value = ''
+}
+
+async function onSubmitImportJson() {
+  if (parsedImportState.value.accounts.length === 0 || parsedImportState.value.error) return
+  importingAccounts.value = true
+  try {
+    const res = await runProxyAccessAction({
+      action: 'batch_import',
+      payload: {
+        accounts: parsedImportState.value.accounts,
+      },
+    })
+    const count = res.data.created_count ?? parsedImportState.value.accounts.length
+    importModalOpen.value = false
+    importJsonText.value = ''
+    toast.success(t('access.clients.importSuccessToast', { count }))
+    await refresh()
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    importingAccounts.value = false
+  }
+}
 </script>
 
 <template>
@@ -635,15 +923,20 @@ async function onConfirmRevokeDevice() {
       </DkButton>
       <DkButton
         variant="tonal"
+        icon="upload"
+        :disabled="busy"
+        @click="openImportModal"
+      >
+        {{ t('access.clients.importAccountsAction') }}
+      </DkButton>
+      <DkButton
+        variant="tonal"
         icon="download"
         :loading="exportingAccounts"
         :disabled="busy"
         @click="onExportAccountsJson"
       >
         {{ t('access.clients.exportAccountsAction') }}
-      </DkButton>
-      <DkButton variant="tonal" icon="zap" :loading="busy" @click="toggleGateway">
-        {{ payload?.enabled ? t('access.clients.disableAction') : t('access.clients.enableAction') }}
       </DkButton>
       <DkButton variant="tonal" icon="refresh" :loading="query.isFetching.value" @click="query.refetch()">
         {{ t('access.common.refresh') }}
@@ -658,42 +951,6 @@ async function onConfirmRevokeDevice() {
       show-progress
       @retry="query.refetch()"
     >
-      <div class="nc-gateway-strip">
-        <div class="nc-gateway-strip__info">
-          <span
-            class="nc-online-dot"
-            :class="payload?.enabled || hasActiveClients ? 'nc-online-dot--on' : 'nc-online-dot--off'"
-          />
-          <strong class="nc-gateway-strip__title">{{ t('access.clients.gatewayStripLabel') }}</strong>
-          <DkBadge :tone="hasActiveClients ? 'success' : 'info'" size="sm">
-            {{ t('access.clients.directReadyBadge') }}
-          </DkBadge>
-          <DkBadge :tone="portalBadgeTone" size="sm">
-            {{ portalBadgeLabel }}
-          </DkBadge>
-          <span class="nc-gateway-strip__sep" aria-hidden="true">·</span>
-          <span class="nc-gateway-strip__metric">
-            {{ t('access.clients.ttlLabel') }}: <strong>{{ formatHumanTtl(payload?.ttl_seconds) }}</strong>
-          </span>
-          <span class="nc-gateway-strip__sep" aria-hidden="true">·</span>
-          <span class="nc-gateway-strip__metric dk-tabular">
-            {{ t('access.clients.usersCountLabel') }}: <strong>{{ accounts.length }}</strong>
-          </span>
-          <span class="nc-gateway-strip__sep" aria-hidden="true">·</span>
-          <span class="nc-gateway-strip__metric dk-tabular">
-            {{ t('access.clients.sessionsCountLabel') }}: <strong>{{ payload?.active_session_count ?? 0 }}</strong>
-          </span>
-        </div>
-        <div class="nc-gateway-strip__links">
-          <DkButton variant="text" size="sm" icon="share-2" @click="router.push('/access/share')">
-            {{ t('access.clients.quickShareAction') }}
-          </DkButton>
-          <DkButton variant="text" size="sm" icon="download" @click="router.push('/access/clients-export')">
-            {{ t('access.clients.quickExportAction') }}
-          </DkButton>
-        </div>
-      </div>
-
       <div class="nc-status-pills" role="group" :aria-label="t('access.clients.colStatus')">
         <DkButton
           v-for="pill in statusPills"
@@ -733,11 +990,17 @@ async function onConfirmRevokeDevice() {
         :rows="tableRows"
         :columns="columns"
         row-key="rowId"
+        selectable
+        :row-selectable="row => row.rowType === 'account'"
+        :selected-keys="selectedRowIds"
+        :select-all-label="t('access.clients.selectAllLabel')"
+        :select-row-label="t('access.clients.selectRowLabel')"
         :row-height="60"
         :loading="query.isFetching.value"
         :filtered="hasFilters"
         :empty-title="t('access.clients.emptyTitle')"
         :empty-description="t('access.clients.emptyDesc')"
+        @update:selected-keys="onUpdateSelectedRowIds"
         @clear-filters="clearFilters"
       >
         <template #cell-enabled="{ row }">
@@ -888,7 +1151,7 @@ async function onConfirmRevokeDevice() {
               size="sm"
               icon="rotate-ccw"
               :label="t('access.clients.resetTrafficAction')"
-              :disabled="busy || row.accountDevices.length === 0"
+              :disabled="busy || (row.accountDevices.length === 0 && !row.account.uuid)"
               @click.stop="onResetAccountTraffic(row.account)"
             />
             <DkIconButton
@@ -933,7 +1196,110 @@ async function onConfirmRevokeDevice() {
           </div>
         </template>
       </DkDataTable>
+
+      <details class="nc-legacy-disclosure">
+        <summary class="nc-legacy-disclosure__summary">
+          <div class="nc-gateway-strip__info">
+            <span
+              class="nc-online-dot"
+              :class="payload?.enabled || hasActiveClients ? 'nc-online-dot--on' : 'nc-online-dot--off'"
+            />
+            <span class="nc-legacy-disclosure__title">{{ t('access.clients.legacyToolsSummary') }}</span>
+            <DkBadge :tone="portalBadgeTone" size="sm">
+              {{ portalBadgeLabel }}
+            </DkBadge>
+            <span class="nc-gateway-strip__sep" aria-hidden="true">·</span>
+            <span class="nc-gateway-strip__metric dk-tabular">
+              {{ t('access.clients.sessionsCountLabel') }}: <strong>{{ payload?.active_session_count ?? 0 }}</strong>
+            </span>
+          </div>
+          <DkIcon name="chevron-down" :size="15" class="nc-legacy-disclosure__chevron" />
+        </summary>
+        <div class="nc-legacy-disclosure__body">
+          <div class="nc-gateway-strip__info">
+            <DkBadge :tone="hasActiveClients ? 'success' : 'info'" size="sm">
+              {{ t('access.clients.directReadyBadge') }}
+            </DkBadge>
+            <span class="nc-gateway-strip__metric">
+              {{ t('access.clients.ttlLabel') }}: <strong>{{ formatHumanTtl(payload?.ttl_seconds) }}</strong>
+            </span>
+            <span class="nc-gateway-strip__sep" aria-hidden="true">·</span>
+            <span class="nc-gateway-strip__metric dk-tabular">
+              {{ t('access.clients.usersCountLabel') }}: <strong>{{ accounts.length }}</strong>
+            </span>
+          </div>
+          <div class="nc-gateway-strip__links">
+            <DkButton variant="tonal" size="sm" icon="zap" :loading="busy" @click="toggleGateway">
+              {{ payload?.enabled ? t('access.clients.disableAction') : t('access.clients.enableAction') }}
+            </DkButton>
+            <DkButton variant="text" size="sm" icon="share-2" @click="router.push('/access/share')">
+              {{ t('access.clients.quickShareAction') }}
+            </DkButton>
+            <DkButton variant="text" size="sm" icon="download" @click="router.push('/access/clients-export')">
+              {{ t('access.clients.quickExportAction') }}
+            </DkButton>
+          </div>
+        </div>
+      </details>
+
+      <DkStickyActionBar
+        :visible="selectedAccounts.length > 0"
+        :summary="t('access.clients.batchSelectedSummary', { count: selectedAccounts.length })"
+      >
+        <template #actions>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="check"
+            :disabled="busy"
+            @click="onBatchSetEnabled(true)"
+          >
+            {{ t('access.clients.batchEnableAction') }}
+          </DkButton>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="pause"
+            :disabled="busy"
+            @click="onBatchSetEnabled(false)"
+          >
+            {{ t('access.clients.batchDisableAction') }}
+          </DkButton>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="rotate-ccw"
+            :disabled="busy"
+            @click="onBatchResetTraffic"
+          >
+            {{ t('access.clients.batchResetTrafficAction') }}
+          </DkButton>
+          <DkButton
+            variant="danger"
+            size="sm"
+            icon="trash"
+            :disabled="busy"
+            @click="batchDeleteOpen = true"
+          >
+            {{ t('access.clients.batchDeleteAction') }}
+          </DkButton>
+          <DkButton
+            variant="text"
+            size="sm"
+            :disabled="busy"
+            @click="clearSelection"
+          >
+            {{ t('access.clients.batchClearSelection') }}
+          </DkButton>
+        </template>
+      </DkStickyActionBar>
     </DkAsyncBoundary>
+
+    <DkBatchTaskBar
+      :task="batchTask"
+      :dismiss-label="t('access.common.close')"
+      @dismiss="batchTask = null"
+    />
 
     <ClientEditorDrawer
       :open="accountDrawerOpen"
@@ -1043,6 +1409,81 @@ async function onConfirmRevokeDevice() {
       @register-device="acct => { deviceDialogAccount = acct }"
     />
 
+    <DkDialog
+      :open="importModalOpen"
+      :title="t('access.clients.importModalTitle')"
+      size="lg"
+      @update:open="v => { importModalOpen = v }"
+    >
+      <div class="nc-dialog-form">
+        <div class="nc-import-toolbar">
+          <input
+            ref="importFileInputRef"
+            type="file"
+            accept=".json,application/json"
+            class="nc-hidden-file"
+            @change="onImportFileSelected"
+          >
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="upload"
+            :disabled="importingAccounts"
+            @click="importFileInputRef?.click()"
+          >
+            {{ t('access.clients.importLoadFileAction') }}
+          </DkButton>
+          <DkBadge
+            v-if="parsedImportState.accounts.length > 0 && !parsedImportState.error"
+            tone="success"
+            size="sm"
+          >
+            {{ t('access.clients.importParsedCount', { count: parsedImportState.accounts.length }) }}
+          </DkBadge>
+        </div>
+        <DkBanner
+          v-if="parsedImportState.error"
+          tone="danger"
+          :title="parsedImportState.error"
+        />
+        <DkField
+          v-model="importJsonText"
+          type="textarea"
+          :rows="10"
+          :label="t('access.clients.importJsonLabel')"
+          :placeholder="t('access.clients.importJsonPlaceholder')"
+          :supporting-text="t('access.clients.importJsonHint')"
+        />
+      </div>
+      <template #footer>
+        <DkButton variant="text" :disabled="importingAccounts" @click="importModalOpen = false">
+          {{ t('access.clients.cancelAction') }}
+        </DkButton>
+        <DkButton
+          variant="filled"
+          icon="upload"
+          :loading="importingAccounts"
+          :disabled="parsedImportState.accounts.length === 0 || Boolean(parsedImportState.error)"
+          @click="onSubmitImportJson"
+        >
+          {{ t('access.clients.importSubmitAction', { count: parsedImportState.accounts.length }) }}
+        </DkButton>
+      </template>
+    </DkDialog>
+
+    <DkConfirmDangerDialog
+      :open="batchDeleteOpen"
+      :title="t('access.clients.batchDeleteTitle')"
+      :description="t('access.clients.batchDeleteDesc', { count: selectedAccounts.length })"
+      confirm-keyword="delete"
+      :require-reason="false"
+      :confirm-label="t('access.clients.batchDeleteAction')"
+      :cancel-label="t('access.clients.cancelAction')"
+      :loading="busy"
+      @update:open="v => { batchDeleteOpen = v }"
+      @confirm="onConfirmBatchDelete"
+    />
+
     <DkConfirmDangerDialog
       :open="Boolean(deleteAccountTarget)"
       :title="t('access.clients.deleteAccountTitle')"
@@ -1072,16 +1513,55 @@ async function onConfirmRevokeDevice() {
 </template>
 
 <style scoped>
-.nc-gateway-strip {
+.nc-legacy-disclosure {
+  border-radius: var(--dk-radius-lg);
+  background: var(--dk-surface-card);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+.nc-legacy-disclosure__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.nc-legacy-disclosure__summary::-webkit-details-marker {
+  display: none;
+}
+.nc-legacy-disclosure__title {
+  font-size: var(--dk-text-xs);
+  font-weight: var(--dk-weight-semibold);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.nc-legacy-disclosure__chevron {
+  color: var(--md-sys-color-on-surface-variant);
+  transition: transform 0.16s ease;
+  flex-shrink: 0;
+}
+.nc-legacy-disclosure[open] .nc-legacy-disclosure__chevron {
+  transform: rotate(180deg);
+}
+.nc-legacy-disclosure__body {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 14px;
-  padding: 8px 14px;
-  border-radius: var(--dk-radius-lg);
-  background: var(--dk-surface-card);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  gap: 10px 14px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+.nc-import-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nc-hidden-file {
+  display: none;
 }
 .nc-status-pills {
   display: flex;

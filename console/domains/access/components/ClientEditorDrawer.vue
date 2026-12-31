@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { reportApiErrorToast } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkBadge,
@@ -14,17 +15,19 @@ import {
   DkSelect,
   DkSwitch,
   DkTabs,
+  useToast,
   type DkSegmentOption,
   type DkSelectOption,
   type DkTabItem,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
-import type {
-  ClientResetCycle,
-  Group,
-  Inbound,
-  ProxyAccountSummary,
-  ProxyAuthMode,
+import {
+  runProxyAccessAction,
+  type ClientResetCycle,
+  type Group,
+  type Inbound,
+  type ProxyAccountSummary,
+  type ProxyAuthMode,
 } from '../api/accessApi.ts'
 
 export interface ClientEditorSubmitPayload {
@@ -66,6 +69,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useConsoleI18n()
+const toast = useToast()
 const GIB = 1024 * 1024 * 1024
 
 type ClientTab = 'basic' | 'credentials' | 'links'
@@ -85,6 +89,8 @@ const startAfterFirstUse = ref(false)
 const resetCycle = ref<ClientResetCycle>('none')
 const deviceLimit = ref('2')
 const portalPassword = ref('')
+const resetPortalPassword = ref('')
+const resettingPortalPassword = ref(false)
 
 // Credentials tab state
 const clientUuid = ref('')
@@ -173,6 +179,7 @@ function hydrate() {
   validationError.value = null
   rotateSubIdOnSave.value = false
   portalPassword.value = ''
+  resetPortalPassword.value = ''
 
   if (props.account) {
     const acct = props.account
@@ -257,6 +264,26 @@ function triggerRotateSubId() {
     rotateSubIdOnSave.value = !rotateSubIdOnSave.value
   } else {
     subId.value = generateRandomToken(16, 'abcdefghijklmnopqrstuvwxyz0123456789')
+  }
+}
+
+async function onResetPortalPassword() {
+  if (!props.account || resetPortalPassword.value.length < 6) return
+  resettingPortalPassword.value = true
+  try {
+    await runProxyAccessAction({
+      action: 'reset_password',
+      payload: {
+        id: props.account.id,
+        password: resetPortalPassword.value,
+      },
+    })
+    resetPortalPassword.value = ''
+    toast.success(t('access.clients.editor.portalPasswordResetToast', { username: props.account.username }))
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    resettingPortalPassword.value = false
   }
 }
 
@@ -440,6 +467,26 @@ function onSubmit() {
                 :placeholder="t('access.clients.passwordPlaceholder')"
                 required
               />
+            </div>
+            <div v-if="isEdit" class="nc-cred-row">
+              <DkField
+                v-model="resetPortalPassword"
+                type="password"
+                class="nc-cred-row__field"
+                :label="t('access.clients.editor.resetPortalPasswordLabel')"
+                :placeholder="t('access.clients.passwordPlaceholder')"
+                :supporting-text="t('access.clients.editor.resetPortalPasswordHint')"
+              />
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="key"
+                :loading="resettingPortalPassword"
+                :disabled="busy || resettingPortalPassword || resetPortalPassword.length < 6"
+                @click="onResetPortalPassword"
+              >
+                {{ t('access.clients.editor.resetPortalPasswordAction') }}
+              </DkButton>
             </div>
           </DkSection>
         </template>

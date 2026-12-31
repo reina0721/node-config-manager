@@ -54,7 +54,7 @@ const dryRunResult = ref<CatalogueCommitResponse | null>(null)
 // Form state
 const remark = ref('')
 const description = ref('')
-const inbound = ref('xhttp')
+const inbound = ref('')
 const addressesText = ref('')
 const port = ref('443')
 const order = ref('10')
