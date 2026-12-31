@@ -179,7 +179,7 @@ export function createNodectlClient(opts: NodectlClientOptions = {}): NodectlCli
   }
 }
 
-function isAbortError(err: unknown): boolean {
+export function isAbortError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false
   const e = err as { name?: string; cause?: { name?: string } }
   return e.name === 'AbortError' || e.cause?.name === 'AbortError'

@@ -528,7 +528,7 @@ function securityLabel(sec: Security): string {
         <template #cell-clients="{ row }">
           <DkPopover v-if="row.rowType === 'inbound' && row.clientsCount !== null" side="bottom" align="start">
             <template #trigger>
-              <DkButton variant="text" size="sm" class="nc-client-trigger" @click.stop>
+              <DkButton variant="text" size="sm" class="nc-client-trigger">
                 <DkBadge
                   :tone="row.clientsCount > 0 ? 'info' : 'neutral'"
                   size="sm"

@@ -23,9 +23,12 @@ withDefaults(
 )
 
 const open = ref(false)
-const triggerEl = ref<HTMLElement | null>(null)
+const portalTarget = ref<string | HTMLElement>('body')
 
 function onOpenChange(next: boolean) {
+  if (next && typeof document !== 'undefined') {
+    portalTarget.value = overlayPortalTarget(document.activeElement as HTMLElement | null)
+  }
   open.value = next
   if (!next) markOverlayFocusRestorationWindow()
 }
@@ -34,11 +37,9 @@ function onOpenChange(next: boolean) {
 <template>
   <PopoverRoot :open="open" :modal="false" @update:open="onOpenChange">
     <PopoverTrigger as-child>
-      <span ref="triggerEl" class="dk-popover-anchor">
-        <slot name="trigger" :open="open" />
-      </span>
+      <slot name="trigger" :open="open" />
     </PopoverTrigger>
-    <PopoverPortal :to="overlayPortalTarget(triggerEl)">
+    <PopoverPortal :to="portalTarget">
       <PopoverContent
         class="dk-popover-content"
         :side="side"

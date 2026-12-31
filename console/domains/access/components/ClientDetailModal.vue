@@ -60,10 +60,14 @@ function qrDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 }
 
+let requestSeq = 0
+
 async function loadDeviceLinks(deviceId: string) {
-  if (!deviceId) {
+  const seq = ++requestSeq
+  if (!deviceId || !props.open) {
     linksData.value = null
     shareLinks.value = null
+    loading.value = false
     return
   }
   loading.value = true
@@ -72,13 +76,14 @@ async function loadDeviceLinks(deviceId: string) {
       fetchDeviceLinks(deviceId),
       fetchShareLinks({ device_id: deviceId }).catch(() => null),
     ])
-    if (selectedDeviceId.value !== deviceId) return
+    if (seq !== requestSeq || !props.open || selectedDeviceId.value !== deviceId) return
     linksData.value = devRes.data
     shareLinks.value = shareRes
   } catch (err) {
+    if (seq !== requestSeq || !props.open) return
     reportApiErrorToast(err)
   } finally {
-    if (selectedDeviceId.value === deviceId) {
+    if (seq === requestSeq) {
       loading.value = false
     }
   }
@@ -88,27 +93,32 @@ watch(
   () => [props.open, props.account?.id, activeDevices.value.map(d => d.id).join(',')] as const,
   ([isOpen]) => {
     if (!isOpen || !props.account) {
+      requestSeq += 1
+      selectedDeviceId.value = ''
       linksData.value = null
       shareLinks.value = null
+      loading.value = false
       return
     }
     const firstActive = activeDevices.value[0]?.id ?? ''
     if (!selectedDeviceId.value || !activeDevices.value.some(d => d.id === selectedDeviceId.value)) {
       selectedDeviceId.value = firstActive
+      return
     }
-    if (selectedDeviceId.value) {
-      void loadDeviceLinks(selectedDeviceId.value)
-    } else {
-      linksData.value = null
-      shareLinks.value = null
-    }
+    void loadDeviceLinks(selectedDeviceId.value)
   },
   { immediate: true },
 )
 
 watch(selectedDeviceId, (id) => {
-  if (props.open && id) {
+  if (!props.open) return
+  if (id) {
     void loadDeviceLinks(id)
+  } else {
+    requestSeq += 1
+    linksData.value = null
+    shareLinks.value = null
+    loading.value = false
   }
 })
 
