@@ -587,11 +587,23 @@ impl ProxyAccessDomain {
         let db = self.load()?;
         let now = now_secs();
         let ledger = self.traffic_snapshot(now);
-        let cfg_domain = self
+        let cfg_base_url = self
             .store
             .load_raw_inputs()
             .ok()
-            .map(|(c, _)| c.node.domain)
+            .and_then(|(c, _)| {
+                let has_override = c
+                    .distribution
+                    .as_ref()
+                    .and_then(|d| d.public_base_url.as_deref())
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+                if has_override || !c.node.domain.trim().is_empty() {
+                    Some(c.public_subscription_base_url())
+                } else {
+                    None
+                }
+            })
             .unwrap_or_default();
         let active_sessions: BTreeMap<Uuid, &DeviceSession> = db
             .sessions
@@ -645,10 +657,10 @@ impl ProxyAccessDomain {
                 .to_owned();
                 let sub_url = if a.sub_id.is_empty() {
                     None
-                } else if cfg_domain.trim().is_empty() {
+                } else if cfg_base_url.trim().is_empty() {
                     Some(format!("/nodes/sub/{}", a.sub_id))
                 } else {
-                    Some(format!("https://{cfg_domain}/nodes/sub/{}", a.sub_id))
+                    Some(format!("{cfg_base_url}/nodes/sub/{}", a.sub_id))
                 };
                 ProxyAccountSummary {
                     id: a.id,

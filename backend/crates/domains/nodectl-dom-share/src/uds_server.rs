@@ -23,11 +23,11 @@ use nodectl_kernel::{DomainError, ErrorCode, ShutdownCoordinator};
 use nodectl_render::{
     ShareClientIdentity,
     client_export::{
-        mihomo_proxies_yaml_for_client, mihomo_weighted_yaml_for_client,
+        mihomo_proxies_yaml_for_client, mihomo_weighted_yaml_for_client, singbox_config_doc,
         singbox_config_doc_for_client, xray_profiles_for_client,
     },
     compile_host_share_links, mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles,
-    share_uri::compile_client_share_links,
+    share_uri::{collect_hosts_with_direct_fallback, compile_client_share_links},
 };
 use nodectl_sys_store::ReleaseStore;
 use serde::Deserialize;
@@ -101,15 +101,20 @@ fn negotiate_format_from_ua(
         || ua.contains("stash")
     {
         "mihomo-weighted"
+    } else if ua.contains("sing-box")
+        || ua.contains("singbox")
+        || ua.contains("sfa")
+        || ua.contains("sfi")
+        || ua.contains("hiddify")
+    {
+        "singbox"
     } else {
         match default_format {
             Some(SubDefaultFormat::MihomoWeighted) => "mihomo-weighted",
             Some(SubDefaultFormat::Mihomo) => "mihomo",
+            Some(SubDefaultFormat::Singbox) => "singbox",
             Some(SubDefaultFormat::Xray) => "xray",
-            Some(SubDefaultFormat::Base64)
-            | Some(SubDefaultFormat::Singbox)
-            | Some(SubDefaultFormat::Auto)
-            | None => "base64",
+            Some(SubDefaultFormat::Base64) | Some(SubDefaultFormat::Auto) | None => "base64",
         }
     }
 }
@@ -276,12 +281,19 @@ fn format_bytes_human(bytes: u64) -> String {
 }
 
 fn render_direct_sub_html(
+    cfg: &Config,
     client: &SubscriptionClientView,
     sub_id: &str,
     uris: &[String],
 ) -> String {
     let safe_name = escape_html(&client.name);
     let safe_sub_id = escape_html(sub_id);
+    let base_url = cfg.public_subscription_base_url();
+    let sub_href_base = if base_url.trim().is_empty() {
+        format!("/nodes/sub/{safe_sub_id}")
+    } else {
+        format!("{}/nodes/sub/{safe_sub_id}", escape_html(&base_url))
+    };
     let used_up = format_bytes_human(client.used_up_bytes);
     let used_down = format_bytes_human(client.used_down_bytes);
     let quota_str = match client.quota_bytes {
@@ -313,10 +325,10 @@ pre{{background:#f3f4f6;padding:.75rem;border-radius:6px;overflow-x:auto;font-si
 <h1>{safe_name}</h1>\n\
 <p>Upload: {used_up} &middot; Download: {used_down} &middot; Quota: {quota_str} &middot; Expire: {expire_str}</p>\n\
 <div class=\"links\">\n\
-<a href=\"/nodes/sub/{safe_sub_id}?format=mihomo-weighted\">Clash / Mihomo (YAML)</a>\n\
-<a href=\"/nodes/sub/{safe_sub_id}?format=singbox\">sing-box (JSON)</a>\n\
-<a href=\"/nodes/sub/{safe_sub_id}?format=base64\">v2rayN / Shadowrocket (Base64)</a>\n\
-<a href=\"/nodes/sub/{safe_sub_id}?format=xray\">Xray (JSON)</a>\n\
+<a href=\"{sub_href_base}?format=mihomo-weighted\">Clash / Mihomo (YAML)</a>\n\
+<a href=\"{sub_href_base}?format=singbox\">sing-box (JSON)</a>\n\
+<a href=\"{sub_href_base}?format=base64\">v2rayN / Shadowrocket (Base64)</a>\n\
+<a href=\"{sub_href_base}?format=xray\">Xray (JSON)</a>\n\
 </div>\n\
 </div>\n\
 <div class=\"card\">\n\
@@ -371,7 +383,7 @@ async fn handle_verify(
                     "ws": c.clients.ws_weight,
                     "reality": c.clients.reality_weight,
                 },
-                "formats": ["mihomo-weighted", "mihomo", "xray", "base64"],
+                "formats": ["mihomo-weighted", "mihomo", "singbox", "xray", "base64"],
             }))
         })
         .await;
@@ -515,54 +527,40 @@ async fn render_subscription_response(
                     })?;
                     ("application/yaml; charset=utf-8", body)
                 }
+                "singbox" | "sing-box" => {
+                    let doc = singbox_config_doc(validated.config(), &secrets)?;
+                    let body = serde_json::to_string_pretty(&doc).map_err(|e| {
+                        DomainError::new(ErrorCode::Internal, "encode sing-box JSON").with_source(e)
+                    })?;
+                    ("application/json; charset=utf-8", body)
+                }
                 "base64" | "v2ray" | "links" => {
                     let cfg = validated.config();
                     let cat = adapt_legacy_v1_to_catalogue(cfg);
                     let mut uris = Vec::new();
-                    let allowed_host_ids: Option<std::collections::BTreeSet<uuid::Uuid>> =
-                        if device_groups.is_empty() {
-                            None
-                        } else {
-                            let mut ids = std::collections::BTreeSet::new();
-                            for gid in &device_groups {
-                                if let Some(g) = cat.groups.get(gid)
-                                    && g.enabled
-                                {
-                                    for hid in &g.hosts {
-                                        ids.insert(*hid);
-                                    }
+                    let group_filter: Option<(
+                        std::collections::BTreeSet<String>,
+                        std::collections::BTreeSet<String>,
+                    )> = if device_groups.is_empty() {
+                        None
+                    } else {
+                        let mut host_ids = std::collections::BTreeSet::new();
+                        let mut inbound_ids = std::collections::BTreeSet::new();
+                        for gid in &device_groups {
+                            if let Some(g) = cat.groups.get(gid)
+                                && g.enabled
+                            {
+                                for hid in &g.hosts {
+                                    host_ids.insert(hid.to_string());
+                                }
+                                for ib_id in &g.inbounds {
+                                    inbound_ids.insert(ib_id.to_string());
                                 }
                             }
-                            Some(ids)
-                        };
-                    let mut list: Vec<(uuid::Uuid, nodectl_contracts::catalogue::Host)> = cat
-                        .hosts
-                        .iter()
-                        .filter(|(hid, h)| {
-                            h.enabled
-                                && !h.hidden
-                                && allowed_host_ids
-                                    .as_ref()
-                                    .is_none_or(|allowed| allowed.contains(hid))
-                        })
-                        .map(|(hid, h)| (*hid, h.clone()))
-                        .collect();
-                    match cat.sub_sort_mode {
-                        nodectl_contracts::catalogue::SubSortMode::HostOrder => {
-                            list.sort_by(|(aid, a), (bid, b)| {
-                                a.order.cmp(&b.order).then_with(|| aid.cmp(bid))
-                            });
                         }
-                        nodectl_contracts::catalogue::SubSortMode::InboundGrouped => {
-                            list.sort_by(|(aid, a), (bid, b)| {
-                                a.inbound
-                                    .cmp(&b.inbound)
-                                    .then_with(|| a.order.cmp(&b.order))
-                                    .then_with(|| aid.cmp(bid))
-                            });
-                        }
-                    }
-                    for (_, host) in list {
+                        Some((host_ids, inbound_ids))
+                    };
+                    for (hid_opt, host) in collect_hosts_with_direct_fallback(cfg) {
                         let Some(target) =
                             nodectl_contracts::catalogue::Catalogue::resolve_inbound_target(
                                 cfg,
@@ -571,8 +569,15 @@ async fn render_subscription_response(
                         else {
                             continue;
                         };
-                        if !target.enabled {
-                            continue;
+                        if let Some((allowed_hosts, allowed_inbounds)) = &group_filter {
+                            let in_hosts = hid_opt
+                                .as_ref()
+                                .is_some_and(|id| allowed_hosts.contains(id));
+                            let in_inbounds = allowed_inbounds.contains(&target.id)
+                                || allowed_inbounds.contains(&host.inbound);
+                            if !in_hosts && !in_inbounds {
+                                continue;
+                            }
                         }
                         if let Ok(compiled) =
                             compile_host_share_links(cfg, &secrets, &host, &identity, false)
@@ -756,7 +761,7 @@ async fn render_direct_sub_response(
                     }
                     "html" => {
                         let uris = collect_uris()?;
-                        let html = render_direct_sub_html(&client, &sub_id_clean, &uris);
+                        let html = render_direct_sub_html(cfg, &client, &sub_id_clean, &uris);
                         ("text/html; charset=utf-8", html, None)
                     }
                     other => {
@@ -1721,6 +1726,165 @@ mod tests {
         assert_eq!(
             hdrs.get("support-url").map(String::as_str),
             Some("https://support.example.test/help")
+        );
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn sub_supports_singbox_format_direct_host_fallback_and_public_base_url() {
+        use nodectl_contracts::{
+            catalogue::{
+                Inbound, Listener, Protocol, Security, Transport as CatTransport,
+                materialize_legacy_v1_into_catalogue,
+            },
+            config::{Distribution, SubDefaultFormat},
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, token) = seed_store(&tmp);
+        let (mut cfg, secrets) = store.load_raw_inputs().unwrap();
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+        let standalone_tr_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa99".parse().unwrap();
+        cfg.management.as_mut().unwrap().inbounds.insert(
+            standalone_tr_id,
+            Inbound {
+                remark: "standalone-tr-direct".into(),
+                protocol: Protocol::Trojan,
+                path: String::new(),
+                port: 10449,
+                enabled: true,
+                transport: Some(CatTransport::Raw),
+                security: Some(Security::Tls),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: Some("standalone-tr-direct".into()),
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+                sniffing_metadata_only: None,
+                sniffing_domains_excluded: Vec::new(),
+                sniffing_ips_excluded: Vec::new(),
+                protocol_settings: None,
+                transport_settings: None,
+                security_settings: None,
+            },
+        );
+        cfg.distribution = Some(Distribution {
+            enabled: true,
+            profile_title: None,
+            update_interval_hours: None,
+            default_format: Some(SubDefaultFormat::Singbox),
+            public_base_url: Some("https://cdn-sub.example.test/".into()),
+            support_url: None,
+        });
+        let validated = nodectl_contracts::ValidatedConfig::try_new(cfg, secrets).unwrap();
+        store.save_inputs(&validated).unwrap();
+
+        let mut sub_clients = BTreeMap::new();
+        sub_clients.insert(
+            "pub_base_sub".to_owned(),
+            SubscriptionClientView {
+                account_id: Uuid::new_v4(),
+                name: "Carol".into(),
+                auth_mode: ProxyAuthMode::Direct,
+                uuid: Uuid::new_v4(),
+                password: "carol-password".into(),
+                flow: None,
+                sub_id: "pub_base_sub".into(),
+                enabled: true,
+                active: true,
+                groups: Vec::new(),
+                inbounds: Vec::new(),
+                used_up_bytes: 0,
+                used_down_bytes: 0,
+                quota_bytes: None,
+                expires_at: None,
+                external_links: Vec::new(),
+            },
+        );
+
+        let shutdown = ShutdownCoordinator::new();
+        let state = Arc::new(SharePortalState {
+            store,
+            enrollment: None,
+            clients: Some(Arc::new(StubClients {
+                items: BTreeMap::new(),
+                sub_clients,
+            })),
+            shutdown: shutdown.clone(),
+            blocking: BlockingPool::new(shutdown),
+        });
+        let router = build_share_router(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        // 1. ?format=singbox returns valid sing-box JSON including standalone Trojan Direct Host fallback
+        let (st, hdrs, body) = http_get(
+            addr,
+            &format!("/nodes/sub?token={token}&format=singbox"),
+            &[],
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(hdrs["content-type"].starts_with("application/json"));
+        let sb: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(
+            sb["outbounds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|o| o["tag"] == "standalone-tr-direct")
+        );
+
+        // 2. sing-box UA & SubDefaultFormat::Singbox negotiate singbox on /nodes/sub
+        let (st, _, body) = http_get(
+            addr,
+            &format!("/nodes/sub?token={token}"),
+            &[("User-Agent", "sing-box/1.12.0")],
+        )
+        .await;
+        assert_eq!(st, 200);
+        let sb_ua: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(sb_ua["route"]["final"], "proxy");
+
+        // 3. ?format=base64 on /nodes/sub includes standalone Trojan via Direct Host fallback
+        let (st, _, body) = http_get(
+            addr,
+            &format!("/nodes/sub?token={token}&format=base64"),
+            &[],
+        )
+        .await;
+        assert_eq!(st, 200);
+        let decoded = String::from_utf8(BASE64_STANDARD.decode(body.trim()).unwrap()).unwrap();
+        assert!(decoded.contains("trojan://"));
+        assert!(decoded.contains("#standalone-tr-direct"));
+
+        // 4. HTML preview honors Distribution.public_base_url
+        let (st, _, body) = http_get(
+            addr,
+            "/nodes/sub/pub_base_sub",
+            &[("User-Agent", "Mozilla/5.0"), ("Accept", "text/html")],
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(
+            body.contains("https://cdn-sub.example.test/nodes/sub/pub_base_sub?format=singbox")
         );
 
         srv.abort();
