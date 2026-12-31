@@ -30,6 +30,7 @@ import {
   type CatalogueTransport,
   type Host,
   type Inbound,
+  type InboundSecretPatch,
   type InboundStackCapability,
   type KeygenKind,
   type Listener,
@@ -723,6 +724,34 @@ function buildDefaultHostForInbound(inboundUuid: string, ib: Inbound): Host {
   }
 }
 
+function buildSecretPatch(): InboundSecretPatch | null {
+  const clientUuid = generatedUuid.value.trim() || null
+  const password = generatedSsPassword.value.trim() || null
+  const ssMethodVal = password && isShadowsocks.value ? ssMethod.value : null
+  const realityPriv = generatedRealityKeys.value?.privateKey.trim() || null
+  const realityShortId = generatedShortIds.value[0]?.trim() || null
+  const vlessEnc = generatedVlessEnc.value
+    ? {
+        encryption: generatedVlessEnc.value.encryption,
+        decryption: generatedVlessEnc.value.decryption,
+      }
+    : null
+  const wgPriv = generatedWgKeys.value?.privateKey.trim() || null
+
+  if (!clientUuid && !password && !ssMethodVal && !realityPriv && !realityShortId && !vlessEnc && !wgPriv) {
+    return null
+  }
+  return {
+    client_uuid: clientUuid,
+    password,
+    ss_method: ssMethodVal,
+    reality_private_key: realityPriv,
+    reality_short_id: realityShortId,
+    vless_encryption_key: vlessEnc,
+    wg_private_key: wgPriv,
+  }
+}
+
 async function runSubmit(dryRun: boolean) {
   if (!streamExtraValidation.value.valid) {
     activeTab.value = 'advanced'
@@ -731,8 +760,9 @@ async function runSubmit(dryRun: boolean) {
   busy.value = true
   try {
     const value = buildPayload()
+    const secrets = buildSecretPatch()
     const res = await commitEdits(
-      [{ kind: 'inbound', id: props.inboundId, value }],
+      [{ kind: 'inbound', id: props.inboundId, value, secrets }],
       { dryRun, baseRevision: props.overview.revision },
     )
     if (dryRun) {
@@ -748,7 +778,7 @@ async function runSubmit(dryRun: boolean) {
         if (defaultHost.addresses.length > 0) {
           await commitEdits(
             [{ kind: 'host', id: null, value: defaultHost }],
-            { dryRun: false, baseRevision: res.revision },
+            { dryRun: false, baseRevision: null },
           )
           createdDefaultHost = true
         }

@@ -32,6 +32,10 @@ export type BuiltinOutboundView = ApiSchemas['BuiltinOutboundView']
 export type Inbound = ApiSchemas['Inbound']
 export type TrafficStatsResponse = ApiSchemas['TrafficStatsResponse']
 export type TrafficCounterDto = ApiSchemas['TrafficCounterDto']
+export type ConfigResponse = ApiSchemas['ConfigResponse']
+export type ConfigPreviewRequest = ApiSchemas['ConfigPreviewRequest']
+export type ConfigPreviewResponse = ApiSchemas['ConfigPreviewResponse']
+export type ConfigApplyRequest = ApiSchemas['ConfigApplyRequest']
 
 export function fetchNodes(): Promise<NodesResponse> {
   return useApiClient().get<NodesResponse>('/nodes')
@@ -101,4 +105,16 @@ export function probeEgress(req: EgressProbeRequest): Promise<EgressProbeRespons
 
 export function fetchTrafficStats(): Promise<TrafficStatsResponse> {
   return useApiClient().get<TrafficStatsResponse>('/traffic/stats')
+}
+
+export function fetchTrafficNodeConfig(): Promise<ConfigResponse> {
+  return useApiClient().get<ConfigResponse>('/config', { noDedup: true })
+}
+
+export function previewTrafficNodeConfig(req: ConfigPreviewRequest): Promise<ConfigPreviewResponse> {
+  return useApiClient().post<ConfigPreviewResponse>('/config/preview', req, { injectUnlock: true })
+}
+
+export function applyTrafficNodeConfig(req: ConfigApplyRequest): Promise<TaskResponse> {
+  return useApiClient().post<TaskResponse>('/config/apply', req)
 }

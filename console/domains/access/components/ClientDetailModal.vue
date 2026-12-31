@@ -10,10 +10,12 @@ import {
   DkKeyValue,
   DkQrCode,
   DkSection,
+  DkSegmentedControl,
   DkSelect,
   DkSpinner,
   DkTrafficPill,
   useToast,
+  type DkSegmentOption,
   type DkSelectOption,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
@@ -44,11 +46,15 @@ const emit = defineEmits<{
 const { t } = useConsoleI18n()
 const toast = useToast()
 
+const isDirectAccount = computed(() => (props.account?.auth_mode ?? 'direct') === 'direct')
 const activeDevices = computed(() => props.devices.filter(d => d.active))
 const selectedDeviceId = ref('')
 const loading = ref(false)
 const linksData = ref<DeviceLinksResponse['data'] | null>(null)
 const shareLinks = ref<ShareLinksResponse | null>(null)
+
+type QrFormatKey = 'auto' | 'mihomo' | 'singbox' | 'xray' | 'base64' | 'html'
+const qrFormat = ref<QrFormatKey>('auto')
 
 const deviceOptions = computed<DkSelectOption[]>(() =>
   activeDevices.value.map(d => ({
@@ -57,11 +63,36 @@ const deviceOptions = computed<DkSelectOption[]>(() =>
   })),
 )
 
+const subscriptionEntries = computed<Array<{ key: QrFormatKey; label: string; url: string }>>(() => {
+  const data = linksData.value
+  if (!data) return []
+  const items: Array<{ key: QrFormatKey; label: string; url: string }> = []
+  if (data.url) items.push({ key: 'auto', label: t('access.clients.subFormatAuto'), url: data.url })
+  if (data.mihomo_weighted_url) items.push({ key: 'mihomo', label: t('access.clients.subFormatMihomo'), url: data.mihomo_weighted_url })
+  if (data.singbox_url) items.push({ key: 'singbox', label: t('access.clients.subFormatSingbox'), url: data.singbox_url })
+  if (data.xray_url) items.push({ key: 'xray', label: t('access.clients.subFormatXray'), url: data.xray_url })
+  if (data.base64_url) items.push({ key: 'base64', label: t('access.clients.subFormatBase64'), url: data.base64_url })
+  if (data.html_url) items.push({ key: 'html', label: t('access.clients.subFormatHtml'), url: data.html_url })
+  return items
+})
+
+const qrFormatOptions = computed<DkSegmentOption[]>(() =>
+  subscriptionEntries.value.map(entry => ({
+    value: entry.key,
+    label: entry.label,
+  })),
+)
+
+const activeQrUrl = computed(() => {
+  const match = subscriptionEntries.value.find(e => e.key === qrFormat.value)
+  return match?.url ?? subscriptionEntries.value[0]?.url ?? ''
+})
+
 let requestSeq = 0
 
-async function loadDeviceLinks(deviceId: string) {
+async function loadLinks(targetId: string, deviceIdForShare?: string) {
   const seq = ++requestSeq
-  if (!deviceId || !props.open) {
+  if (!targetId || !props.open) {
     linksData.value = null
     shareLinks.value = null
     loading.value = false
@@ -69,13 +100,21 @@ async function loadDeviceLinks(deviceId: string) {
   }
   loading.value = true
   try {
+    const shareReq = deviceIdForShare
+      ? { device_id: deviceIdForShare, include_qr: false }
+      : {
+          inbounds: props.account?.inbounds?.length ? [...props.account.inbounds] : undefined,
+          group_id: props.account?.groups?.length === 1 ? props.account.groups[0] : undefined,
+          include_qr: false,
+        }
     const [devRes, shareRes] = await Promise.all([
-      fetchDeviceLinks(deviceId),
-      fetchShareLinks({ device_id: deviceId, include_qr: false }).catch(() => null),
+      fetchDeviceLinks(targetId),
+      fetchShareLinks(shareReq).catch(() => null),
     ])
-    if (seq !== requestSeq || !props.open || selectedDeviceId.value !== deviceId) return
+    if (seq !== requestSeq || !props.open) return
     linksData.value = devRes.data
     shareLinks.value = shareRes
+    qrFormat.value = devRes.data.url ? 'auto' : 'mihomo'
   } catch (err) {
     if (seq !== requestSeq || !props.open) return
     reportApiErrorToast(err)
@@ -87,9 +126,9 @@ async function loadDeviceLinks(deviceId: string) {
 }
 
 watch(
-  () => [props.open, props.account?.id, activeDevices.value.map(d => d.id).join(',')] as const,
-  ([isOpen]) => {
-    if (!isOpen || !props.account) {
+  () => [props.open, props.account?.id, isDirectAccount.value, activeDevices.value.map(d => d.id).join(',')] as const,
+  ([isOpen, accountId, direct]) => {
+    if (!isOpen || !props.account || !accountId) {
       requestSeq += 1
       selectedDeviceId.value = ''
       linksData.value = null
@@ -97,20 +136,25 @@ watch(
       loading.value = false
       return
     }
+    if (direct) {
+      selectedDeviceId.value = ''
+      void loadLinks(accountId)
+      return
+    }
     const firstActive = activeDevices.value[0]?.id ?? ''
     if (!selectedDeviceId.value || !activeDevices.value.some(d => d.id === selectedDeviceId.value)) {
       selectedDeviceId.value = firstActive
       return
     }
-    void loadDeviceLinks(selectedDeviceId.value)
+    void loadLinks(selectedDeviceId.value, selectedDeviceId.value)
   },
   { immediate: true },
 )
 
 watch(selectedDeviceId, (id) => {
-  if (!props.open) return
+  if (!props.open || isDirectAccount.value) return
   if (id) {
-    void loadDeviceLinks(id)
+    void loadLinks(id, id)
   } else {
     requestSeq += 1
     linksData.value = null
@@ -147,12 +191,23 @@ async function copyBundle() {
           :items="[
             { key: 'status', label: t('access.clients.detailStatusLabel'), value: statusLabel },
             { key: 'expiry', label: t('access.clients.detailExpiryLabel'), value: expiryText },
-            { key: 'devices', label: t('access.clients.detailDevicesLabel'), value: `${account.device_count} / ${account.device_limit}` },
+            {
+              key: 'mode',
+              label: t('access.clients.editor.authModeLabel'),
+              value: isDirectAccount
+                ? t('access.clients.editor.authModeDirect')
+                : `${t('access.clients.editor.authModeDeviceClaim')} (${account.device_count} / ${account.device_limit})`,
+            },
             { key: 'groups', label: t('access.clients.detailGroupsLabel'), value: groupNames.length ? groupNames.join(', ') : t('access.common.all') },
           ]"
         />
         <div class="nc-client-modal__traffic-row">
-          <DkBadge :tone="statusTone" size="sm">{{ statusLabel }}</DkBadge>
+          <div class="nc-inline-row">
+            <DkBadge :tone="statusTone" size="sm">{{ statusLabel }}</DkBadge>
+            <DkBadge :tone="isDirectAccount ? 'info' : 'neutral'" size="sm">
+              {{ isDirectAccount ? t('access.clients.editor.authModeDirect') : t('access.clients.editor.authModeDeviceClaim') }}
+            </DkBadge>
+          </div>
           <DkTrafficPill
             :up-bytes="account.used_up_bytes ?? 0"
             :down-bytes="account.used_down_bytes ?? 0"
@@ -162,9 +217,9 @@ async function copyBundle() {
         </div>
       </div>
 
-      <template v-if="activeDevices.length > 0">
+      <template v-if="isDirectAccount || activeDevices.length > 0">
         <DkSelect
-          v-if="deviceOptions.length > 1"
+          v-if="!isDirectAccount && deviceOptions.length > 1"
           v-model="selectedDeviceId"
           :label="t('access.clients.detailSelectDeviceLabel')"
           :options="deviceOptions"
@@ -177,16 +232,31 @@ async function copyBundle() {
 
         <template v-else-if="linksData">
           <DkSection :title="t('access.clients.subscriptionUrlsSection')">
-            <div class="nc-sub-qr-row">
-              <DkQrCode
-                v-if="linksData.mihomo_weighted_url || linksData.xray_url"
-                :value="linksData.mihomo_weighted_url || linksData.xray_url"
-                :size="112"
+            <div class="nc-sub-qr-stack">
+              <DkSegmentedControl
+                v-if="qrFormatOptions.length > 1"
+                :model-value="qrFormat"
+                :options="qrFormatOptions"
                 :label="t('access.clients.subQrLabel')"
+                @update:model-value="v => { qrFormat = v as QrFormatKey }"
               />
-              <div class="nc-sub-qr-links">
-                <DkCopyable :value="linksData.mihomo_weighted_url" mono />
-                <DkCopyable :value="linksData.xray_url" mono />
+              <div class="nc-sub-qr-row">
+                <DkQrCode
+                  v-if="activeQrUrl"
+                  :value="activeQrUrl"
+                  :size="132"
+                  :label="t('access.clients.subQrLabel')"
+                />
+                <div class="nc-sub-qr-links">
+                  <div
+                    v-for="entry in subscriptionEntries"
+                    :key="entry.key"
+                    class="nc-sub-link-item"
+                  >
+                    <span class="nc-sub-link-label">{{ entry.label }}</span>
+                    <DkCopyable :value="entry.url" mono />
+                  </div>
+                </div>
               </div>
             </div>
           </DkSection>
@@ -296,9 +366,14 @@ async function copyBundle() {
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--dk-surface-card);
 }
+.nc-sub-qr-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
 .nc-sub-qr-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 14px;
   flex-wrap: wrap;
 }
@@ -306,8 +381,18 @@ async function copyBundle() {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  flex: 1 1 240px;
+  flex: 1 1 260px;
   min-width: 0;
+}
+.nc-sub-link-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nc-sub-link-label {
+  font-size: var(--dk-text-xs);
+  font-weight: var(--dk-weight-medium);
+  color: var(--md-sys-color-on-surface-variant);
 }
 .nc-qr-meta {
   display: flex;

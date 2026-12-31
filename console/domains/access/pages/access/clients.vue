@@ -6,12 +6,10 @@ import {
   DkAsyncBoundary,
   DkBadge,
   DkButton,
-  DkCheckbox,
   DkConfirmDangerDialog,
   DkCopyable,
   DkDataTable,
   DkDialog,
-  DkDrawer,
   DkField,
   DkIcon,
   DkIconButton,
@@ -20,7 +18,6 @@ import {
   DkSelect,
   DkSettingRow,
   DkSpinner,
-  DkSwitch,
   DkTrafficPill,
   DkWorkPage,
   useToast,
@@ -42,6 +39,7 @@ import {
   type ShareLinksResponse,
 } from '../../api/accessApi.ts'
 import ClientDetailModal from '../../components/ClientDetailModal.vue'
+import ClientEditorDrawer, { type ClientEditorSubmitPayload } from '../../components/ClientEditorDrawer.vue'
 import {
   useAccessCatalogueMutations,
   useCatalogueOverviewQuery,
@@ -63,6 +61,9 @@ const catalogueQuery = useCatalogueOverviewQuery()
 const payload = computed(() => query.data.value?.data)
 const accounts = computed<ProxyAccountSummary[]>(() => payload.value?.accounts ?? [])
 const devices = computed<ProxyDeviceSummary[]>(() => payload.value?.devices ?? [])
+const availableInbounds = computed(() =>
+  Object.entries(catalogueQuery.data.value?.catalogue.inbounds ?? {}).map(([id, inbound]) => ({ id, inbound })),
+)
 const availableGroups = computed(() =>
   Object.entries(catalogueQuery.data.value?.catalogue.groups ?? {}).map(([id, group]) => ({ id, group })),
 )
@@ -262,13 +263,6 @@ const exportingAccounts = ref(false)
 // Account create/edit drawer state
 const accountDrawerOpen = ref(false)
 const editingAccount = ref<ProxyAccountSummary | null>(null)
-const formUsername = ref('')
-const formPassword = ref('')
-const formDeviceLimit = ref('2')
-const formQuotaGb = ref('')
-const formExpiresDate = ref('')
-const formDisabled = ref(false)
-const formGroups = ref<string[]>([])
 
 const deviceDialogAccount = ref<ProxyAccountSummary | null>(null)
 const newDeviceLabel = ref('')
@@ -279,8 +273,6 @@ const deviceShareLoading = ref(false)
 
 const deleteAccountTarget = ref<ProxyAccountSummary | null>(null)
 const revokeDeviceTarget = ref<ProxyDeviceSummary | null>(null)
-
-const GIB = 1024 * 1024 * 1024
 
 function resolveEffectiveStatus(acct: ProxyAccountSummary): string {
   if (acct.effective_status) return acct.effective_status
@@ -326,24 +318,6 @@ function formatLastActive(ts?: number | null): string {
   return t('access.clients.lastActiveDays', { count: Math.floor(diffSec / 86_400) })
 }
 
-function pad2(n: number): string {
-  return String(n).padStart(2, '0')
-}
-
-function unixToDateInput(ts?: number | null): string {
-  if (!ts) return ''
-  const d = new Date(ts * 1000)
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
-}
-
-function dateInputToUnix(raw: string): number | null {
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-  const ms = Date.parse(`${trimmed}T23:59:59Z`)
-  if (!Number.isFinite(ms) || ms <= 0) return null
-  return Math.floor(ms / 1000)
-}
-
 function isExpanded(accountId: string): boolean {
   return expandedAccountIds.value.includes(accountId)
 }
@@ -360,36 +334,13 @@ async function refresh() {
   await queryClient.invalidateQueries({ queryKey: ['nodectl', 'proxy-access'] })
 }
 
-function toggleGroupSelection(list: string[], id: string, checked: boolean): string[] {
-  if (checked) {
-    return list.includes(id) ? list : [...list, id]
-  }
-  return list.filter(x => x !== id)
-}
-
 function openCreateAccount() {
   editingAccount.value = null
-  formUsername.value = ''
-  formPassword.value = ''
-  formDeviceLimit.value = '2'
-  formQuotaGb.value = ''
-  formExpiresDate.value = ''
-  formDisabled.value = false
-  formGroups.value = []
   accountDrawerOpen.value = true
 }
 
 function openEditAccount(acct: ProxyAccountSummary) {
   editingAccount.value = acct
-  formUsername.value = acct.username
-  formPassword.value = ''
-  formDeviceLimit.value = String(acct.device_limit)
-  formQuotaGb.value = acct.quota_bytes && acct.quota_bytes > 0
-    ? Number((acct.quota_bytes / GIB).toFixed(2)).toString()
-    : ''
-  formExpiresDate.value = unixToDateInput(acct.expires_at)
-  formDisabled.value = acct.disabled
-  formGroups.value = [...(acct.groups ?? [])]
   accountDrawerOpen.value = true
 }
 
@@ -429,45 +380,67 @@ async function toggleGateway() {
   }
 }
 
-async function onSaveAccount() {
-  const quotaParsed = Number.parseFloat(formQuotaGb.value)
-  const quotaBytes = Number.isFinite(quotaParsed) && quotaParsed > 0
-    ? Math.round(quotaParsed * GIB)
-    : null
-  const expiresAt = dateInputToUnix(formExpiresDate.value)
-  const deviceLimit = Math.max(1, Number.parseInt(formDeviceLimit.value, 10) || 2)
-
+async function onSaveAccount(form: ClientEditorSubmitPayload) {
   busy.value = true
   try {
-    if (editingAccount.value) {
+    if (form.isEdit && form.id) {
+      const updatePayload: Record<string, unknown> = {
+        id: form.id,
+        username: form.username,
+        auth_mode: form.auth_mode,
+        disabled: form.disabled,
+        device_limit: form.device_limit,
+        uuid: form.uuid,
+        flow: form.flow,
+        clear_flow: Boolean(form.clear_flow),
+        limit_ip: form.limit_ip,
+        start_after_first_use: form.start_after_first_use,
+        reset_cycle: form.reset_cycle,
+        quota_bytes: form.quota_bytes,
+        expires_at: form.expires_at,
+        clear_expires_at: Boolean(form.clear_expires_at),
+        inbounds: form.inbounds,
+        groups: form.groups,
+        external_links: form.external_links,
+      }
+      if (form.password) {
+        updatePayload.password = form.password
+      }
+      if (form.rotate_sub_id) {
+        updatePayload.rotate_sub_id = true
+      } else if (form.sub_id) {
+        updatePayload.sub_id = form.sub_id
+      }
       await runProxyAccessAction({
         action: 'update_account',
-        payload: {
-          id: editingAccount.value.id,
-          device_limit: deviceLimit,
-          disabled: formDisabled.value,
-          quota_bytes: quotaBytes,
-          expires_at: expiresAt,
-          clear_expires_at: expiresAt === null,
-          groups: [...formGroups.value],
-        },
+        payload: updatePayload,
       })
-      toast.success(t('access.clients.accountUpdatedToast', { username: editingAccount.value.username }))
+      toast.success(t('access.clients.accountUpdatedToast', { username: form.username }))
     } else {
-      if (!formUsername.value.trim() || formPassword.value.length < 6) {
-        busy.value = false
-        return
+      const createPayload: Record<string, unknown> = {
+        username: form.username,
+        auth_mode: form.auth_mode,
+        device_limit: form.device_limit,
+        uuid: form.uuid,
+        flow: form.flow,
+        limit_ip: form.limit_ip,
+        start_after_first_use: form.start_after_first_use,
+        reset_cycle: form.reset_cycle,
+        quota_bytes: form.quota_bytes,
+        expires_at: form.expires_at,
+        inbounds: form.inbounds,
+        groups: form.groups,
+        external_links: form.external_links,
+      }
+      if (form.password) {
+        createPayload.password = form.password
+      }
+      if (form.sub_id) {
+        createPayload.sub_id = form.sub_id
       }
       await runProxyAccessAction({
         action: 'create_account',
-        payload: {
-          username: formUsername.value.trim(),
-          password: formPassword.value,
-          device_limit: deviceLimit,
-          quota_bytes: quotaBytes,
-          expires_at: expiresAt,
-          groups: [...formGroups.value],
-        },
+        payload: createPayload,
       })
       toast.success(t('access.clients.accountCreatedToast'))
     }
@@ -831,7 +804,14 @@ async function onConfirmRevokeDevice() {
 
         <template #cell-devices="{ row }">
           <div v-if="row.rowType === 'account'" class="nc-inline-row">
-            <DkBadge tone="neutral" size="sm">
+            <DkBadge
+              v-if="(row.account.auth_mode ?? 'direct') === 'direct'"
+              tone="info"
+              size="sm"
+            >
+              {{ t('access.clients.editor.authModeDirect') }}
+            </DkBadge>
+            <DkBadge v-else tone="neutral" size="sm">
               {{ row.account.device_count }} / {{ row.account.device_limit }}
             </DkBadge>
             <DkBadge v-if="(row.account.online_devices ?? 0) > 0" tone="success" size="sm">
@@ -852,6 +832,7 @@ async function onConfirmRevokeDevice() {
               @click.stop="detailModalAccount = row.account"
             />
             <DkIconButton
+              v-if="(row.account.auth_mode ?? 'direct') === 'device_claim'"
               size="sm"
               icon="plus"
               :label="t('access.clients.addDeviceAction')"
@@ -914,85 +895,16 @@ async function onConfirmRevokeDevice() {
       </DkDataTable>
     </DkAsyncBoundary>
 
-    <DkDrawer
+    <ClientEditorDrawer
       :open="accountDrawerOpen"
-      :title="editingAccount
-        ? t('access.clients.editAccountTitle', { username: editingAccount.username })
-        : t('access.clients.createAccountTitle')"
-      :subtitle="t('access.clients.accountDrawerSubtitle')"
-      width="md"
+      :account="editingAccount"
+      :busy="busy"
+      :domain="catalogueQuery.data.value?.domain ?? ''"
+      :available-inbounds="availableInbounds"
+      :available-groups="availableGroups"
       @update:open="v => { accountDrawerOpen = v }"
-    >
-      <div class="nc-drawer-form">
-        <template v-if="!editingAccount">
-          <DkField
-            v-model="formUsername"
-            :label="t('access.clients.usernameLabel')"
-            placeholder="alice"
-            required
-          />
-          <DkField
-            v-model="formPassword"
-            type="password"
-            :label="t('access.clients.passwordLabel')"
-            :placeholder="t('access.clients.passwordPlaceholder')"
-            required
-          />
-        </template>
-
-        <div class="nc-grid-2">
-          <DkField
-            v-model="formDeviceLimit"
-            type="number"
-            :label="t('access.clients.deviceLimitLabel')"
-          />
-          <DkField
-            v-model="formQuotaGb"
-            type="number"
-            :label="t('access.clients.quotaGbLabel')"
-            :placeholder="t('access.clients.quotaUnlimitedPlaceholder')"
-            :supporting-text="t('access.clients.quotaGbHint')"
-          />
-        </div>
-
-        <DkField
-          v-model="formExpiresDate"
-          type="date"
-          :label="t('access.clients.expiresAtLabel')"
-          :supporting-text="t('access.clients.expiresAtHint')"
-        />
-
-        <DkSwitch
-          v-if="editingAccount"
-          v-model="formDisabled"
-          justify="between"
-          :label="t('access.clients.disableAccountLabel')"
-          :description="t('access.clients.disableAccountDesc')"
-        />
-
-        <DkSection :title="t('access.clients.groupsLabel')">
-          <div v-if="availableGroups.length" class="nc-group-checks">
-            <DkCheckbox
-              v-for="entry in availableGroups"
-              :key="entry.id"
-              :model-value="formGroups.includes(entry.id)"
-              :label="entry.group.name"
-              @update:model-value="checked => { formGroups = toggleGroupSelection(formGroups, entry.id, checked) }"
-            />
-          </div>
-          <p v-else class="nc-muted">{{ t('access.clients.groupsEmptyHint') }}</p>
-        </DkSection>
-      </div>
-
-      <template #footer>
-        <DkButton variant="text" :disabled="busy" @click="accountDrawerOpen = false">
-          {{ t('access.clients.cancelAction') }}
-        </DkButton>
-        <DkButton variant="filled" icon="check" :loading="busy" @click="onSaveAccount">
-          {{ editingAccount ? t('access.common.save') : t('access.clients.createAccountAction') }}
-        </DkButton>
-      </template>
-    </DkDrawer>
+      @submit="onSaveAccount"
+    />
 
     <DkDialog
       :open="Boolean(deviceDialogAccount)"
@@ -1022,14 +934,18 @@ async function onConfirmRevokeDevice() {
         <DkSection :title="t('access.clients.subscriptionUrlsSection')">
           <div class="nc-sub-qr-row">
             <DkQrCode
-              v-if="linksDialogData.mihomo_weighted_url || linksDialogData.xray_url"
-              :value="linksDialogData.mihomo_weighted_url || linksDialogData.xray_url"
+              v-if="linksDialogData.url || linksDialogData.mihomo_weighted_url || linksDialogData.xray_url"
+              :value="linksDialogData.url || linksDialogData.mihomo_weighted_url || linksDialogData.xray_url"
               :size="112"
               :label="t('access.clients.subQrLabel')"
             />
             <div class="nc-sub-qr-links">
-              <DkCopyable :value="linksDialogData.mihomo_weighted_url" mono />
-              <DkCopyable :value="linksDialogData.xray_url" mono />
+              <DkCopyable v-if="linksDialogData.url" :value="linksDialogData.url" mono />
+              <DkCopyable v-if="linksDialogData.mihomo_weighted_url" :value="linksDialogData.mihomo_weighted_url" mono />
+              <DkCopyable v-if="linksDialogData.singbox_url" :value="linksDialogData.singbox_url" mono />
+              <DkCopyable v-if="linksDialogData.xray_url" :value="linksDialogData.xray_url" mono />
+              <DkCopyable v-if="linksDialogData.base64_url" :value="linksDialogData.base64_url" mono />
+              <DkCopyable v-if="linksDialogData.html_url" :value="linksDialogData.html_url" mono />
             </div>
           </div>
         </DkSection>
