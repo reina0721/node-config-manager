@@ -76,6 +76,13 @@ disable-slash-command: true
 
 ## 单端口快捷建站与跨模块协同
 
+- **Stalwart 轴向正交谓词（严禁硬编码 `Stack` 组合白名单）**：
+  - 入站校验与能力矩阵（`/catalogue/capabilities`）必须按 `Protocol::allowed_transports()`、`allowed_securities(protocol, transport)`、`allowed_listeners(protocol, transport, security)` 正交谓词派生，仅编码上游内核客观物理约束（例如 `Xray-core v26` `REALITY` 仅支持 `raw|xhttp|grpc`、`Vision` 仅支持 `vless + raw + {tls, reality}`、`Hysteria2` 绑定 `tls`），**严禁**将 `ws`/`xhttp`/`grpc`/`httpupgrade`/`raw` 人为绑死到 Nginx `443` 共享端口或强制 `TLS`。独立端口明文（`Dedicated + Security::None`，如 Cloudflare CDN 源站 `8080`/`8880`）、独立端口 TLS、UDS（`port = 0` + `uds_socket`）与可选 Nginx 443 共享（`SharedHttps`）均须作为一等自由组合放行。
+  - 前端入站编辑器必须将 `协议` 前置至 `基础` 标签页、默认创建独立端口 + 明文（`none`），严禁跨标签页静默劫持用户的监听模式、端口或安全层选择；在 `shared-https` 模式下隐藏 `Listen IP` 并在 `安全` 页明确展示 Nginx 443 终结 TLS 的边界提示。
+- **3x-ui 四分页主机投影与多地址 `:port` 芯片输入**：
+  - 主机编辑器按 `基本` / `安全` / `高级` / `Clash (Mihomo)` 四分页组织：`地址` 与 `标签` 采用多条目芯片输入（支持 `domain`、`domain:port`、`ipv4:port`、`[ipv6]:port` 覆盖 `Host.port`，且允许 `Host.port = 0` 继承入站端口），`节点` 使用真实节点下拉框；禁止破坏性 watcher 覆盖用户输入端口或清空已填字段；所有四大订阅导出器（`Xray`、`Mihomo`、`Sing-box`、`Share URI`）在明文（`none`）下必须输出 `tls: false` 并零注入 `alpn`/`servername`/`fingerprint`，在 `SharedHttps` 下默认 `HostSecurity::Same` 必须投影为 `tls`，并在 `TLS` 覆写下按传输层补齐默认 ALPN（`ws`/`httpupgrade` -> `http/1.1`、`grpc` -> `h2`、`hysteria` -> `h3`）。
+- **每版上线双面板实操验收清单（Adversarial Live Scenario QA）**：
+  - 每次发版升级线上节点后，必须实操走通四类高频端到端场景并校验零 4xx/5xx、零 JS 异常、零 `1015px`/`1440px` 主表操作列截断：(1) Cloudflare CDN 加速闭环（独立端口明文 `vless + ws + none` + 多地址 `:port` 优选芯片主机 + `Host` 头与 `same`/`tls` 双模式导出验证）；(2) 独立端口直连 REALITY；(3) 独立端口直连 TLS；(4) Nginx 443 共享反代（验证既有物化入站与新建 `shared-https` 边界）。
 - **正交落盘与一步建站兼顾**：拆分 `Inbound` 与 `Host` 解开了多入口复用耦合；针对“仅需新建一个公网直连端口（如 `8443` REALITY）”的高频单步场景，在入站编辑器 `Basic` 分页提供“同步创建同名默认 `Host`（`security = same`）”原子快捷开关，使底层继续落盘正交分离的 `Inbound` 与 `Host` 记录，表层操作保持一步闭环。
 - **后端单一权威 `ProtocolCapabilityMatrix` 与上游一手版本演进防漂移**：
   - 所有协议支持的传输层、按传输层约束的安全层（例如 `Xray-core v26` 严格限定 `REALITY` 仅允许 `raw | xhttp | grpc`，`Hysteria2` 绑定 `tls`，`http`/`mixed` 默认允许 `none` 与 `tls`）、流控/回落/嗅探/Sockopt 支持态、以及各订阅格式（`xray` / `mihomo` / `sing-box` / `uri`）导出支持矩阵，统一在后端契约层声明并经 OpenAPI 导出至控制台消费，杜绝前后端双份硬编码表漂移。
