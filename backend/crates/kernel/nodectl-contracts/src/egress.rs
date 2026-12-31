@@ -239,7 +239,7 @@ impl Credential {
                 pre_shared_key,
             } => {
                 let mut out = vec![secret_key.as_str()];
-                if let Some(psk) = pre_shared_key.as_deref() {
+                if let Some(psk) = pre_shared_key.as_deref().filter(|s| !s.is_empty()) {
                     out.push(psk);
                 }
                 out
@@ -788,13 +788,24 @@ pub fn validate_egress(config: &Config, secrets: &Secrets) -> Result<(), DomainE
         }
         if let Some(bt) = &rule.balancer_tag {
             let trimmed = bt.trim();
-            if !trimmed.is_empty()
-                && (trimmed.len() > 64
+            if !trimmed.is_empty() {
+                if trimmed.len() > 64
                     || !trimmed
                         .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)))
-            {
-                return Err(DomainError::validation("invalid routing rule balancer_tag"));
+                        .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+                {
+                    return Err(DomainError::validation("invalid routing rule balancer_tag"));
+                }
+                let matches_balancer = management.upstreams.iter().any(|(uid, u)| {
+                    u.protocol.is_balancer()
+                        && (!rule.enabled || u.enabled)
+                        && trimmed == format!("balancer-{}", uid.simple())
+                });
+                if !matches_balancer {
+                    return Err(DomainError::validation(
+                        "routing rule balancer_tag must reference an active balancer upstream",
+                    ));
+                }
             }
         }
     }
@@ -863,5 +874,20 @@ mod tests {
         for bad in ["", "geoip:", "geoip:bad;cmd", "999.999.999.999"] {
             assert!(!valid_routing_ip(bad), "should reject ip matcher: {bad}");
         }
+    }
+
+    #[test]
+    fn wireguard_credential_sensitive_filters_empty_psk() {
+        let empty_psk = Credential::Wireguard {
+            secret_key: "secret-key".into(),
+            pre_shared_key: Some(String::new()),
+        };
+        assert_eq!(empty_psk.sensitive(), vec!["secret-key"]);
+
+        let present_psk = Credential::Wireguard {
+            secret_key: "secret-key".into(),
+            pre_shared_key: Some("psk-value".into()),
+        };
+        assert_eq!(present_psk.sensitive(), vec!["secret-key", "psk-value"]);
     }
 }
