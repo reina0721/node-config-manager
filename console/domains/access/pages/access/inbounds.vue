@@ -667,6 +667,7 @@ function securityLabel(sec: Security): string {
         :columns="columns"
         row-key="rowId"
         selectable
+        :row-selectable="row => row.rowType === 'inbound'"
         :selected-keys="selectedRowIds"
         :select-all-label="t('access.inbounds.selectAllLabel')"
         :select-row-label="t('access.inbounds.selectRowLabel')"

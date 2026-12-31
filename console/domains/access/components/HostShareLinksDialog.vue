@@ -13,7 +13,7 @@ import {
   useToast,
   type DkSelectOption,
 } from '~/ui'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   fetchProxyAccess,
@@ -52,6 +52,10 @@ const loading = ref(false)
 const loadFailed = ref(false)
 const response = ref<ShareLinksResponse | null>(null)
 let requestSeq = 0
+
+onBeforeUnmount(() => {
+  requestSeq += 1
+})
 
 const proxyAccessQuery = useScopedQuery({
   queryKey: ['nodectl', 'proxy-access'],

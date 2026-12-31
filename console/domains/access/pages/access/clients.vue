@@ -455,13 +455,14 @@ async function onSaveAccount(form: ClientEditorSubmitPayload) {
 
 async function onResetAccountTraffic(acct: ProxyAccountSummary) {
   const acctDevs = devicesByAccount.value.get(acct.id) ?? []
-  if (acctDevs.length === 0) {
+  const resetKeys = [...acctDevs.map(d => d.id), ...(acct.uuid ? [`client:${acct.uuid}`] : [])]
+  if (resetKeys.length === 0) {
     toast.info(t('access.clients.resetTrafficNoDevices'))
     return
   }
   busy.value = true
   try {
-    await resetStats({ account_devices: acctDevs.map(d => d.id) })
+    await resetStats({ account_devices: resetKeys })
     toast.success(t('access.clients.accountTrafficResetToast', { username: acct.username }))
     await refresh()
   } catch (err) {

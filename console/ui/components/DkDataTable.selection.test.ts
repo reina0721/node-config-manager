@@ -45,3 +45,40 @@ it('the page selector changes only keys on the current page', async () => {
     expect(table.emitted('update:selectedKeys')!.at(-1)).toEqual([['page-1-a']])
   } finally { table.unmount() }
 })
+
+it('scopes selection and row checkboxes with rowSelectable', async () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(240)
+  const table = mount(DkDataTable, {
+    attachTo: document.body,
+    global: { stubs: { DkCheckbox: true } },
+    props: {
+      rows: [
+        { id: 'ib:1', rowType: 'inbound' },
+        { id: 'host:1:a', rowType: 'host' },
+        { id: 'ib:2', rowType: 'inbound' },
+      ],
+      columns: [{ key: 'id', label: 'ID' }],
+      selectable: true,
+      rowSelectable: (row: Record<string, unknown>) => row.rowType === 'inbound',
+      selectedKeys: ['ib:1'],
+    },
+  })
+  try {
+    await vi.waitFor(() => expect(table.findAllComponents(DkCheckbox)).toHaveLength(3))
+    const checkboxes = table.findAllComponents(DkCheckbox)
+    expect(checkboxes.map(control => control.props('ariaLabel'))).toEqual([
+      'Select all rows on this page', 'Select row ib:1', 'Select row ib:2',
+    ])
+    const all = checkboxes[0]!
+    expect(all.props('indeterminate')).toBe(true)
+    all.vm.$emit('update:modelValue', true)
+    const selected = table.emitted<[string[]]>('update:selectedKeys')![0]![0]
+    expect(selected).toEqual(['ib:1', 'ib:2'])
+    await table.setProps({ selectedKeys: selected })
+    expect(all.props('modelValue')).toBe(true)
+    expect(all.props('indeterminate')).toBe(false)
+  } finally {
+    table.unmount()
+    height.mockRestore()
+  }
+})
