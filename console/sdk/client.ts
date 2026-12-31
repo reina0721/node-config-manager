@@ -130,6 +130,9 @@ export function createNodectlClient(opts: NodectlClientOptions = {}): NodectlCli
           retry: 0,
         })
       } catch (err) {
+        if (options.signal?.aborted || isAbortError(err)) {
+          throw err
+        }
         const apiErr = normalizeApiError(err, method, path)
         if (apiErr.status === 401) {
           opts.onUnauthorized?.(apiErr)
@@ -174,6 +177,12 @@ export function createNodectlClient(opts: NodectlClientOptions = {}): NodectlCli
     post: <T>(path: string, body?: unknown, options: Omit<RequestOptions, 'method' | 'body'> = {}) =>
       exec<T>(path, { ...options, method: 'POST', body }),
   }
+}
+
+function isAbortError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  const e = err as { name?: string; cause?: { name?: string } }
+  return e.name === 'AbortError' || e.cause?.name === 'AbortError'
 }
 
 function stableStringify(obj: Record<string, unknown> | undefined): string {

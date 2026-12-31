@@ -139,7 +139,7 @@ async function onConfirmDelete() {
     </template>
 
     <DkAsyncBoundary
-      :loading="overviewQuery.isFetching.value"
+      :loading="overviewQuery.isPending.value || overviewQuery.isFetching.value"
       :has-data="Boolean(overview)"
       :resolved="overviewQuery.isSuccess.value"
       :error="overviewQuery.error.value"

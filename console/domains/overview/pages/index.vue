@@ -316,8 +316,46 @@ function checkComponentLabel(component: string): string {
       if (component.startsWith('service:')) {
         return t('overview.checks.compService', { name: component.slice('service:'.length) })
       }
+      if (component.startsWith('adapter:')) {
+        return t('overview.checks.compAdapter', { name: component.slice('adapter:'.length) })
+      }
       return component
   }
+}
+
+function checkSummaryLabel(summary: string): string {
+  const trimmed = summary.trim()
+  if (trimmed === 'not initialized') return t('overview.checks.sumNotInitialized')
+  if (trimmed === 'pending issuance') return t('overview.checks.sumPendingIssuance')
+  if (trimmed === 'verified pinned binary') return t('overview.checks.sumVerifiedBinary')
+  if (trimmed === 'adapter binary missing or digest mismatch') return t('overview.checks.sumAdapterMissing')
+  if (trimmed === 'CN WARP fail-closed routing and geodata assets ready') return t('overview.checks.sumCnWarpReady')
+  if (trimmed === 'CN WARP policy configured fail-closed') return t('overview.checks.sumCnWarpConfigured')
+  if (trimmed === 'Network Lab camouflage site, LibreSpeed, and OpenList published') return t('overview.checks.sumWebPublished')
+  if (trimmed === 'LibreSpeed and OpenList loopback units configured') return t('overview.checks.sumWebConfigured')
+
+  const egressMatch = /^(\d+)\s+upstream\(s\),\s+(\d+)\s+routing rule\(s\)$/.exec(trimmed)
+  if (egressMatch) {
+    return t('overview.checks.sumEgress', {
+      upstreams: egressMatch[1] ?? '0',
+      rules: egressMatch[2] ?? '0',
+    })
+  }
+
+  const proxyMatch = /^(\d+)\s+account\(s\),\s+(\d+)\s+active device\(s\)$/.exec(trimmed)
+  if (proxyMatch) {
+    return t('overview.checks.sumProxyAccess', {
+      accounts: proxyMatch[1] ?? '0',
+      devices: proxyMatch[2] ?? '0',
+    })
+  }
+
+  const shareMatch = /^protected \/nodes\/ UDS distribution configured \((.+)\)$/.exec(trimmed)
+  if (shareMatch) {
+    return t('overview.checks.sumShareConfigured', { socket: shareMatch[1] ?? '' })
+  }
+
+  return summary
 }
 </script>
 
@@ -363,7 +401,7 @@ function checkComponentLabel(component: string): string {
     </DkBanner>
 
     <DkAsyncBoundary
-      :loading="query.isFetching.value"
+      :loading="query.isPending.value || query.isFetching.value"
       :has-data="Boolean(query.data.value)"
       :resolved="query.isSuccess.value"
       :error="query.error.value"
@@ -609,7 +647,7 @@ function checkComponentLabel(component: string): string {
               v-for="chk in nonServiceChecks"
               :key="chk.component"
               :label="checkComponentLabel(chk.component)"
-              :description="chk.summary"
+              :description="checkSummaryLabel(chk.summary)"
             >
               <DkBadge :tone="chk.ok ? 'success' : 'warning'" size="sm">
                 {{ chk.ok ? t('overview.checks.pass') : t('overview.checks.warn') }}

@@ -26,8 +26,12 @@
     "syntaxVideo": "Find an inbound or node by tag",
     "syntaxCase": "Inspect a job or audit entry",
     "paletteEmpty": "No matching commands or routes",
+    "paletteQuickActions": "Quick Actions",
     "themePalette": "Accent color",
     "toggleTheme": "Toggle light / dark theme",
+    "toggleLanguage": "Switch language (中文 / English)",
+    "refreshCurrentPage": "Refresh current page data",
+    "refreshCurrentPageToast": "Refreshed current page data",
     "clickToLockHighSec": "Click to lock High-Security mode immediately",
     "close": "Close",
     "jobs": {

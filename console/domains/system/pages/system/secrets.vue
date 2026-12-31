@@ -17,10 +17,12 @@ import {
   type DkTableColumn,
 } from '~/ui'
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import SystemWorkspaceTabs from '../../components/SystemWorkspaceTabs.vue'
 import { fetchCredentials, rotateCredentials, type CredentialsInventoryItem } from '../../api/systemApi.ts'
 
 const { t } = useConsoleI18n()
+const router = useRouter()
 const toast = useToast()
 const auth = useAuth()
 const queryClient = useQueryClient()
@@ -123,7 +125,7 @@ async function confirmRotate() {
 
     <DkAsyncBoundary
       v-else
-      :loading="query.isFetching.value"
+      :loading="query.isPending.value || query.isFetching.value"
       :has-data="Boolean(query.data.value)"
       :resolved="query.isSuccess.value"
       :error="query.error.value"
@@ -181,6 +183,15 @@ async function confirmRotate() {
                 @click="rotateTarget = row as unknown as CredentialsInventoryItem"
               >
                 {{ t('system.secrets.rotateAction') }}
+              </DkButton>
+              <DkButton
+                v-if="String(row.key) === 'cloudflare_token'"
+                variant="tonal"
+                size="sm"
+                icon="external-link"
+                @click="router.push('/traffic/dns')"
+              >
+                {{ t('system.secrets.manageDnsAction') }}
               </DkButton>
             </div>
           </template>

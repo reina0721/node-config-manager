@@ -123,7 +123,7 @@
       "lockedTitle": "Step-Up Authentication Required",
       "lockedDesc": "To keep sensitive credentials out of browser memory, unlock a 5-minute high-security session first.",
       "inventoryTitle": "Host Credential Inventory ({count})",
-      "inventoryDesc": "Values remain masked until revealed and are purged automatically when step-up expires",
+      "inventoryDesc": "Credentials are stored write-only and masked in transit. Rotate supported keys in place, or update external API tokens from their service page.",
       "colKey": "Credential Key",
       "colKind": "Category",
       "colStatus": "Status",
@@ -133,6 +133,7 @@
       "revealAction": "Reveal",
       "hideAction": "Hide",
       "rotateAction": "Rotate",
+      "manageDnsAction": "Update in DNS & TLS",
       "rotateDialogTitle": "Confirm Credential Rotation",
       "rotateDialogDesc": "Rotating {key} generates new material and re-renders node configs; connected clients must refresh their profiles.",
       "rotateSubmitted": "Credential rotation job submitted: {key}"

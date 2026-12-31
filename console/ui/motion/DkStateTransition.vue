@@ -26,7 +26,7 @@ const quiet = computed(
     :name="quiet ? '' : 'dk-state-fade'"
     :appear="appear && !quiet"
     :css="!quiet"
-    type="transition"
+    :duration="quiet ? 0 : { enter: 160, leave: 80 }"
     mode="out-in"
   >
     <slot />

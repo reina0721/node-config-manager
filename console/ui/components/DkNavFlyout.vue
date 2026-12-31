@@ -32,10 +32,26 @@ function revealFocusedLink(nav: HTMLElement) {
 
 watch(links, (nav, _, cleanup) => {
   if (!nav) return
+  let rafId: number | undefined
   // Collision handling can shorten the list after initial focus.
-  const observer = new ResizeObserver(() => revealFocusedLink(nav))
+  const observer = new ResizeObserver(() => {
+    if (typeof requestAnimationFrame === 'undefined') {
+      revealFocusedLink(nav)
+      return
+    }
+    if (rafId !== undefined) cancelAnimationFrame(rafId)
+    rafId = requestAnimationFrame(() => {
+      rafId = undefined
+      revealFocusedLink(nav)
+    })
+  })
   observer.observe(nav)
-  cleanup(() => observer.disconnect())
+  cleanup(() => {
+    if (rafId !== undefined && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(rafId)
+    }
+    observer.disconnect()
+  })
 })
 
 function focusDestination(event: Event) {

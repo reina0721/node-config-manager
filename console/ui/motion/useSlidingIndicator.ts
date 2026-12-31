@@ -59,9 +59,22 @@ function measureLayoutBoxWithin(
 
 export function useSlidingIndicator(options: SlidingIndicatorOptions) {
   let observer: ResizeObserver | undefined
+  let resizeRaf: number | undefined
   let mounted = false
   let last: { id: string; x: number; y: number; width: number; height: number } | undefined
   const observedItems = new Set<HTMLElement>()
+
+  function scheduleMeasure() {
+    if (typeof requestAnimationFrame === 'undefined') {
+      measure()
+      return
+    }
+    if (resizeRaf !== undefined) cancelAnimationFrame(resizeRaf)
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = undefined
+      measure()
+    })
+  }
 
   function measure() {
     const listEl = resolveElement(options.listRef.value)
@@ -163,7 +176,7 @@ export function useSlidingIndicator(options: SlidingIndicatorOptions) {
     if (!container || !listEl) return
     mounted = true
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(measure)
+      observer = new ResizeObserver(scheduleMeasure)
       observer.observe(container)
       if (options.trackRef.value && options.trackRef.value !== container) {
         observer.observe(options.trackRef.value)
@@ -181,6 +194,10 @@ export function useSlidingIndicator(options: SlidingIndicatorOptions) {
 
   onBeforeUnmount(() => {
     mounted = false
+    if (resizeRaf !== undefined && typeof cancelAnimationFrame !== 'undefined') {
+      cancelAnimationFrame(resizeRaf)
+      resizeRaf = undefined
+    }
     observer?.disconnect()
     observedItems.clear()
   })

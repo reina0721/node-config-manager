@@ -40,6 +40,7 @@ import {
   type ProxyDeviceSummary,
   type ShareLinksResponse,
 } from '../../api/accessApi.ts'
+import ClientDetailModal from '../../components/ClientDetailModal.vue'
 import {
   useAccessCatalogueMutations,
   useCatalogueOverviewQuery,
@@ -76,15 +77,56 @@ const devicesByAccount = computed(() => {
 })
 
 const search = ref('')
-const statusFilter = ref('')
+type ClientStatusPill = '' | 'active' | 'disabled' | 'over_quota' | 'soon'
+type ClientSortKey = 'newest' | 'alpha' | 'traffic' | 'devices' | 'expiring'
+const statusFilter = ref<ClientStatusPill>('')
+const sortBy = ref<ClientSortKey>('newest')
 const expandedAccountIds = ref<string[]>([])
+const detailModalAccount = ref<ProxyAccountSummary | null>(null)
 
-const statusFilterOptions = computed<DkSelectOption[]>(() => [
-  { value: '', label: t('access.clients.filterStatusAll') },
-  { value: 'active', label: t('access.clients.statusActive') },
-  { value: 'expired', label: t('access.clients.statusExpired') },
-  { value: 'over_quota', label: t('access.clients.statusOverQuota') },
-  { value: 'disabled', label: t('access.clients.statusDisabled') },
+const SOON_WINDOW_SECS = 7 * 86_400
+
+function isExpiringSoon(acct: ProxyAccountSummary): boolean {
+  if (!acct.expires_at) return false
+  const diff = acct.expires_at - Math.floor(Date.now() / 1000)
+  return diff <= SOON_WINDOW_SECS
+}
+
+const statusCounts = computed(() => {
+  let active = 0
+  let disabled = 0
+  let overQuota = 0
+  let soon = 0
+  for (const acct of accounts.value) {
+    const eff = resolveEffectiveStatus(acct)
+    if (eff === 'active') active += 1
+    else if (eff === 'disabled') disabled += 1
+    else if (eff === 'over_quota') overQuota += 1
+    if (eff === 'expired' || isExpiringSoon(acct)) soon += 1
+  }
+  return {
+    all: accounts.value.length,
+    active,
+    disabled,
+    over_quota: overQuota,
+    soon,
+  }
+})
+
+const statusPills = computed<Array<{ value: ClientStatusPill; label: string; count: number }>>(() => [
+  { value: '', label: t('access.clients.filterStatusAll'), count: statusCounts.value.all },
+  { value: 'active', label: t('access.clients.filterStatusEnabled'), count: statusCounts.value.active },
+  { value: 'disabled', label: t('access.clients.filterStatusDisabled'), count: statusCounts.value.disabled },
+  { value: 'over_quota', label: t('access.clients.filterStatusDepleted'), count: statusCounts.value.over_quota },
+  { value: 'soon', label: t('access.clients.filterStatusSoon'), count: statusCounts.value.soon },
+])
+
+const sortOptions = computed<DkSelectOption[]>(() => [
+  { value: 'newest', label: t('access.clients.sortNewest') },
+  { value: 'alpha', label: t('access.clients.sortAlpha') },
+  { value: 'traffic', label: t('access.clients.sortTraffic') },
+  { value: 'devices', label: t('access.clients.sortDevices') },
+  { value: 'expiring', label: t('access.clients.sortExpiring') },
 ])
 
 const hasFilters = computed(() => Boolean(search.value.trim() || statusFilter.value))
@@ -104,9 +146,13 @@ interface ClientTableRow extends Record<string, unknown> {
 
 const filteredAccounts = computed<ProxyAccountSummary[]>(() => {
   const q = search.value.trim().toLowerCase()
-  return accounts.value.filter((acct) => {
+  const filtered = accounts.value.filter((acct) => {
     const eff = resolveEffectiveStatus(acct)
-    if (statusFilter.value && eff !== statusFilter.value) return false
+    if (statusFilter.value === 'soon') {
+      if (eff !== 'expired' && !isExpiringSoon(acct)) return false
+    } else if (statusFilter.value && eff !== statusFilter.value) {
+      return false
+    }
     if (!q) return true
     const acctDevs = devicesByAccount.value.get(acct.id) ?? []
     const groupNames = (acct.groups ?? [])
@@ -120,6 +166,26 @@ const filteredAccounts = computed<ProxyAccountSummary[]>(() => {
       .join(' ')
       .toLowerCase()
     return haystack.includes(q)
+  })
+
+  return filtered.toSorted((a, b) => {
+    if (sortBy.value === 'alpha') {
+      return a.username.localeCompare(b.username)
+    }
+    if (sortBy.value === 'traffic') {
+      const ta = (a.used_up_bytes ?? 0) + (a.used_down_bytes ?? 0)
+      const tb = (b.used_up_bytes ?? 0) + (b.used_down_bytes ?? 0)
+      return tb - ta
+    }
+    if (sortBy.value === 'devices') {
+      return (b.device_count ?? 0) - (a.device_count ?? 0)
+    }
+    if (sortBy.value === 'expiring') {
+      const ea = a.expires_at ?? Number.MAX_SAFE_INTEGER
+      const eb = b.expires_at ?? Number.MAX_SAFE_INTEGER
+      return ea - eb
+    }
+    return 0
   })
 })
 
@@ -156,7 +222,7 @@ const columns = computed<DkTableColumn<ClientTableRow>[]>(() => [
   { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '168px' },
   { key: 'expiry', label: t('access.clients.colExpiry'), width: '102px' },
   { key: 'devices', label: t('access.clients.colDevices'), width: '100px' },
-  { key: 'actions', label: t('access.clients.colActions'), width: '144px', align: 'right' },
+  { key: 'actions', label: t('access.clients.colActions'), width: '176px', align: 'right' },
 ])
 
 function formatHumanTtl(seconds?: number | null): string {
@@ -573,7 +639,7 @@ async function onConfirmRevokeDevice() {
     </template>
 
     <DkAsyncBoundary
-      :loading="query.isFetching.value"
+      :loading="query.isPending.value || query.isFetching.value"
       :has-data="Boolean(query.data.value)"
       :resolved="query.isSuccess.value"
       :error="query.error.value"
@@ -613,6 +679,22 @@ async function onConfirmRevokeDevice() {
         </div>
       </div>
 
+      <div class="nc-status-pills" role="group" :aria-label="t('access.clients.colStatus')">
+        <DkButton
+          v-for="pill in statusPills"
+          :key="pill.value || 'all'"
+          :variant="statusFilter === pill.value ? 'tonal' : 'text'"
+          size="sm"
+          :aria-pressed="statusFilter === pill.value"
+          @click="statusFilter = pill.value"
+        >
+          <span>{{ pill.label }}</span>
+          <DkBadge :tone="statusFilter === pill.value ? 'info' : 'neutral'" size="sm" class="dk-tabular">
+            {{ pill.count }}
+          </DkBadge>
+        </DkButton>
+      </div>
+
       <div class="nc-filter-toolbar">
         <DkField
           v-model="search"
@@ -621,7 +703,11 @@ async function onConfirmRevokeDevice() {
           :placeholder="t('access.clients.searchPlaceholder')"
           :aria-label="t('access.clients.searchPlaceholder')"
         />
-        <DkSelect v-model="statusFilter" :options="statusFilterOptions" />
+        <DkSelect
+          v-model="sortBy"
+          :options="sortOptions"
+          :label="t('access.clients.sortLabel')"
+        />
         <DkButton v-if="hasFilters" variant="text" size="sm" icon="rotate-ccw" @click="clearFilters">
           {{ t('access.common.resetFilters') }}
         </DkButton>
@@ -745,6 +831,12 @@ async function onConfirmRevokeDevice() {
 
         <template #cell-actions="{ row }">
           <div v-if="row.rowType === 'account'" class="nc-action-cell">
+            <DkIconButton
+              size="sm"
+              icon="qr-code"
+              :label="t('access.clients.qrInfoAction')"
+              @click.stop="detailModalAccount = row.account"
+            />
             <DkIconButton
               size="sm"
               icon="plus"
@@ -962,6 +1054,18 @@ async function onConfirmRevokeDevice() {
       </div>
     </DkDialog>
 
+    <ClientDetailModal
+      :open="Boolean(detailModalAccount)"
+      :account="detailModalAccount"
+      :devices="detailModalAccount ? (devicesByAccount.get(detailModalAccount.id) ?? []) : []"
+      :group-names="(detailModalAccount?.groups ?? []).map(gid => catalogueQuery.data.value?.catalogue.groups[gid]?.name ?? gid.slice(0, 8))"
+      :status-label="detailModalAccount ? statusLabel(resolveEffectiveStatus(detailModalAccount)) : ''"
+      :status-tone="detailModalAccount ? statusBadgeTone(resolveEffectiveStatus(detailModalAccount)) : 'neutral'"
+      :expiry-text="detailModalAccount ? formatExpiryCountdown(detailModalAccount.expires_at).text : ''"
+      @update:open="v => { if (!v) detailModalAccount = null }"
+      @register-device="acct => { deviceDialogAccount = acct }"
+    />
+
     <DkConfirmDangerDialog
       :open="Boolean(deleteAccountTarget)"
       :title="t('access.clients.deleteAccountTitle')"
@@ -1001,6 +1105,44 @@ async function onConfirmRevokeDevice() {
   border-radius: var(--dk-radius-lg);
   background: var(--dk-surface-card);
   border: 1px solid var(--md-sys-color-outline-variant);
+}
+.nc-status-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.nc-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 30px;
+  padding: 4px 12px;
+  border-radius: var(--dk-radius-pill);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--dk-surface-card);
+  color: var(--md-sys-color-on-surface-variant);
+  font: inherit;
+  font-size: var(--dk-text-xs);
+  font-weight: var(--dk-weight-medium);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.nc-status-pill:hover {
+  background: var(--dk-surface-subtle);
+  color: var(--md-sys-color-on-surface);
+}
+.nc-status-pill--active {
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  border-color: color-mix(in srgb, var(--md-sys-color-primary) 40%, transparent);
+  font-weight: var(--dk-weight-semibold);
+}
+.nc-status-pill__count {
+  padding: 1px 6px;
+  border-radius: var(--dk-radius-pill);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: var(--dk-text-2xs);
 }
 .nc-gateway-strip__info {
   display: flex;

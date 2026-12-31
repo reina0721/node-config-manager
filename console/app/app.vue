@@ -21,12 +21,10 @@ const workbenchPrefs = ref<WorkbenchDevicePreferences>(readWorkbenchPreferences(
 const routeNavigating = ref(false)
 const reducedMotion = computed(() => Boolean(auth.visualSettings.value.reducedMotion))
 
-const pageTransition = computed(() => ({
-  name: 'dk-page-transition',
-  mode: 'out-in' as const,
-  type: 'transition' as const,
-  css: !reducedMotion.value && workbenchPrefs.value.pageTransitionStyle !== 'none',
-}))
+// Never use `mode: 'out-in'` on <NuxtPage>: rapid clicks or async domain chunk loads can stall
+// Vue's out-in leave phase and leave an empty white body or stale DOM. Keying by path ensures
+// every route mounts deterministically while DkAsyncBoundary handles skeleton-to-content polish.
+const pageTransition = false as const
 
 const removeBefore = router.beforeEach((to, from) => {
   if (to.path !== from.path) routeNavigating.value = true
@@ -69,7 +67,7 @@ onBeforeUnmount(() => {
   >
     <DkRouteProgress :active="routeNavigating" />
     <NuxtLayout>
-      <NuxtPage :transition="pageTransition" />
+      <NuxtPage :page-key="r => r.path" :transition="pageTransition" />
     </NuxtLayout>
     <DkToastHost />
   </DkLocaleProvider>

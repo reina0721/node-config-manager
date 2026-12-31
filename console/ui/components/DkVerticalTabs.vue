@@ -74,9 +74,22 @@ const indicatorVisible = ref(false)
 const isLinkMode = computed(() => props.items.some(item => Boolean(item.href)))
 
 let observer: ResizeObserver | undefined
+let resizeRaf: number | undefined
 let mounted = false
 let lastPos: { id: string; top: number; bottom: number; barLen: number; hostH: number } | undefined
 const observedNodes = new Set<HTMLElement>()
+
+function scheduleSyncIndicator() {
+  if (typeof requestAnimationFrame === 'undefined') {
+    syncIndicator(false)
+    return
+  }
+  if (resizeRaf !== undefined) cancelAnimationFrame(resizeRaf)
+  resizeRaf = requestAnimationFrame(() => {
+    resizeRaf = undefined
+    syncIndicator(false)
+  })
+}
 
 function syncIndicator(animateHint: boolean) {
   const host = hostEl.value
@@ -245,7 +258,7 @@ onMounted(() => {
   if (!host || !list) return
   mounted = true
   if (typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(() => syncIndicator(false))
+    observer = new ResizeObserver(scheduleSyncIndicator)
     observer.observe(host)
     observer.observe(list)
   }
@@ -270,6 +283,10 @@ watch(
 
 onBeforeUnmount(() => {
   mounted = false
+  if (resizeRaf !== undefined && typeof cancelAnimationFrame !== 'undefined') {
+    cancelAnimationFrame(resizeRaf)
+    resizeRaf = undefined
+  }
   observer?.disconnect()
   observedNodes.clear()
 })

@@ -208,14 +208,14 @@ function clearFilters() {
   statusFilter.value = ''
 }
 
-// Compact 1440px-safe column layout so checkbox + Enable switch + all 4 action icons fit cleanly with expanded sidebar.
+// 1280px- and 1440px-safe column layout so badges wrap cleanly and never clip behind the Enable switch.
 const columns = computed<DkTableColumn<HostRow>[]>(() => [
-  { key: 'order', label: t('access.hosts.colOrder'), width: '104px' },
+  { key: 'order', label: t('access.hosts.colOrder'), width: '96px' },
   { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '120px' },
   { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '140px' },
-  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '140px' },
-  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '58px' },
-  { key: 'actions', label: t('access.hosts.colActions'), width: '144px', align: 'right' },
+  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '185px' },
+  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '64px' },
+  { key: 'actions', label: t('access.hosts.colActions'), width: '136px', align: 'right' },
 ])
 
 function openCreate() {
@@ -502,7 +502,7 @@ function securityLabel(sec: Security): string {
     </template>
 
     <DkAsyncBoundary
-      :loading="overviewQuery.isFetching.value"
+      :loading="overviewQuery.isPending.value || overviewQuery.isFetching.value"
       :has-data="Boolean(overview)"
       :resolved="overviewQuery.isSuccess.value"
       :error="overviewQuery.error.value"
@@ -545,7 +545,7 @@ function securityLabel(sec: Security): string {
         :select-row-label="t('access.hosts.selectRowLabel')"
         :loading="overviewQuery.isFetching.value"
         :filtered="hasFilters"
-        :row-height="60"
+        :row-height="70"
         :empty-title="t('access.hosts.emptyTitle')"
         :empty-description="t('access.hosts.emptyDesc')"
         @update:selected-keys="onUpdateSelectedIds"
@@ -603,8 +603,10 @@ function securityLabel(sec: Security): string {
 
         <template #cell-stack="{ row }">
           <div class="nc-stack-cell">
-            <div class="nc-inline-row">
-              <DkBadge tone="neutral" size="sm" :title="row.inboundLabel">{{ row.inboundLabel }}</DkBadge>
+            <div class="nc-badge-wrap">
+              <DkBadge tone="neutral" size="sm" class="nc-inbound-badge" :title="row.inboundLabel">
+                <span class="nc-ellipsis">{{ row.inboundLabel }}</span>
+              </DkBadge>
               <DkBadge :tone="securityBadgeTone(row.effectiveSecurity)" size="sm">
                 {{ securityLabel(row.effectiveSecurity) }}
               </DkBadge>
@@ -810,6 +812,7 @@ function securityLabel(sec: Security): string {
   flex-direction: column;
   gap: 3px;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
 }
 .nc-inline-row {
@@ -818,6 +821,18 @@ function securityLabel(sec: Security): string {
   gap: 4px;
   flex-wrap: nowrap;
   min-width: 0;
+}
+.nc-badge-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.nc-inbound-badge {
+  max-width: 100%;
+  overflow: hidden;
 }
 .nc-ellipsis {
   overflow: hidden;

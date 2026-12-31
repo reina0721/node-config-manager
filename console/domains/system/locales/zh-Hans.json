@@ -123,7 +123,7 @@
       "lockedTitle": "需要高安全会话解锁",
       "lockedDesc": "为防止敏感凭据常驻内存，请先通过管理员二次认证解锁 5 分钟高安全窗口。",
       "inventoryTitle": "宿主机凭据清单（{count} 项）",
-      "inventoryDesc": "明文仅在点击「显示」后呈现，高安全会话过期时自动清空",
+      "inventoryDesc": "敏感凭据采用只写脱敏存储模型，默认仅展示配置状态；支持一键轮换内置密钥，外部令牌可跳转对应页面更新",
       "colKey": "凭据键",
       "colKind": "类别",
       "colStatus": "状态",
@@ -133,6 +133,7 @@
       "revealAction": "显示",
       "hideAction": "隐藏",
       "rotateAction": "轮换",
+      "manageDnsAction": "前往站点与证书更新",
       "rotateDialogTitle": "确认轮换凭据",
       "rotateDialogDesc": "轮换 {key} 将生成新密钥并触发配置重新渲染，现有客户端需同步更新配置。",
       "rotateSubmitted": "已提交凭据轮换任务：{key}"

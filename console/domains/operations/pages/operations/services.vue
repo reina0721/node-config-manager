@@ -206,7 +206,7 @@ async function confirmRestart() {
         </DkButton>
       </div>
       <DkAsyncBoundary
-        :loading="logsQuery.isFetching.value"
+        :loading="logsQuery.isPending.value || logsQuery.isFetching.value"
         :has-data="Boolean(logsQuery.data.value)"
         :resolved="logsQuery.isSuccess.value"
         :error="logsQuery.error.value"

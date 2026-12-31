@@ -144,6 +144,7 @@ export { default as DkActionMenu } from './components/DkActionMenu.vue'
 export { default as DkConfirmDangerDialog } from './components/DkConfirmDangerDialog.vue'
 export { default as DkDialog } from './components/DkDialog.vue'
 export { default as DkDrawer } from './components/DkDrawer.vue'
+export { default as DkPopover } from './components/DkPopover.vue'
 export { default as DkTooltip } from './components/DkTooltip.vue'
 export {
   captureActiveElement,

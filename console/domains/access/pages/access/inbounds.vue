@@ -2,6 +2,7 @@
 import { reportApiErrorToast, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
+  DkActionMenu,
   DkAsyncBoundary,
   DkBadge,
   DkButton,
@@ -9,6 +10,7 @@ import {
   DkDataTable,
   DkIcon,
   DkIconButton,
+  DkPopover,
   DkSettingGroup,
   DkSwitch,
   DkTonalRow,
@@ -101,11 +103,44 @@ interface UnifiedInboundTableRow extends Record<string, unknown> {
   hostEntry?: MountedHostEntry
 }
 
-const eligibleVlessClientCount = computed(() => {
+interface LinkedClientPreview {
+  id: string
+  username: string
+  deviceLabel: string
+  online: boolean
+}
+
+const linkedActiveClients = computed<LinkedClientPreview[]>(() => {
   const data = proxyAccessQuery.data.value?.data
-  if (!data) return 0
-  return data.devices.filter(d => d.active).length
+  if (!data) return []
+  const accountNames = new Map(data.accounts.map(a => [a.id, a.username]))
+  return data.devices
+    .filter(d => d.active)
+    .map(d => ({
+      id: d.id,
+      username: accountNames.get(d.account_id) ?? d.account_id.slice(0, 8),
+      deviceLabel: d.label || d.id.slice(0, 8),
+      online: Boolean(d.online),
+    }))
 })
+
+const eligibleVlessClientCount = computed(() => linkedActiveClients.value.length)
+
+function inboundMoreItems() {
+  return [
+    { id: 'clone', label: t('access.common.clone'), icon: 'copy' },
+    { id: 'reset-traffic', label: t('access.inbounds.resetTrafficAction'), icon: 'rotate-ccw' },
+    { id: 'export', label: t('access.inbounds.exportLinksAction'), icon: 'link' },
+    { id: 'delete', label: t('access.common.delete'), icon: 'trash' },
+  ]
+}
+
+function onInboundMoreAction(row: UnifiedInboundTableRow, actionId: string) {
+  if (actionId === 'clone') openClone(row)
+  else if (actionId === 'reset-traffic') void onResetInboundTraffic(row)
+  else if (actionId === 'export') openShareInbound(row.id)
+  else if (actionId === 'delete') requestDelete(row)
+}
 
 function resolveTrafficCounter(
   id: string,
@@ -209,14 +244,14 @@ const tableRows = computed<UnifiedInboundTableRow[]>(() => {
   return out
 })
 
-// Compact 1440px-safe column budget (total min <= 740px -> zero horizontal overflow with expanded sidebar)
+// Clean 1280px/1440px-safe column budget so remark never clips and traffic pill has breathing room
 const columns = computed<DkTableColumn<UnifiedInboundTableRow>[]>(() => [
-  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '56px' },
-  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '180px' },
-  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '140px' },
-  { key: 'clients', label: t('access.inbounds.colClients'), width: '82px' },
-  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '148px' },
-  { key: 'actions', label: t('access.inbounds.colActions'), width: '144px', align: 'right' },
+  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '60px' },
+  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '220px' },
+  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '150px' },
+  { key: 'clients', label: t('access.inbounds.colClients'), width: '92px' },
+  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '164px' },
+  { key: 'actions', label: t('access.inbounds.colActions'), width: '104px', align: 'right' },
 ])
 
 function isExpanded(inboundId: string): boolean {
@@ -386,7 +421,7 @@ function securityLabel(sec: Security): string {
     </template>
 
     <DkAsyncBoundary
-      :loading="overviewQuery.isFetching.value"
+      :loading="overviewQuery.isPending.value || overviewQuery.isFetching.value"
       :has-data="Boolean(overview)"
       :resolved="overviewQuery.isSuccess.value"
       :error="overviewQuery.error.value"
@@ -398,7 +433,7 @@ function securityLabel(sec: Security): string {
         :rows="tableRows"
         :columns="columns"
         row-key="rowId"
-        :row-height="58"
+        :row-height="66"
         :loading="overviewQuery.isFetching.value"
         :empty-title="t('access.inbounds.emptyManagedTitle')"
         :empty-description="t('access.inbounds.emptyManagedDesc')"
@@ -430,8 +465,8 @@ function securityLabel(sec: Security): string {
             />
             <span v-else class="nc-expand-spacer" aria-hidden="true" />
             <div class="nc-stack-cell">
-              <div class="nc-inline-row">
-                <strong class="nc-ellipsis" :title="row.remark">{{ row.remark }}</strong>
+              <strong class="nc-remark-title nc-ellipsis" :title="row.remark">{{ row.remark }}</strong>
+              <div class="nc-inline-row nc-inline-row--wrap">
                 <DkBadge tone="info" size="sm">{{ row.protocol.toUpperCase() }}</DkBadge>
                 <DkBadge
                   v-if="row.mountedHosts.length > 0"
@@ -442,14 +477,13 @@ function securityLabel(sec: Security): string {
                 >
                   {{ t('access.inbounds.hostsCount', { count: row.mountedHosts.length }) }}
                 </DkBadge>
+                <span
+                  class="nc-muted"
+                  :title="`${row.transport} · ${row.listener}${row.inbound.tag ? ` · ${row.inbound.tag}` : ''}`"
+                >
+                  {{ row.transport }} · {{ row.listener }}
+                </span>
               </div>
-              <span
-                class="nc-muted"
-                :title="`${row.transport} · ${row.listener}${row.inbound.tag ? ` · ${row.inbound.tag}` : ''}`"
-              >
-                {{ row.transport }} · {{ row.listener }}
-                <template v-if="row.inbound.tag"> · {{ row.inbound.tag }}</template>
-              </span>
             </div>
           </div>
           <div v-else-if="row.hostEntry" class="nc-subrow-cell">
@@ -463,9 +497,9 @@ function securityLabel(sec: Security): string {
                   {{ t('access.hosts.hiddenBadge') }}
                 </DkBadge>
               </div>
-              <span class="nc-muted" :title="row.hostEntry.host.sni || overview.domain">
+              <code class="nc-subrow-domain nc-ellipsis" :title="row.hostEntry.host.sni || overview.domain">
                 {{ row.hostEntry.host.sni || overview.domain }}
-              </span>
+              </code>
             </div>
           </div>
         </template>
@@ -492,9 +526,40 @@ function securityLabel(sec: Security): string {
         </template>
 
         <template #cell-clients="{ row }">
+          <DkPopover v-if="row.rowType === 'inbound' && row.clientsCount !== null" side="bottom" align="start">
+            <template #trigger>
+              <DkButton variant="text" size="sm" class="nc-client-trigger" @click.stop>
+                <DkBadge
+                  :tone="row.clientsCount > 0 ? 'info' : 'neutral'"
+                  size="sm"
+                >
+                  {{ row.clientsLabel }}
+                </DkBadge>
+              </DkButton>
+            </template>
+            <div class="nc-client-popover">
+              <div class="nc-client-popover__head">
+                <strong>{{ t('access.inbounds.clientsPopoverTitle') }}</strong>
+                <DkBadge tone="info" size="sm">{{ linkedActiveClients.length }}</DkBadge>
+              </div>
+              <div v-if="linkedActiveClients.length > 0" class="nc-client-popover__list">
+                <div v-for="client in linkedActiveClients" :key="client.id" class="nc-client-popover__item">
+                  <span
+                    class="nc-dot"
+                    :class="client.online ? 'nc-dot--on' : 'nc-dot--off'"
+                  />
+                  <span class="nc-ellipsis">{{ client.username }} · {{ client.deviceLabel }}</span>
+                </div>
+              </div>
+              <p v-else class="nc-muted">{{ t('access.inbounds.clientsPopoverEmpty') }}</p>
+              <DkButton variant="text" size="sm" icon="users" @click="router.push('/access/clients')">
+                {{ t('access.inbounds.manageClientsAction') }}
+              </DkButton>
+            </div>
+          </DkPopover>
           <DkBadge
-            v-if="row.rowType === 'inbound'"
-            :tone="row.clientsCount !== null && row.clientsCount > 0 ? 'info' : 'neutral'"
+            v-else-if="row.rowType === 'inbound'"
+            tone="neutral"
             size="sm"
           >
             {{ row.clientsLabel }}
@@ -537,23 +602,10 @@ function securityLabel(sec: Security): string {
               :label="t('access.common.edit')"
               @click.stop="openEdit(row)"
             />
-            <DkIconButton
-              size="sm"
-              icon="copy"
-              :label="t('access.common.clone')"
-              @click.stop="openClone(row)"
-            />
-            <DkIconButton
-              size="sm"
-              icon="link"
-              :label="t('access.hosts.shareAction')"
-              @click.stop="openShareInbound(row.id)"
-            />
-            <DkIconButton
-              size="sm"
-              icon="trash"
-              :label="t('access.common.delete')"
-              @click.stop="requestDelete(row)"
+            <DkActionMenu
+              :label="t('access.inbounds.moreActionsLabel')"
+              :items="inboundMoreItems()"
+              @select="id => onInboundMoreAction(row, id)"
             />
           </div>
           <div v-else-if="row.hostEntry" class="nc-action-cell">
@@ -644,9 +696,18 @@ function securityLabel(sec: Security): string {
   color: var(--md-sys-color-on-surface-variant);
   flex-shrink: 0;
 }
+.nc-remark-title {
+  font-size: var(--dk-text-sm);
+  line-height: 1.3;
+}
 .nc-subrow-title {
   font-weight: var(--dk-weight-medium);
   font-size: var(--dk-text-sm);
+}
+.nc-subrow-domain {
+  font-family: var(--dk-font-mono);
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
 }
 .nc-expand-spacer {
   display: inline-block;
@@ -656,20 +717,69 @@ function securityLabel(sec: Security): string {
 .nc-stack-cell {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
   overflow: hidden;
 }
 .nc-inline-row {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex-wrap: nowrap;
   min-width: 0;
+}
+.nc-inline-row--wrap {
+  flex-wrap: wrap;
 }
 .nc-host-chip {
   cursor: pointer;
   flex-shrink: 0;
+}
+.nc-client-trigger {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+.nc-client-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.nc-client-popover__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--dk-text-xs);
+}
+.nc-client-popover__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-block-size: 180px;
+  overflow-y: auto;
+}
+.nc-client-popover__item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--dk-text-xs);
+  min-width: 0;
+}
+.nc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.nc-dot--on {
+  background: var(--dk-color-success, #22c55e);
+}
+.nc-dot--off {
+  background: var(--md-sys-color-outline);
 }
 .nc-ellipsis {
   overflow: hidden;
@@ -680,7 +790,8 @@ function securityLabel(sec: Security): string {
 .nc-traffic-cell {
   display: flex;
   align-items: center;
-  gap: 2px;
+  justify-content: space-between;
+  gap: 8px;
   min-width: 0;
 }
 .nc-mono {

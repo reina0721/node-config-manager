@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQuery } from '@tanstack/vue-query'
-import { parseEntityQuickJump, type components, type NavContribution, type NavGroup } from '~/sdk'
+import type { components, NavContribution, NavGroup } from '~/sdk'
 import { ReauthModal, StepUpModal, useAuth } from '~/platform/auth'
 import { useApiClient, useFleetContext, useJobTracker } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
@@ -8,7 +8,6 @@ import {
   DkBadge,
   DkBreadcrumbs,
   DkButton,
-  DkCommandPalette,
   DkIcon,
   DkIconButton,
   DkInsetCanvas,
@@ -17,11 +16,11 @@ import {
   DkSelect,
   DkTooltip,
   type DkBreadcrumbItem,
-  type DkPaletteCommand,
 } from '~/ui'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useRuntimeConfig } from '#imports'
+import CommandPalette from '~/platform/shell/components/CommandPalette.vue'
 import SidebarNavigation from '~/platform/shell/components/SidebarNavigation.vue'
 import {
   useConsoleKernel,
@@ -49,7 +48,7 @@ const auth = useAuth()
 const fleet = useFleetContext()
 const jobTracker = useJobTracker()
 const { t, locale, supportedLocales, localeLabels } = useConsoleI18n()
-const { navItems, commands, resolveEntityPath } = useConsoleKernel()
+const { navItems, commands } = useConsoleKernel()
 
 const localeOptions = supportedLocales.map(value => ({ value, label: localeLabels[value] }))
 const peerOptions = computed(() => fleet.peerOptions.value.map(p => ({ value: p.id, label: p.label })))
@@ -214,130 +213,29 @@ const topbarCrumbs = computed<DkBreadcrumbItem[]>(() => {
   if (!activeNavItem.value) return [{ label: activeGroup.value.label }]
   const groupLabel = activeGroup.value.label.trim()
   const itemLabel = t(activeNavItem.value.labelKey).trim()
-  if (
+  const [navTargetPath = '/'] = activeNavItem.value.to.split('?')
+
+  // Sub-routes matched via `matchPaths` (e.g. /access/share, /access/clients-export) derive their
+  // exact leaf label from registered command contributions so breadcrumbs never stay stuck.
+  let subPageLabel: string | null = null
+  if (route.path !== navTargetPath) {
+    const matchedCmd = commands.find(c => c.to === route.path)
+    if (matchedCmd) {
+      const candidate = t(matchedCmd.titleKey).trim()
+      if (candidate && candidate !== itemLabel) {
+        subPageLabel = candidate
+      }
+    }
+  }
+
+  const baseCrumbs: DkBreadcrumbItem[] =
     activeGroup.value.items.length === 1
     || groupLabel.toLowerCase() === itemLabel.toLowerCase()
-  ) {
-    return [{ label: itemLabel }]
-  }
-  return [{ label: groupLabel }, { label: itemLabel }]
+      ? [{ label: itemLabel, ...(subPageLabel ? { to: activeNavItem.value.to } : {}) }]
+      : [{ label: groupLabel }, { label: itemLabel, ...(subPageLabel ? { to: activeNavItem.value.to } : {}) }]
+
+  return subPageLabel ? [...baseCrumbs, { label: subPageLabel }] : baseCrumbs
 })
-
-const SETTINGS_PALETTE_SECTIONS = [
-  { id: 'appearance', icon: 'palette' },
-  { id: 'layout', icon: 'layout-grid' },
-  { id: 'motion', icon: 'sparkles' },
-  { id: 'language', icon: 'globe' },
-  { id: 'preferences', icon: 'sliders' },
-  { id: 'shortcuts', icon: 'keyboard' },
-  { id: 'diagnostics', icon: 'activity' },
-] as const
-
-const paletteCommands = computed<DkPaletteCommand[]>(() => {
-  const navByPath = new Map<string, NavContribution>()
-  for (const item of navItems) {
-    navByPath.set(item.to, item)
-  }
-
-  const coveredPaths = new Set<string>()
-  const explicitCommands: DkPaletteCommand[] = commands.map((c) => {
-    if (c.to) coveredPaths.add(c.to)
-    const matchedNav = c.to ? navByPath.get(c.to) : undefined
-    const groupLabel = c.subtitleKey
-      ? t(c.subtitleKey)
-      : matchedNav
-        ? t(`shell.group.${normalizeNavGroup(matchedNav.group)}`)
-        : undefined
-    return {
-      id: c.id,
-      label: t(c.titleKey),
-      group: groupLabel,
-      icon: c.icon,
-      keywords: c.keywords ? [...c.keywords] : undefined,
-      shortcut: c.shortcut,
-      highSec: c.requiresStepUp,
-    }
-  })
-
-  const autoNavCommands: DkPaletteCommand[] = navItems
-    .filter(item => !coveredPaths.has(item.to))
-    .map(item => ({
-      id: `nav:${item.id}`,
-      label: t(item.labelKey),
-      group: t(`shell.group.${normalizeNavGroup(item.group)}`),
-      icon: item.icon,
-      keywords: [item.group, item.id, ...item.to.split('/').filter(Boolean)],
-    }))
-
-  const actionCommands: DkPaletteCommand[] = [
-    {
-      id: 'action:toggle-theme',
-      label: t('shell.toggleTheme'),
-      group: t('shell.settings.groupConsole'),
-      icon: auth.isDark.value ? 'sun' : 'moon',
-      keywords: ['theme', 'dark', 'light', 'appearance'],
-    },
-    ...(auth.sudoModeOff.value
-      ? []
-      : [
-          {
-            id: 'action:toggle-step-up',
-            label: auth.stepUpUnlocked.value ? t('shell.clickToLockHighSec') : t('auth.stepUpLocked'),
-            group: t('shell.settings.groupConsole'),
-            icon: auth.stepUpUnlocked.value ? 'lock' : 'unlock',
-            keywords: ['sudo', 'unlock', 'lock', 'security', 'highsec'],
-            highSec: !auth.stepUpUnlocked.value,
-          },
-        ]),
-  ]
-
-  return [
-    ...explicitCommands,
-    ...autoNavCommands,
-    ...actionCommands,
-    ...SETTINGS_PALETTE_SECTIONS.map(sec => ({
-      id: `settings:${sec.id}`,
-      label: `${t('shell.settings.title')} · ${t(`shell.settings.nav.${sec.id}`)}`,
-      group: t('shell.settings.groupConsole'),
-      icon: sec.icon,
-      keywords: ['settings', sec.id],
-    })),
-  ]
-})
-
-async function onSelectCommand(cmd: DkPaletteCommand) {
-  if (cmd.id === 'action:toggle-theme') {
-    await onToggleTheme()
-    return
-  }
-  if (cmd.id === 'action:toggle-step-up') {
-    if (auth.stepUpUnlocked.value) await auth.lockStepUp()
-    else await auth.promptStepUpUnlock()
-    return
-  }
-  if (cmd.id.startsWith('nav:')) {
-    const navId = cmd.id.slice('nav:'.length)
-    const target = navItems.find(item => item.id === navId)
-    if (target) await router.push(target.to)
-    return
-  }
-  if (cmd.id.startsWith('settings:')) {
-    const sec = cmd.id.slice('settings:'.length)
-    await router.push(`/settings/${sec}`)
-    return
-  }
-  const orig = commands.find(c => c.id === cmd.id)
-  if (!orig) return
-  if (orig.run) await orig.run()
-  else if (orig.to) await router.push(orig.to)
-}
-
-function onQuickJump(query: string) {
-  const refObj = parseEntityQuickJump(query)
-  if (!refObj) return
-  const resolved = resolveEntityPath(refObj)
-  if (resolved) void router.push(resolved)
-}
 
 async function onToggleTheme() {
   await auth.updateVisualSettings({ themeType: auth.isDark.value ? 'light' : 'dark' })
@@ -434,6 +332,21 @@ const availableUpdateTag = computed(() =>
           <span class="dk-sidebar__brand-title">nodectl <small>{{ CONSOLE_VERSION }}</small></span>
           <span class="dk-sidebar__brand-sub">{{ t('shell.brandSubtitle') }}</span>
         </div>
+      </DkNavItem>
+
+      <DkNavItem
+        tone="sidebar"
+        :label="t('shell.paletteLabel')"
+        icon="search"
+        :compact="sidebarCollapsed"
+        class="dk-sidebar__search-pill"
+        @click="shellUi.setPaletteOpen(true)"
+      >
+        <DkIcon name="search" :size="15" />
+        <template v-if="!sidebarCollapsed">
+          <span class="dk-sidebar__search-text">{{ t('shell.searchPlaceholder') }}</span>
+          <DkKbd size="xs">{{ isMac ? '⌘ K' : 'Ctrl K' }}</DkKbd>
+        </template>
       </DkNavItem>
 
       <SidebarNavigation
@@ -580,18 +493,7 @@ const availableUpdateTag = computed(() =>
       </DkInsetCanvas>
     </div>
 
-    <DkCommandPalette
-      v-model:open="shellUi.paletteOpen"
-      :commands="paletteCommands"
-      :label="t('shell.paletteLabel')"
-      :execute-label="t('shell.paletteExecute')"
-      :clear-label="t('shell.paletteClear')"
-      :syntax-label="t('shell.paletteSyntax')"
-      :can-quick-jump="q => Boolean(parseEntityQuickJump(q))"
-      :empty-text="t('shell.paletteEmpty')"
-      @select="onSelectCommand"
-      @quick-jump="onQuickJump"
-    />
+    <CommandPalette />
     <ReauthModal />
     <StepUpModal />
   </div>
@@ -651,6 +553,38 @@ const availableUpdateTag = computed(() =>
 .dk-sidebar__brand-sub {
   font-size: var(--dk-text-2xs);
   color: var(--dk-sidebar-muted);
+}
+.dk-sidebar__search-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 34px;
+  padding: 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--dk-sidebar-muted) 22%, transparent);
+  border-radius: var(--dk-radius-pill);
+  background: color-mix(in srgb, var(--dk-sidebar-muted) 8%, transparent);
+  color: var(--dk-sidebar-muted);
+  font: inherit;
+  font-size: var(--dk-text-xs);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.dk-sidebar__search-pill:hover {
+  background: var(--dk-sidebar-hover);
+  color: var(--dk-sidebar-on-surface);
+  border-color: color-mix(in srgb, var(--dk-sidebar-muted) 36%, transparent);
+}
+.dk-sidebar__search-pill--compact {
+  justify-content: center;
+  padding-inline: 0;
+}
+.dk-sidebar__search-text {
+  flex: 1 1 auto;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .dk-sidebar__footer {
   display: flex;

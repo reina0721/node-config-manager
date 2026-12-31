@@ -14,13 +14,18 @@ import {
   DkSegmentedControl,
   DkSelect,
   DkSettingGroup,
+  DkStatCard,
   DkSwitch,
+  DkTabs,
   DkText,
+  DkTonalRow,
   DkWorkPage,
   type DkSelectOption,
+  type DkTabItem,
   type DkTableColumn,
 } from '~/ui'
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   matchRoute,
   type Network,
@@ -42,7 +47,20 @@ type RuleRow = {
 const CUSTOM_INBOUND_SENTINEL = '__custom__'
 
 const { t } = useConsoleI18n()
+const router = useRouter()
 const { overviewQuery, overview, committing, runDryRun, commitEdits } = useTrafficCatalogue()
+
+type RoutingTab = 'basic' | 'rules' | 'tester'
+const activeTab = ref<RoutingTab>('basic')
+
+const routingTabs = computed<DkTabItem[]>(() => [
+  { id: 'basic', label: t('traffic.routing.tabBasic'), icon: 'sliders' },
+  { id: 'rules', label: t('traffic.routing.tabRules'), icon: 'list-ordered', badge: String(orderedRules.value.length) },
+  { id: 'tester', label: t('traffic.routing.tabTester'), icon: 'git-branch' },
+])
+
+const PRESET_BLOCK_PRIVATE_ID = 'preset-block-private'
+const PRESET_BLOCK_BT_ID = 'preset-block-bittorrent'
 
 const rulesMap = computed(() => overview.value?.catalogue.rules ?? {})
 const upstreamsMap = computed(() => overview.value?.catalogue.upstreams ?? {})
@@ -53,6 +71,80 @@ const builtinOutbounds = computed(() => overview.value?.builtin_outbounds ?? [])
 const cnWarpEnabled = computed(() =>
   builtinOutbounds.value.some(b => b.tag === 'cn-warp' && b.enabled),
 )
+
+const activeRuleCount = computed(() =>
+  Object.values(rulesMap.value).filter(r => r.enabled).length,
+)
+
+const blockPrivateRule = computed(() => rulesMap.value[PRESET_BLOCK_PRIVATE_ID] ?? null)
+const blockBtRule = computed(() => rulesMap.value[PRESET_BLOCK_BT_ID] ?? null)
+
+function nextUniqueOrder(preferred: number): number {
+  const used = new Set(Object.values(rulesMap.value).map(r => r.order))
+  let candidate = preferred
+  while (used.has(candidate) && candidate < 65535) {
+    candidate += 1
+  }
+  return candidate
+}
+
+async function togglePresetBlockPrivate(nextEnabled: boolean) {
+  const existing = blockPrivateRule.value
+  if (existing) {
+    await commitEdits([
+      { kind: 'rule', id: PRESET_BLOCK_PRIVATE_ID, value: { ...existing, enabled: nextEnabled } },
+    ])
+    return
+  }
+  if (!nextEnabled) return
+  await commitEdits([
+    {
+      kind: 'rule',
+      id: PRESET_BLOCK_PRIVATE_ID,
+      value: {
+        name: t('traffic.routing.presetBlockPrivateRuleName'),
+        order: nextUniqueOrder(10),
+        enabled: true,
+        inbounds: [],
+        domains: [],
+        ips: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '127.0.0.0/8', '169.254.0.0/16', 'fc00::/7', 'fe80::/10'],
+        port_min: null,
+        port_max: null,
+        network: null,
+        outbound: 'block',
+      },
+    },
+  ])
+}
+
+async function togglePresetBlockBt(nextEnabled: boolean) {
+  const existing = blockBtRule.value
+  if (existing) {
+    await commitEdits([
+      { kind: 'rule', id: PRESET_BLOCK_BT_ID, value: { ...existing, enabled: nextEnabled } },
+    ])
+    return
+  }
+  if (!nextEnabled) return
+  await commitEdits([
+    {
+      kind: 'rule',
+      id: PRESET_BLOCK_BT_ID,
+      value: {
+        name: t('traffic.routing.presetBlockBtRuleName'),
+        order: nextUniqueOrder(20),
+        enabled: true,
+        inbounds: [],
+        domains: ['tracker.opentrackr.org', 'tracker.openbittorrent.com'],
+        ips: [],
+        port_min: 6881,
+        port_max: 6889,
+        network: null,
+        outbound: 'block',
+      },
+    },
+  ])
+}
 
 const orderedRules = computed<RuleRow[]>(() =>
   Object.entries(rulesMap.value)
@@ -264,6 +356,7 @@ async function simulateFromRule(row: RuleRow) {
   }
   port.value = String(r.port_min ?? 443)
   network.value = r.network ?? 'tcp'
+  activeTab.value = 'tester'
   await simulate()
 }
 </script>
@@ -293,8 +386,91 @@ async function simulateFromRule(row: RuleRow) {
       show-progress
       @retry="overviewQuery.refetch()"
     >
-      <!-- 1. ORDERED ROUTING RULES TABLE -->
+      <DkTabs
+        :model-value="activeTab"
+        :items="routingTabs"
+        :label="t('traffic.routing.title')"
+        @update:model-value="v => { activeTab = v as RoutingTab }"
+      />
+
+      <!-- TAB 1: BASIC ROUTING -->
+      <template v-if="activeTab === 'basic'">
+        <DkGrid :cols="4" gap="md">
+          <DkStatCard
+            :label="t('traffic.routing.statActiveRules')"
+            :value="`${activeRuleCount} / ${orderedRules.length}`"
+            tone="primary"
+          />
+          <DkStatCard
+            :label="t('traffic.routing.statDefaultOutbound')"
+            value="direct"
+            tone="success"
+          />
+          <DkStatCard
+            :label="t('traffic.routing.statCnWarp')"
+            :value="cnWarpEnabled ? t('traffic.common.enabled') : t('traffic.common.disabled')"
+            :tone="cnWarpEnabled ? 'primary' : 'default'"
+          />
+          <DkStatCard
+            :label="t('traffic.routing.statCustomOutbounds')"
+            :value="String(Object.keys(upstreamsMap).length)"
+          />
+        </DkGrid>
+
+        <DkSettingGroup
+          icon="shield"
+          :title="t('traffic.routing.quickPresetsTitle')"
+          :description="t('traffic.routing.quickPresetsDesc')"
+        >
+          <div class="nc-preset-list">
+            <DkTonalRow
+              :label="t('traffic.routing.presetBlockPrivateTitle')"
+              :description="t('traffic.routing.presetBlockPrivateDesc')"
+            >
+              <DkSwitch
+                :model-value="Boolean(blockPrivateRule?.enabled)"
+                :disabled="committing"
+                :aria-label="t('traffic.routing.presetBlockPrivateTitle')"
+                @update:model-value="v => togglePresetBlockPrivate(Boolean(v))"
+              />
+            </DkTonalRow>
+            <DkTonalRow
+              :label="t('traffic.routing.presetBlockBtTitle')"
+              :description="t('traffic.routing.presetBlockBtDesc')"
+            >
+              <DkSwitch
+                :model-value="Boolean(blockBtRule?.enabled)"
+                :disabled="committing"
+                :aria-label="t('traffic.routing.presetBlockBtTitle')"
+                @update:model-value="v => togglePresetBlockBt(Boolean(v))"
+              />
+            </DkTonalRow>
+            <DkTonalRow
+              :label="t('traffic.routing.presetCnWarpTitle')"
+              :description="t('traffic.routing.fallbackCnWarpDesc')"
+            >
+              <div class="nc-inline-actions">
+                <DkBadge :tone="cnWarpEnabled ? 'info' : 'neutral'" size="sm">
+                  {{ cnWarpEnabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
+                </DkBadge>
+                <DkButton variant="text" size="sm" icon="external-link" @click="router.push('/traffic/egress')">
+                  {{ t('traffic.routing.manageOutboundsAction') }}
+                </DkButton>
+              </div>
+            </DkTonalRow>
+            <DkTonalRow
+              :label="t('traffic.routing.presetDefaultOutboundTitle')"
+              :description="t('traffic.routing.fallbackDirectDesc')"
+            >
+              <DkBadge tone="success" size="sm">direct-default</DkBadge>
+            </DkTonalRow>
+          </div>
+        </DkSettingGroup>
+      </template>
+
+      <!-- TAB 2: ORDERED ROUTING RULES TABLE -->
       <DkSettingGroup
+        v-else-if="activeTab === 'rules'"
         icon="list-ordered"
         :title="t('traffic.routing.rulesTitle')"
         :description="t('traffic.routing.rulesDesc')"
@@ -439,8 +615,9 @@ async function simulateFromRule(row: RuleRow) {
         </div>
       </DkSettingGroup>
 
-      <!-- 2. ROUTE DECISION SIMULATOR -->
+      <!-- TAB 3: ROUTE DECISION SIMULATOR -->
       <DkSettingGroup
+        v-else
         icon="git-branch"
         :title="t('traffic.routing.inputTitle')"
         :description="t('traffic.routing.inputDesc')"
@@ -524,6 +701,18 @@ async function simulateFromRule(row: RuleRow) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.nc-preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nc-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .nc-order-btns {
