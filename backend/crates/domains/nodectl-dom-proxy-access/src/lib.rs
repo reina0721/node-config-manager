@@ -445,7 +445,8 @@ impl ProxyAccessDomain {
         (hex::encode(salt), hex::encode(derived), PBKDF2_ITERATIONS)
     }
 
-    pub fn create_account(
+    #[cfg(test)]
+    pub(crate) fn create_account(
         &self,
         username: &str,
         password: &str,

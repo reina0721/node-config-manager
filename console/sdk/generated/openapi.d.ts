@@ -1398,6 +1398,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/web/nginx/reload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["handle_nginx_reload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/web/nginx/rendered": {
         parameters: {
             query?: never;
@@ -1562,12 +1578,26 @@ export interface components {
             snapshots: components["schemas"]["BackupSnapshotItem"][];
         };
         BatchAccountInput: {
+            auth_mode?: components["schemas"]["ProxyAuthMode"];
             /** Format: int32 */
             device_limit?: number;
             /** Format: int64 */
             expires_at?: number | null;
+            external_links?: string[];
+            flow?: string | null;
+            groups?: string[];
+            inbounds?: string[];
+            /** Format: int32 */
+            limit_ip?: number | null;
             password?: string | null;
+            /** Format: int64 */
+            quota_bytes?: number | null;
+            reset_cycle?: components["schemas"]["ClientResetCycle"];
+            start_after_first_use?: boolean;
+            sub_id?: string | null;
             username: string;
+            /** Format: uuid */
+            uuid?: string | null;
         };
         /** @enum {string} */
         BuiltinInboundKind: "xhttp" | "ws" | "reality";
@@ -1689,6 +1719,7 @@ export interface components {
             id?: string | null;
             /** @enum {string} */
             kind: "inbound";
+            secrets?: null | components["schemas"]["InboundSecretPatch"];
             value?: null | components["schemas"]["Inbound"];
         } | {
             /** Format: uuid */
@@ -1768,6 +1799,11 @@ export interface components {
         ClientExportResponse: {
             data: components["schemas"]["ClientExportData"];
         };
+        /**
+         * @description Automatic per-account traffic counter reset cadence.
+         * @enum {string}
+         */
+        ClientResetCycle: "none" | "daily" | "weekly" | "monthly";
         Clients: {
             fingerprint_weights: {
                 [key: string]: number;
@@ -1900,12 +1936,17 @@ export interface components {
         DeviceLinksData: {
             /** Format: uuid */
             account_id: string;
+            auth_mode?: components["schemas"]["ProxyAuthMode"];
+            base64_url?: string;
+            html_url?: string;
             /** Format: uuid */
             id: string;
             label: string;
             mihomo_url: string;
             mihomo_weighted_url: string;
             qr_svg?: string | null;
+            singbox_url?: string;
+            sub_id?: string | null;
             url: string;
             xray_url: string;
         };
@@ -2261,6 +2302,10 @@ export interface components {
         };
         /** @enum {string} */
         EgressProtocol: "socks5" | "socks5-tls" | "https-connect" | "vless" | "vmess" | "trojan" | "shadowsocks" | "shadowsocks-2022" | "hysteria2" | "round-robin";
+        EncryptionPair: {
+            decryption: string;
+            encryption: string;
+        };
         FieldDiff: {
             after: unknown;
             before: unknown;
@@ -2484,6 +2529,22 @@ export interface components {
             /** Format: int32 */
             xver?: number | null;
         };
+        InboundSecretPatch: {
+            /** @default null */
+            client_uuid: string | null;
+            /** @default null */
+            password: string | null;
+            /** @default null */
+            reality_private_key: string | null;
+            /** @default null */
+            reality_short_id: string | null;
+            /** @default null */
+            ss_method: string | null;
+            /** @default null */
+            vless_encryption_key: null | components["schemas"]["EncryptionPair"];
+            /** @default null */
+            wg_private_key: string | null;
+        };
         InboundStackCapability: {
             allowed_host_securities: components["schemas"]["HostSecurity"][];
             formats: string[];
@@ -2601,6 +2662,16 @@ export interface components {
             shared_console: boolean;
             template_version: string;
             web_services_enabled: boolean;
+        };
+        NginxReloadResponse: {
+            /** Format: int64 */
+            duration_ms: number;
+            error_detail?: string | null;
+            ok: boolean;
+            preflight_ok: boolean;
+            reloaded: boolean;
+            skipped: boolean;
+            summary: string;
         };
         NginxRenderedQuery: {
             /** Format: uuid */
@@ -2810,6 +2881,7 @@ export interface components {
         };
         ProxyAccountSummary: {
             active_sessions: number;
+            auth_mode?: components["schemas"]["ProxyAuthMode"];
             device_count: number;
             /** Format: int32 */
             device_limit: number;
@@ -2817,19 +2889,36 @@ export interface components {
             effective_status?: string;
             /** Format: int64 */
             expires_at?: number | null;
+            external_links?: string[];
+            flow?: string | null;
             groups?: string[];
             /** Format: uuid */
             id: string;
+            inbounds?: string[];
+            /** Format: int32 */
+            limit_ip?: number | null;
             /** Format: int32 */
             online_devices?: number;
+            password: string;
             /** Format: int64 */
             quota_bytes?: number | null;
+            reset_cycle?: components["schemas"]["ClientResetCycle"];
+            start_after_first_use?: boolean;
+            sub_id: string;
+            sub_url?: string | null;
             /** Format: int64 */
             used_down_bytes?: number;
             /** Format: int64 */
             used_up_bytes?: number;
             username: string;
+            /** Format: uuid */
+            uuid: string;
         };
+        /**
+         * @description Authentication mode for a `proxy-access` account.
+         * @enum {string}
+         */
+        ProxyAuthMode: "direct" | "device_claim";
         ProxyDeviceSummary: {
             /** Format: uuid */
             account_id: string;
@@ -5678,7 +5767,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Registered device UUID */
+                /** @description Account UUID (Direct/DeviceClaim) or registered device UUID */
                 id: string;
             };
             cookie?: never;
@@ -5735,7 +5824,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Registered device UUID */
+                /** @description Account UUID or registered device UUID */
                 id: string;
                 /** @description xray | mihomo | mihomo-weighted */
                 format: string;
@@ -6437,6 +6526,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["NginxOverviewResponse"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+        };
+    };
+    handle_nginx_reload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NginxReloadResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
             401: {
