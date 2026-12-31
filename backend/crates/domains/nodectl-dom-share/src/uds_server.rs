@@ -1293,7 +1293,7 @@ mod tests {
         .await;
         assert_eq!(st, 200);
         assert!(hdrs["content-type"].starts_with("text/html"));
-        assert!(hdrs.get("content-disposition").is_none());
+        assert!(!hdrs.contains_key("content-disposition"));
         assert_eq!(
             hdrs.get("referrer-policy").map(String::as_str),
             Some("no-referrer")
