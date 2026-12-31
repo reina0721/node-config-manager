@@ -1083,7 +1083,10 @@ mod tests {
                 take_over_default_route: false,
             },
             vless: None,
-            distribution: Some(Distribution { enabled: true }),
+            distribution: Some(Distribution {
+                enabled: true,
+                ..Default::default()
+            }),
             cn_warp: None,
             web_services: Some(WebServices::default_managed(true)),
             management: None,

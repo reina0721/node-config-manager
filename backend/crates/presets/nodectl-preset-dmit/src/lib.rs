@@ -172,6 +172,7 @@ impl PresetProvider for DmitPreset {
                 .then_some(Vless { encryption: true }),
             distribution: Some(Distribution {
                 enabled: seed.enable_distribution,
+                ..Default::default()
             }),
             cn_warp: Some(CnWarp::default_managed(seed.enable_cn_warp)),
             web_services: Some(WebServices::default_managed(seed.enable_web_services)),

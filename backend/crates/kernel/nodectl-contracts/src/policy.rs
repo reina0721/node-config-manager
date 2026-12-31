@@ -56,7 +56,19 @@ impl SafetyPolicy {
                 });
         let is_edge = field == "edge" || field.starts_with("edge.");
         let is_xray = field == "xray" || field.starts_with("xray.");
-        is_catalogue || is_edge || is_xray || self.safe_editable_fields.iter().any(|f| f == field)
+        let is_dist_meta = matches!(
+            field,
+            "distribution.profile_title"
+                | "distribution.update_interval_hours"
+                | "distribution.default_format"
+                | "distribution.public_base_url"
+                | "distribution.support_url"
+        );
+        is_catalogue
+            || is_edge
+            || is_xray
+            || is_dist_meta
+            || self.safe_editable_fields.iter().any(|f| f == field)
     }
 }
 

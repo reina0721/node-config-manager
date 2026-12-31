@@ -253,7 +253,7 @@ fn compile_upstream_outbound(
                     })),
                 )
             }
-            EgressProtocol::RoundRobin => return None,
+            EgressProtocol::RoundRobin | EgressProtocol::LeastPing => return None,
         };
 
     let mut outbound = json!({

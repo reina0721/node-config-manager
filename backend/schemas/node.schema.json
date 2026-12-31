@@ -286,12 +286,46 @@
     },
     "Distribution": {
       "type": "object",
-      "required": [
-        "enabled"
-      ],
       "properties": {
+        "default_format": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/SubDefaultFormat"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "enabled": {
+          "default": false,
           "type": "boolean"
+        },
+        "profile_title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "public_base_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "support_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "update_interval_hours": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0.0
         }
       },
       "additionalProperties": false
@@ -747,7 +781,8 @@
         "shadowsocks",
         "shadowsocks-2022",
         "hysteria2",
-        "round-robin"
+        "round-robin",
+        "least-ping"
       ]
     },
     "Format": {
@@ -1289,6 +1324,24 @@
       },
       "additionalProperties": false
     },
+    "OutboundSecurity": {
+      "type": "string",
+      "enum": [
+        "none",
+        "tls",
+        "reality"
+      ]
+    },
+    "OutboundTransport": {
+      "type": "string",
+      "enum": [
+        "raw",
+        "ws",
+        "grpc",
+        "xhttp",
+        "httpupgrade"
+      ]
+    },
     "Ports": {
       "type": "object",
       "required": [
@@ -1424,6 +1477,12 @@
           ],
           "format": "uint16",
           "minimum": 0.0
+        },
+        "protocols": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
@@ -1511,6 +1570,17 @@
         "none",
         "tls",
         "reality"
+      ]
+    },
+    "SubDefaultFormat": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "mihomo-weighted",
+        "mihomo",
+        "singbox",
+        "base64",
+        "xray"
       ]
     },
     "SubSortMode": {
@@ -1717,10 +1787,108 @@
         "server_name": {
           "type": "string"
         },
+        "stream": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/UpstreamStreamSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "via": {
           "type": [
             "string",
             "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "UpstreamStreamSettings": {
+      "type": "object",
+      "properties": {
+        "allow_insecure": {
+          "type": "boolean"
+        },
+        "alpn": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "flow": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/VlessFlow"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reality_public_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reality_short_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "security": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OutboundSecurity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/OutboundTransport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "xhttp_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/XhttpMode"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },

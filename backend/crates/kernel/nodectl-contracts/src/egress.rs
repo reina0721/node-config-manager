@@ -21,15 +21,65 @@ pub enum EgressProtocol {
     Shadowsocks2022,
     Hysteria2,
     RoundRobin,
+    LeastPing,
 }
 
 impl EgressProtocol {
+    pub const fn is_balancer(self) -> bool {
+        matches!(self, Self::RoundRobin | Self::LeastPing)
+    }
+
     pub fn uses_tls(self) -> bool {
         !matches!(
             self,
             Self::Socks5 | Self::Shadowsocks | Self::Shadowsocks2022
         )
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutboundTransport {
+    Raw,
+    Ws,
+    Grpc,
+    Xhttp,
+    Httpupgrade,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutboundSecurity {
+    None,
+    Tls,
+    Reality,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpstreamStreamSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<OutboundTransport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<OutboundSecurity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xhttp_mode: Option<crate::catalogue::XhttpMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<crate::catalogue::VlessFlow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpn: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_short_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_insecure: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema, ToSchema)]
@@ -47,6 +97,8 @@ pub struct Upstream {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     #[schemars(with = "BTreeSet<String>")]
     pub members: BTreeSet<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<UpstreamStreamSettings>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -87,6 +139,8 @@ pub struct Rule {
     pub port_min: Option<u16>,
     pub port_max: Option<u16>,
     pub network: Option<Network>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protocols: Vec<String>,
     pub outbound: String,
 }
 
@@ -160,9 +214,9 @@ pub fn upstream_chain(config: &Config, start: Uuid) -> Result<Vec<Uuid>, DomainE
             .upstreams
             .get(&id)
             .ok_or_else(|| DomainError::validation("unknown upstream in chain"))?;
-        if upstream.protocol == EgressProtocol::RoundRobin {
+        if upstream.protocol.is_balancer() {
             return Err(DomainError::validation(
-                "round-robin pool cannot be chained via `via`",
+                "balancer pool cannot be chained via `via`",
             ));
         }
         chain.push(id);
@@ -197,16 +251,17 @@ pub fn validate_egress(config: &Config, secrets: &Secrets) -> Result<(), DomainE
         if id.is_nil() || !valid_name(&upstream.name) {
             return Err(DomainError::validation("invalid upstream name"));
         }
-        if upstream.protocol == EgressProtocol::RoundRobin {
+        if upstream.protocol.is_balancer() {
             let valid_pool = upstream.via.is_none()
                 && upstream.address.is_empty()
                 && upstream.port == 0
                 && upstream.server_name.is_empty()
+                && upstream.stream.is_none()
                 && !secrets.upstreams.contains_key(id)
                 && (!upstream.enabled || upstream.members.len() >= 2)
                 && upstream.members.iter().all(|member| {
                     management.upstreams.get(member).is_some_and(|candidate| {
-                        candidate.protocol != EgressProtocol::RoundRobin
+                        !candidate.protocol.is_balancer()
                             && (!upstream.enabled || candidate.enabled)
                     })
                 });
@@ -228,15 +283,75 @@ pub fn validate_egress(config: &Config, secrets: &Secrets) -> Result<(), DomainE
         {
             return Err(DomainError::validation("invalid upstream address"));
         }
-        let tls_ok = if upstream.protocol.uses_tls() {
+        let effective_security = upstream.stream.as_ref().and_then(|s| s.security).unwrap_or(
+            if upstream.protocol.uses_tls() {
+                OutboundSecurity::Tls
+            } else {
+                OutboundSecurity::None
+            },
+        );
+        let tls_ok = if effective_security != OutboundSecurity::None {
             config::domain(&upstream.server_name)
         } else {
-            upstream.server_name.is_empty()
+            upstream.server_name.is_empty() || config::domain(&upstream.server_name)
         };
         if !tls_ok {
             return Err(DomainError::validation(
-                "TLS upstream needs a verified server_name",
+                "TLS/REALITY upstream needs a verified server_name",
             ));
+        }
+        if let Some(stream) = &upstream.stream {
+            if let Some(path) = &stream.path
+                && (path.len() > 256 || path.chars().any(char::is_control))
+            {
+                return Err(DomainError::validation("invalid upstream stream path"));
+            }
+            if let Some(host) = &stream.host
+                && !host.is_empty()
+                && !config::domain(host)
+            {
+                return Err(DomainError::validation("invalid upstream stream host"));
+            }
+            if effective_security == OutboundSecurity::Reality {
+                if !matches!(
+                    upstream.protocol,
+                    EgressProtocol::Vless | EgressProtocol::Trojan
+                ) {
+                    return Err(DomainError::validation(
+                        "REALITY upstream requires VLESS or Trojan",
+                    ));
+                }
+                let tr = stream.transport.unwrap_or(OutboundTransport::Raw);
+                if !matches!(
+                    tr,
+                    OutboundTransport::Raw | OutboundTransport::Grpc | OutboundTransport::Xhttp
+                ) {
+                    return Err(DomainError::validation(
+                        "REALITY upstream requires raw, grpc, or xhttp transport",
+                    ));
+                }
+                let Some(pbk) = stream.reality_public_key.as_deref() else {
+                    return Err(DomainError::validation(
+                        "REALITY upstream requires reality_public_key",
+                    ));
+                };
+                config::key_bytes(pbk.trim())?;
+                if let Some(sid) = &stream.reality_short_id {
+                    let s = sid.trim();
+                    if s.len() > 16 || !s.len().is_multiple_of(2) || hex::decode(s).is_err() {
+                        return Err(DomainError::validation("invalid upstream reality_short_id"));
+                    }
+                }
+            }
+            if stream.flow.is_some()
+                && (upstream.protocol != EgressProtocol::Vless
+                    || stream.transport.unwrap_or(OutboundTransport::Raw) != OutboundTransport::Raw
+                    || effective_security == OutboundSecurity::None)
+            {
+                return Err(DomainError::validation(
+                    "upstream flow requires VLESS over raw TLS/REALITY",
+                ));
+            }
         }
         match (upstream.protocol, secrets.upstreams.get(id)) {
             (EgressProtocol::Vless, Some(Credential::Vless { id }))
@@ -276,12 +391,14 @@ pub fn validate_egress(config: &Config, secrets: &Secrets) -> Result<(), DomainE
             (EgressProtocol::Shadowsocks2022, Some(Credential::Secret { secret })) => {
                 let keys: Vec<_> = secret.split(':').collect();
                 if keys.len() > 2
-                    || !keys
-                        .iter()
-                        .all(|k| STANDARD.decode(k).is_ok_and(|raw| raw.len() == 16))
+                    || !keys.iter().all(|k| {
+                        STANDARD
+                            .decode(k)
+                            .is_ok_and(|raw| raw.len() == 16 || raw.len() == 32)
+                    })
                 {
                     return Err(DomainError::validation(
-                        "Shadowsocks-2022 requires 1 or 2 base64 AES-128 keys",
+                        "Shadowsocks-2022 requires 1 or 2 base64 16-byte or 32-byte keys",
                     ));
                 }
             }
@@ -319,6 +436,16 @@ pub fn validate_egress(config: &Config, secrets: &Secrets) -> Result<(), DomainE
             && (min == 0 || min > max)
         {
             return Err(DomainError::validation("invalid routing rule port range"));
+        }
+        if rule.protocols.len() > 8
+            || !rule
+                .protocols
+                .iter()
+                .all(|p| matches!(p.as_str(), "bittorrent" | "http" | "tls" | "quic"))
+        {
+            return Err(DomainError::validation(
+                "invalid routing rule protocol matcher",
+            ));
         }
     }
     Ok(())

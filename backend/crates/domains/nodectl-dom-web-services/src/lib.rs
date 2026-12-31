@@ -405,6 +405,7 @@ mod tests {
             vless: None,
             distribution: Some(Distribution {
                 enabled: distributes,
+                ..Default::default()
             }),
             cn_warp: None,
             web_services: Some(WebServices::default_managed(true)),

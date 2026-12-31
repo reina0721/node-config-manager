@@ -313,7 +313,35 @@ impl WebServices {
     }
 }
 
-model!(Distribution { enabled: bool });
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum SubDefaultFormat {
+    #[default]
+    Auto,
+    MihomoWeighted,
+    Mihomo,
+    Singbox,
+    Base64,
+    Xray,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Distribution {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_interval_hours: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_format: Option<SubDefaultFormat>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support_url: Option<String>,
+}
 model!(Vless { encryption: bool });
 model!(Node {
     domain: String,
@@ -897,7 +925,10 @@ pub fn validate_with_policy(
             "domains must be lowercase DNS names",
         ));
     }
-    if c.node.domain == c.node.reality_domain || c.node.aliases.contains(&c.node.reality_domain) {
+    if (!materialized || c.serves_web())
+        && (c.node.domain == c.node.reality_domain
+            || c.node.aliases.contains(&c.node.reality_domain))
+    {
         return Err(DomainError::validation(
             "REALITY requires a separate primary SNI",
         ));
@@ -1093,30 +1124,77 @@ pub fn validate_with_policy(
         }
     }
 
-    let weights = &c.clients;
-    if u64::from(weights.xhttp_weight)
-        + u64::from(weights.ws_weight)
-        + u64::from(weights.reality_weight)
-        != 100
-    {
-        return Err(DomainError::validation("client weights must sum to 100"));
+    if let Some(dist) = &c.distribution {
+        if let Some(title) = &dist.profile_title
+            && (title.len() > 120 || title.chars().any(char::is_control))
+        {
+            return Err(DomainError::validation(
+                "invalid distribution.profile_title",
+            ));
+        }
+        if let Some(hours) = dist.update_interval_hours
+            && !(1..=720).contains(&hours)
+        {
+            return Err(DomainError::validation(
+                "distribution.update_interval_hours must be between 1 and 720",
+            ));
+        }
+        if let Some(base) = &dist.public_base_url {
+            let trimmed = base.trim();
+            if !trimmed.is_empty()
+                && (!(trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+                    || trimmed.len() > 256
+                    || trimmed
+                        .chars()
+                        .any(|ch| ch.is_control() || ch.is_whitespace()))
+            {
+                return Err(DomainError::validation(
+                    "invalid distribution.public_base_url",
+                ));
+            }
+        }
+        if let Some(support) = &dist.support_url {
+            let trimmed = support.trim();
+            if !trimmed.is_empty()
+                && (!(trimmed.starts_with("https://")
+                    || trimmed.starts_with("http://")
+                    || trimmed.starts_with("tg://"))
+                    || trimmed.len() > 256
+                    || trimmed
+                        .chars()
+                        .any(|ch| ch.is_control() || ch.is_whitespace()))
+            {
+                return Err(DomainError::validation("invalid distribution.support_url"));
+            }
+        }
     }
-    if !weights
-        .fingerprint_weights
-        .keys()
-        .all(|s| ["chrome", "ios", "firefox", "qq"].contains(&s.as_str()))
-    {
-        return Err(DomainError::validation("unsupported client fingerprint"));
-    }
-    let total: u64 = weights
-        .fingerprint_weights
-        .values()
-        .map(|&x| u64::from(x))
-        .sum();
-    if total == 0 || total > 1000 {
-        return Err(DomainError::validation(
-            "fingerprint weights must total 1..=1000",
-        ));
+
+    if !materialized {
+        let weights = &c.clients;
+        if u64::from(weights.xhttp_weight)
+            + u64::from(weights.ws_weight)
+            + u64::from(weights.reality_weight)
+            != 100
+        {
+            return Err(DomainError::validation("client weights must sum to 100"));
+        }
+        if !weights
+            .fingerprint_weights
+            .keys()
+            .all(|s| ["chrome", "ios", "firefox", "qq"].contains(&s.as_str()))
+        {
+            return Err(DomainError::validation("unsupported client fingerprint"));
+        }
+        let total: u64 = weights
+            .fingerprint_weights
+            .values()
+            .map(|&x| u64::from(x))
+            .sum();
+        if total == 0 || total > 1000 {
+            return Err(DomainError::validation(
+                "fingerprint weights must total 1..=1000",
+            ));
+        }
     }
 
     crate::catalogue::validate_catalogue(c)?;
