@@ -777,16 +777,17 @@ function refreshAll() {
     </DkAsyncBoundary>
 
     <DkStickyActionBar
-      v-if="isDirty && activeTab !== 'json'"
-      :dirty="isDirty"
+      :visible="isDirty && activeTab !== 'json'"
       :summary="tXray('unsavedSummary')"
     >
-      <DkButton variant="text" :disabled="saving" @click="resetDraft">
-        {{ tXray('resetAction') }}
-      </DkButton>
-      <DkButton variant="filled" icon="check" :loading="saving" @click="saveXrayConfig">
-        {{ tXray('saveAndApplyAction') }}
-      </DkButton>
+      <template #actions>
+        <DkButton variant="text" :disabled="saving" @click="resetDraft">
+          {{ tXray('resetAction') }}
+        </DkButton>
+        <DkButton variant="filled" icon="check" :loading="saving" @click="saveXrayConfig">
+          {{ tXray('saveAndApplyAction') }}
+        </DkButton>
+      </template>
     </DkStickyActionBar>
   </DkWorkPage>
 </template>

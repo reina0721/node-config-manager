@@ -34,11 +34,4 @@ export const trafficCommandContributions: readonly CommandContribution[] = [
     to: '/traffic/egress',
     keywords: ['egress', 'upstream', 'outbound', 'socks5', 'vless', 'round-robin', 'warp'],
   },
-  {
-    id: 'traffic.cmd.dns',
-    titleKey: 'traffic.nav.dns',
-    icon: 'radar',
-    to: '/web/sites?tab=tls',
-    keywords: ['dns', 'tls', 'cloudflare', 'acme', 'certificate', 'domain'],
-  },
 ]

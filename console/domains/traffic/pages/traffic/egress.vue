@@ -390,11 +390,6 @@ function openWarpDrawer(mode: WarpDrawerMode) {
   warpDrawerMode.value = mode
   warpDrawerOpen.value = true
 }
-
-const listeningPortsSummary = computed(() => {
-  const ports = networkPayload.value?.ports
-  return `${ports?.http ?? 80} / ${ports?.https ?? 443} / ${ports?.reality ?? 8443}`
-})
 </script>
 
 <template>
@@ -622,14 +617,13 @@ const listeningPortsSummary = computed(() => {
         </DkDataTable>
       </DkSettingGroup>
 
-      <!-- 3. HOST ADDRESSES & LISTENING PORTS -->
+      <!-- 3. HOST ADDRESSES -->
       <DkSettingGroup icon="network" :title="t('traffic.egress.hostTitle')">
         <DkKeyValue
-          :columns="3"
+          :columns="2"
           :items="[
             { key: 'ipv4', label: t('traffic.egress.publicIpv4'), value: networkPayload?.ipv4 || overview?.ipv4 || '—', mono: true },
             { key: 'ipv6', label: t('traffic.egress.publicIpv6'), value: networkPayload?.ipv6 || overview?.ipv6 || t('traffic.common.disabled'), mono: true },
-            { key: 'ports', label: t('traffic.egress.listeningPorts'), value: listeningPortsSummary, mono: true },
           ]"
         />
       </DkSettingGroup>

@@ -25,6 +25,19 @@
       "cpu": "CPU Usage",
       "memory": "Memory"
     },
+    "xrayBar": {
+      "title": "Xray Core",
+      "desc": "Quick runtime controls, config validation, and live logs for the proxy engine",
+      "testConfig": "Test Config",
+      "testPassToast": "Xray configuration test passed",
+      "testFailToast": "Xray configuration test failed",
+      "logsAction": "Logs",
+      "logsDrawerTitle": "Service Logs · xray",
+      "logsEmptyTitle": "No Xray log lines available",
+      "logsEmptyDesc": "No recent journalctl entries were returned for xray.",
+      "settingsAction": "Xray Settings",
+      "backupAction": "Backup"
+    },
     "traffic": {
       "title": "Proxy Traffic",
       "desc": "Cumulative upload and download volume across active proxy inbounds",
@@ -87,6 +100,18 @@
       "restartDialogTitle": "Restart Service",
       "restartDialogDesc": "Restart {name} now? Active connections through this service will briefly reconnect.",
       "restartSubmitted": "Restarting {name}...",
+      "startAction": "Start",
+      "startDialogTitle": "Start Service",
+      "startDialogDesc": "Start the {name} service now?",
+      "startSubmitted": "Starting {name}...",
+      "stopAction": "Stop",
+      "stopDialogTitle": "Stop Service",
+      "stopDialogDesc": "Stopping {name} immediately interrupts traffic handled by this unit. Type the service name to confirm.",
+      "stopSubmitted": "Stopping {name}...",
+      "reloadAction": "Reload",
+      "reloadDialogTitle": "Reload Service",
+      "reloadDialogDesc": "Reload {name} configuration without a full restart?",
+      "reloadSubmitted": "Reloading {name}...",
       "cancel": "Cancel",
       "emptyTitle": "No services running",
       "emptyDesc": "Once deployed on Linux, nginx, xray, and usque services will report live status here."

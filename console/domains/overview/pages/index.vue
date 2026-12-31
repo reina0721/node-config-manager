@@ -7,7 +7,9 @@ import {
   DkBadge,
   DkBanner,
   DkButton,
+  DkCodeBlock,
   DkConfirmDangerDialog,
+  DkDrawer,
   DkElevatedCard,
   DkEmptyState,
   DkGrid,
@@ -30,10 +32,14 @@ import {
   fetchOverview,
   fetchOverviewTelemetry,
   fetchTrafficStats,
+  fetchXrayLogs,
   resetTrafficStats,
-  restartService,
+  runServiceOperation,
+  runXrayConfigTest,
   triggerRecovery,
+  type HealthCheck,
   type OverviewResponse,
+  type ServiceOperationKind,
   type TelemetryRange,
 } from '../api/overviewApi.ts'
 
@@ -119,22 +125,92 @@ async function confirmResetTrafficStats() {
   }
 }
 
-const restartTarget = ref<string | null>(null)
-const restartingService = ref(false)
-async function confirmRestartService() {
-  if (!restartTarget.value) return
-  const name = restartTarget.value
-  restartingService.value = true
+const pendingServiceAction = ref<{ service: string; operation: ServiceOperationKind } | null>(null)
+const runningServiceAction = ref(false)
+
+const xrayService = computed(() =>
+  (data.value?.services ?? []).find(s => s.name === 'xray' || s.name === 'xray.service') ?? null,
+)
+const xrayTesting = ref(false)
+const xrayLogsOpen = ref(false)
+
+const xrayLogsQuery = useScopedQuery({
+  queryKey: ['nodectl', 'overview-xray-logs'],
+  queryFn: () => fetchXrayLogs(120),
+  enabled: computed(() => xrayLogsOpen.value),
+})
+
+const xrayLogText = computed(() => (xrayLogsQuery.data.value?.lines ?? []).join('\n'))
+
+async function onTestXrayConfig() {
+  xrayTesting.value = true
   try {
-    const task = await restartService(name)
-    restartTarget.value = null
+    const res = await runXrayConfigTest()
+    if (res.ok) {
+      toast.success(t('overview.xrayBar.testPassToast'), res.summary || undefined)
+    } else {
+      toast.error(t('overview.xrayBar.testFailToast'), res.stderr || res.summary || undefined)
+    }
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    xrayTesting.value = false
+  }
+}
+
+const serviceDialogMeta = computed(() => {
+  const act = pendingServiceAction.value
+  if (!act) return { title: '', desc: '', confirmLabel: '' }
+  if (act.operation === 'start') {
+    return {
+      title: t('overview.services.startDialogTitle'),
+      desc: t('overview.services.startDialogDesc', { name: act.service }),
+      confirmLabel: t('overview.services.startAction'),
+    }
+  }
+  if (act.operation === 'stop') {
+    return {
+      title: t('overview.services.stopDialogTitle'),
+      desc: t('overview.services.stopDialogDesc', { name: act.service }),
+      confirmLabel: t('overview.services.stopAction'),
+    }
+  }
+  if (act.operation === 'reload') {
+    return {
+      title: t('overview.services.reloadDialogTitle'),
+      desc: t('overview.services.reloadDialogDesc', { name: act.service }),
+      confirmLabel: t('overview.services.reloadAction'),
+    }
+  }
+  return {
+    title: t('overview.services.restartDialogTitle'),
+    desc: t('overview.services.restartDialogDesc', { name: act.service }),
+    confirmLabel: t('overview.services.restartAction'),
+  }
+})
+
+async function confirmServiceAction() {
+  if (!pendingServiceAction.value) return
+  const { service: name, operation } = pendingServiceAction.value
+  runningServiceAction.value = true
+  try {
+    const task = await runServiceOperation(operation, name)
+    pendingServiceAction.value = null
     void jobTracker.pollJob(task.job)
-    toast.success(t('overview.services.restartSubmitted', { name }))
+    const toastKey =
+      operation === 'start'
+        ? 'overview.services.startSubmitted'
+        : operation === 'stop'
+          ? 'overview.services.stopSubmitted'
+          : operation === 'reload'
+            ? 'overview.services.reloadSubmitted'
+            : 'overview.services.restartSubmitted'
+    toast.success(t(toastKey, { name }))
     await query.refetch()
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
-    restartingService.value = false
+    runningServiceAction.value = false
   }
 }
 
@@ -344,39 +420,46 @@ function checkComponentLabel(component: string): string {
   }
 }
 
-function checkSummaryLabel(summary: string): string {
-  const trimmed = summary.trim()
-  if (trimmed === 'not initialized') return t('overview.checks.sumNotInitialized')
-  if (trimmed === 'pending issuance') return t('overview.checks.sumPendingIssuance')
-  if (trimmed === 'verified pinned binary') return t('overview.checks.sumVerifiedBinary')
-  if (trimmed === 'adapter binary missing or digest mismatch') return t('overview.checks.sumAdapterMissing')
-  if (trimmed === 'CN WARP fail-closed routing and geodata assets ready') return t('overview.checks.sumCnWarpReady')
-  if (trimmed === 'CN WARP policy configured fail-closed') return t('overview.checks.sumCnWarpConfigured')
-  if (trimmed === 'Network Lab camouflage site, LibreSpeed, and OpenList published') return t('overview.checks.sumWebPublished')
-  if (trimmed === 'LibreSpeed and OpenList loopback units configured') return t('overview.checks.sumWebConfigured')
-
-  const egressMatch = /^(\d+)\s+upstream\(s\),\s+(\d+)\s+routing rule\(s\)$/.exec(trimmed)
-  if (egressMatch) {
-    return t('overview.checks.sumEgress', {
-      upstreams: egressMatch[1] ?? '0',
-      rules: egressMatch[2] ?? '0',
-    })
+function checkSummaryLabel(chk: HealthCheck): string {
+  const params = chk.params ?? {}
+  switch (chk.check_id) {
+    case 'config_loaded':
+      return params.domain || chk.summary
+    case 'config_uninitialized':
+      return t('overview.checks.sumNotInitialized')
+    case 'tls_cert_ready':
+      return params.cert_dir || chk.summary
+    case 'tls_cert_pending':
+      return t('overview.checks.sumPendingIssuance')
+    case 'adapter_verified':
+      return t('overview.checks.sumVerifiedBinary')
+    case 'adapter_missing':
+      return t('overview.checks.sumAdapterMissing')
+    case 'cn_warp_ready':
+      return t('overview.checks.sumCnWarpReady')
+    case 'cn_warp_configured':
+      return t('overview.checks.sumCnWarpConfigured')
+    case 'egress_summary':
+      return t('overview.checks.sumEgress', {
+        upstreams: params.upstreams ?? '0',
+        rules: params.rules ?? '0',
+      })
+    case 'proxy_access_accounts':
+      return t('overview.checks.sumProxyAccess', {
+        accounts: params.accounts ?? '0',
+        devices: params.active_devices ?? '0',
+      })
+    case 'share_uds_configured':
+      return t('overview.checks.sumShareConfigured', {
+        socket: params.socket ?? '',
+      })
+    case 'web_services_published':
+      return t('overview.checks.sumWebPublished')
+    case 'web_services_configured':
+      return t('overview.checks.sumWebConfigured')
+    default:
+      return chk.summary
   }
-
-  const proxyMatch = /^(\d+)\s+account\(s\),\s+(\d+)\s+active device\(s\)$/.exec(trimmed)
-  if (proxyMatch) {
-    return t('overview.checks.sumProxyAccess', {
-      accounts: proxyMatch[1] ?? '0',
-      devices: proxyMatch[2] ?? '0',
-    })
-  }
-
-  const shareMatch = /^protected \/nodes\/ UDS distribution configured \((.+)\)$/.exec(trimmed)
-  if (shareMatch) {
-    return t('overview.checks.sumShareConfigured', { socket: shareMatch[1] ?? '' })
-  }
-
-  return summary
 }
 </script>
 
@@ -397,7 +480,7 @@ function checkSummaryLabel(summary: string): string {
       >
         {{ t('overview.page.refresh') }}
       </DkButton>
-      <DkButton variant="filled" icon="download" @click="router.push('/access/clients-export')">
+      <DkButton variant="filled" icon="download" @click="router.push('/access/clients')">
         {{ t('overview.quick.exportAction') }}
       </DkButton>
     </template>
@@ -449,6 +532,82 @@ function checkSummaryLabel(summary: string): string {
           :value="uptimeFormatted"
         />
       </DkGrid>
+
+      <DkSettingGroup
+        icon="cpu"
+        :title="t('overview.xrayBar.title')"
+        :description="t('overview.xrayBar.desc')"
+      >
+        <template #badge>
+          <DkBadge
+            :tone="xrayService?.active ? 'success' : xrayService?.active_state === 'failed' ? 'danger' : 'warning'"
+            size="sm"
+          >
+            {{ xrayService ? serviceStateLabel(xrayService.active_state) : t('overview.services.stateInactive') }}
+          </DkBadge>
+        </template>
+        <div class="nc-xray-quickbar">
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="check-circle"
+            :loading="xrayTesting"
+            @click="onTestXrayConfig"
+          >
+            {{ t('overview.xrayBar.testConfig') }}
+          </DkButton>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="rotate-cw"
+            @click="pendingServiceAction = { service: 'xray', operation: 'restart' }"
+          >
+            {{ t('overview.services.restartAction') }}
+          </DkButton>
+          <DkButton
+            v-if="xrayService?.active"
+            variant="tonal"
+            size="sm"
+            icon="square"
+            @click="pendingServiceAction = { service: 'xray', operation: 'stop' }"
+          >
+            {{ t('overview.services.stopAction') }}
+          </DkButton>
+          <DkButton
+            v-else
+            variant="tonal"
+            size="sm"
+            icon="play"
+            @click="pendingServiceAction = { service: 'xray', operation: 'start' }"
+          >
+            {{ t('overview.services.startAction') }}
+          </DkButton>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="terminal"
+            @click="xrayLogsOpen = true"
+          >
+            {{ t('overview.xrayBar.logsAction') }}
+          </DkButton>
+          <DkButton
+            variant="text"
+            size="sm"
+            icon="sliders"
+            @click="router.push('/system/xray')"
+          >
+            {{ t('overview.xrayBar.settingsAction') }}
+          </DkButton>
+          <DkButton
+            variant="text"
+            size="sm"
+            icon="archive"
+            @click="router.push('/operations/backups')"
+          >
+            {{ t('overview.xrayBar.backupAction') }}
+          </DkButton>
+        </div>
+      </DkSettingGroup>
 
       <DkSettingGroup
         v-if="trafficStats"
@@ -642,7 +801,7 @@ function checkSummaryLabel(summary: string): string {
                   variant="tonal"
                   size="sm"
                   icon="rotate-cw"
-                  @click="restartTarget = svc.name"
+                  @click="pendingServiceAction = { service: svc.name, operation: 'restart' }"
                 >
                   {{ t('overview.services.restartAction') }}
                 </DkButton>
@@ -668,7 +827,7 @@ function checkSummaryLabel(summary: string): string {
               v-for="chk in nonServiceChecks"
               :key="chk.component"
               :label="checkComponentLabel(chk.component)"
-              :description="checkSummaryLabel(chk.summary)"
+              :description="checkSummaryLabel(chk)"
             >
               <DkBadge :tone="chk.ok ? 'success' : 'warning'" size="sm">
                 {{ chk.ok ? t('overview.checks.pass') : t('overview.checks.warn') }}
@@ -718,21 +877,66 @@ function checkSummaryLabel(summary: string): string {
     />
 
     <DkConfirmDangerDialog
-      :open="Boolean(restartTarget)"
-      :title="t('overview.services.restartDialogTitle')"
-      :description="t('overview.services.restartDialogDesc', { name: restartTarget ?? '' })"
-      :confirm-keyword="restartTarget ?? 'restart'"
+      :open="Boolean(pendingServiceAction)"
+      :title="serviceDialogMeta.title"
+      :description="serviceDialogMeta.desc"
+      :confirm-keyword="pendingServiceAction?.operation === 'stop' ? pendingServiceAction.service : undefined"
       :require-reason="false"
-      :confirm-label="t('overview.services.restartAction')"
+      :confirm-label="serviceDialogMeta.confirmLabel"
       :cancel-label="t('overview.services.cancel')"
-      :loading="restartingService"
-      @update:open="v => { if (!v) restartTarget = null }"
-      @confirm="confirmRestartService"
+      :loading="runningServiceAction"
+      @update:open="v => { if (!v) pendingServiceAction = null }"
+      @confirm="confirmServiceAction"
     />
+
+    <DkDrawer
+      :open="xrayLogsOpen"
+      :title="t('overview.xrayBar.logsDrawerTitle')"
+      @update:open="v => { xrayLogsOpen = v }"
+    >
+      <div class="nc-logs-toolbar">
+        <DkButton
+          variant="tonal"
+          size="sm"
+          icon="refresh-cw"
+          :loading="xrayLogsQuery.isFetching.value"
+          @click="xrayLogsQuery.refetch()"
+        >
+          {{ t('overview.page.refresh') }}
+        </DkButton>
+      </div>
+      <DkAsyncBoundary
+        :loading="xrayLogsQuery.isPending.value || xrayLogsQuery.isFetching.value"
+        :has-data="Boolean(xrayLogsQuery.data.value)"
+        :resolved="xrayLogsQuery.isSuccess.value"
+        :error="xrayLogsQuery.error.value"
+        show-progress
+        @retry="xrayLogsQuery.refetch()"
+      >
+        <DkCodeBlock v-if="xrayLogText" :code="xrayLogText" language="text" />
+        <DkEmptyState
+          v-else
+          icon="terminal"
+          :title="t('overview.xrayBar.logsEmptyTitle')"
+          :description="t('overview.xrayBar.logsEmptyDesc')"
+        />
+      </DkAsyncBoundary>
+    </DkDrawer>
   </DkWorkPage>
 </template>
 
 <style scoped>
+.nc-xray-quickbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.nc-logs-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
 .nc-overview-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));

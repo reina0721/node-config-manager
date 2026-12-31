@@ -12,7 +12,7 @@ const LEGACY_MAP: Record<string, string> = {
   'proxy-access': '/access/clients',
   share: '/access/share',
   clients: '/access/clients-export',
-  nodes: '/traffic/nodes',
+  nodes: '/access/inbounds',
   routing: '/traffic/routing',
   network: '/traffic/egress',
   dns: '/web/sites?tab=tls',

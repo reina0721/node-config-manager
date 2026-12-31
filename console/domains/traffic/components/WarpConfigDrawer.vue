@@ -43,6 +43,7 @@ const loading = ref(false)
 const saving = ref(false)
 const loadError = ref<string | null>(null)
 const draft = ref<ConfigResponse['config'] | null>(null)
+const baseline = ref<ConfigResponse['config'] | null>(null)
 
 const isCnWarp = computed(() => props.mode === 'cn-warp')
 
@@ -73,6 +74,7 @@ async function loadConfig() {
   try {
     const res = await fetchTrafficNodeConfig()
     if (!alive || seq !== requestSeq || !props.open) return
+    baseline.value = JSON.parse(JSON.stringify(res.config)) as ConfigResponse['config']
     draft.value = JSON.parse(JSON.stringify(res.config)) as ConfigResponse['config']
   } catch (err) {
     if (!alive || seq !== requestSeq || !props.open) return
@@ -93,6 +95,7 @@ watch(
     } else {
       requestSeq += 1
       draft.value = null
+      baseline.value = null
       loadError.value = null
       loading.value = false
       saving.value = false
@@ -112,7 +115,7 @@ function setCnWarpEnabled(nextEnabled: boolean) {
       routing_table: 5271,
       rule_priority: 15271,
       socket_mark: 5271,
-      geodata_dir: '/var/lib/nodectl-geodata/202612290344',
+      geodata_dir: baseline.value?.cn_warp?.geodata_dir || '/var/lib/nodectl-geodata',
     }
   } else {
     draft.value.cn_warp.enabled = nextEnabled

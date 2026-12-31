@@ -72,6 +72,8 @@ function jobKindLabel(kind: string): string {
       return t('operations.jobs.kindFleetCopy')
     case 'preset_apply':
       return t('operations.jobs.kindPresetApply')
+    case 'nginx_edge_commit':
+      return t('operations.jobs.kindNginxEdgeCommit')
     default:
       return kind
   }

@@ -17,7 +17,6 @@ import {
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
 import type {
-  BuiltinInboundView,
   BuiltinOutboundView,
   CatalogueCommitResponse,
   CatalogueEdit,
@@ -33,7 +32,6 @@ const props = defineProps<{
   editingId: string | null
   initialValue: Rule | null
   nextOrder: number
-  builtinInbounds: readonly BuiltinInboundView[]
   managedInbounds: Record<string, Inbound>
   builtinOutbounds: readonly BuiltinOutboundView[]
   upstreams: Record<string, Upstream>
@@ -71,13 +69,6 @@ const networkOptions = computed<DkSegmentOption[]>(() => [
 
 const inboundChoices = computed(() => {
   const list: Array<{ id: string; label: string; detail: string }> = []
-  for (const b of props.builtinInbounds) {
-    list.push({
-      id: b.id,
-      label: b.remark || b.id,
-      detail: `${b.protocol.toUpperCase()} · ${b.transport} :${b.port}`,
-    })
-  }
   for (const [id, ib] of Object.entries(props.managedInbounds)) {
     list.push({
       id,

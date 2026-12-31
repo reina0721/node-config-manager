@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { useConsoleI18n } from '~/platform/i18n'
 import { DkTabs, type DkTabItem } from '~/ui'
 
@@ -10,16 +10,17 @@ const props = defineProps<{
   active: ConfigWorkspaceTab
 }>()
 
-const emit = defineEmits<{
-  select: [tab: ConfigWorkspaceTab]
-}>()
-
 const { t } = useConsoleI18n()
 const router = useRouter()
-const route = useRoute()
+
+const TAB_ROUTES: Record<ConfigWorkspaceTab, string> = {
+  web: '/web/sites',
+  node: '/config/node',
+  presets: '/config/presets',
+}
 
 const items = computed<DkTabItem[]>(() => [
-  { id: 'web', label: t('config.tabs.web'), icon: 'globe' },
+  { id: 'web', label: t('config.nav.webSites'), icon: 'globe' },
   { id: 'node', label: t('config.tabs.node'), icon: 'file-code' },
   { id: 'presets', label: t('config.tabs.presets'), icon: 'sparkles' },
 ])
@@ -27,14 +28,9 @@ const items = computed<DkTabItem[]>(() => [
 function onSelect(id: string) {
   const next = id as ConfigWorkspaceTab
   if (next === props.active) return
-  emit('select', next)
-  if (next === 'presets') {
-    void router.push('/config/presets')
-    return
-  }
-  const targetView = next === 'web' ? 'web' : 'editor'
-  if (route.path !== '/config/node') {
-    void router.push({ path: '/config/node', query: { view: targetView } })
+  const target = TAB_ROUTES[next]
+  if (target) {
+    void router.push(target)
   }
 }
 </script>

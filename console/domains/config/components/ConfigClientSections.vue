@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useConsoleI18n } from '~/platform/i18n'
 import {
+  DkBanner,
+  DkButton,
   DkField,
   DkMeter,
   DkSettingGroup,
@@ -8,10 +10,12 @@ import {
   DkSwitch,
 } from '~/ui'
 import { computed } from 'vue'
+import { useRouter } from 'vue-router'
 import type { ConfigResponse } from '../api/configApi.ts'
 
 defineProps<{
   section: 'clients' | 'vless' | 'distribution' | 'auth_portal'
+  builtinsMaterialized?: boolean
   weightTotal: number
 }>()
 
@@ -22,6 +26,7 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useConsoleI18n()
+const router = useRouter()
 
 const fingerprintText = computed({
   get: () =>
@@ -43,16 +48,33 @@ const fingerprintText = computed({
 <template>
   <!-- 5. clients -->
   <DkSettingGroup v-if="section === 'clients'" icon="git-branch" :title="t('config.node.sec.clients')">
-    <DkMeter :label="t('config.node.xhttpWeightDesc', { total: weightTotal })" :value="Math.min(100, weightTotal)" :max="100" />
-    <DkSettingRow :title="t('config.node.xhttpWeightLabel')">
-      <DkField :model-value="String(draft.clients.xhttp_weight)" type="number" @update:model-value="v => { draft.clients.xhttp_weight = Number(v) || 0 }" />
-    </DkSettingRow>
-    <DkSettingRow :title="t('config.node.wsWeightLabel')">
-      <DkField :model-value="String(draft.clients.ws_weight)" type="number" @update:model-value="v => { draft.clients.ws_weight = Number(v) || 0 }" />
-    </DkSettingRow>
-    <DkSettingRow :title="t('config.node.realityWeightLabel')">
-      <DkField :model-value="String(draft.clients.reality_weight)" type="number" @update:model-value="v => { draft.clients.reality_weight = Number(v) || 0 }" />
-    </DkSettingRow>
+    <DkBanner
+      v-if="builtinsMaterialized"
+      tone="info"
+      :title="t('config.node.materializedNoticeTitle')"
+      :description="t('config.node.materializedNoticeDesc')"
+    >
+      <template #actions>
+        <DkButton variant="tonal" size="sm" icon="cable" @click="router.push('/access/inbounds')">
+          {{ t('config.node.openInboundsAction') }}
+        </DkButton>
+        <DkButton variant="text" size="sm" icon="globe" @click="router.push('/access/hosts')">
+          {{ t('config.node.openHostsAction') }}
+        </DkButton>
+      </template>
+    </DkBanner>
+    <template v-else>
+      <DkMeter :label="t('config.node.xhttpWeightDesc', { total: weightTotal })" :value="Math.min(100, weightTotal)" :max="100" />
+      <DkSettingRow :title="t('config.node.xhttpWeightLabel')">
+        <DkField :model-value="String(draft.clients.xhttp_weight)" type="number" @update:model-value="v => { draft.clients.xhttp_weight = Number(v) || 0 }" />
+      </DkSettingRow>
+      <DkSettingRow :title="t('config.node.wsWeightLabel')">
+        <DkField :model-value="String(draft.clients.ws_weight)" type="number" @update:model-value="v => { draft.clients.ws_weight = Number(v) || 0 }" />
+      </DkSettingRow>
+      <DkSettingRow :title="t('config.node.realityWeightLabel')">
+        <DkField :model-value="String(draft.clients.reality_weight)" type="number" @update:model-value="v => { draft.clients.reality_weight = Number(v) || 0 }" />
+      </DkSettingRow>
+    </template>
     <DkSettingRow :title="t('config.node.field.fingerprints')">
       <DkField v-model="fingerprintText" placeholder="chrome=5, firefox=3, ios=2, qq=1" />
     </DkSettingRow>
@@ -60,7 +82,22 @@ const fingerprintText = computed({
 
   <!-- 6. vless -->
   <DkSettingGroup v-else-if="section === 'vless'" icon="shield-check" :title="t('config.node.sec.vless')">
-    <DkSettingRow :title="t('config.node.field.vlessEncryption')">
+    <DkBanner
+      v-if="builtinsMaterialized"
+      tone="info"
+      :title="t('config.node.materializedNoticeTitle')"
+      :description="t('config.node.materializedNoticeDesc')"
+    >
+      <template #actions>
+        <DkButton variant="tonal" size="sm" icon="cable" @click="router.push('/access/inbounds')">
+          {{ t('config.node.openInboundsAction') }}
+        </DkButton>
+        <DkButton variant="text" size="sm" icon="globe" @click="router.push('/access/hosts')">
+          {{ t('config.node.openHostsAction') }}
+        </DkButton>
+      </template>
+    </DkBanner>
+    <DkSettingRow v-else :title="t('config.node.field.vlessEncryption')">
       <DkSwitch
         :model-value="Boolean(draft.vless?.encryption)"
         :aria-label="t('config.node.field.vlessEncryption')"

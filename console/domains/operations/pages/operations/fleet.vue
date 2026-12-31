@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQueryClient } from '@tanstack/vue-query'
-import { reportApiErrorToast, useFleetContext, useScopedQuery } from '~/platform/data'
+import { reportApiErrorToast, useFleetContext, useJobTracker, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -23,15 +23,16 @@ import {
 } from '~/ui'
 import { computed, reactive, ref, watch } from 'vue'
 import {
+  commitCatalogue,
   createFleetGrant,
   fetchFleet,
   fetchPeerCatalogueOverview,
-  previewFleetCopy,
   probeFleetPeer,
   registerFleetPeer,
   removeFleetItem,
-  type ConfigPreviewResponse,
-  type FleetCopyResourceRef,
+  type CatalogueCommitResponse,
+  type CatalogueEdit,
+  type CatalogueOverviewResponse,
   type FleetGrantSummary,
   type FleetPeerSummary,
   type FleetProbeResponse,
@@ -41,6 +42,7 @@ const { t } = useConsoleI18n()
 const toast = useToast()
 const queryClient = useQueryClient()
 const fleetCtx = useFleetContext()
+const jobTracker = useJobTracker()
 
 const query = useScopedQuery({
   queryKey: ['nodectl', 'fleet'],
@@ -101,22 +103,110 @@ interface CopyableResourceItem {
 
 const copyPeer = ref<FleetPeerSummary | null>(null)
 const copyLoadingResources = ref(false)
-const copySourceBase = ref('')
+const copySourceOverview = ref<CatalogueOverviewResponse | null>(null)
 const copyTargetBase = ref('')
 const copyResources = ref<CopyableResourceItem[]>([])
 const copySelectedKeys = ref<Record<string, boolean>>({})
 const copyPreviewBusy = ref(false)
-const copyPreviewResult = ref<ConfigPreviewResponse | null>(null)
+const copyApplyBusy = ref(false)
+const copyPreviewResult = ref<CatalogueCommitResponse | null>(null)
 
-const selectedCopyRefs = computed<FleetCopyResourceRef[]>(() =>
-  copyResources.value
-    .filter(item => Boolean(copySelectedKeys.value[item.key]))
-    .map(item => ({ id: item.id, kind: item.kind })),
+const selectedCopyItems = computed<CopyableResourceItem[]>(() =>
+  copyResources.value.filter(item => Boolean(copySelectedKeys.value[item.key])),
 )
+
+function buildCopyEdits(): CatalogueEdit[] {
+  const cat = copySourceOverview.value?.catalogue
+  if (!cat) return []
+
+  const inboundIds = new Set<string>()
+  const hostIds = new Set<string>()
+  const groupIds = new Set<string>()
+  const upstreamIds = new Set<string>()
+  const ruleIds = new Set<string>()
+
+  for (const item of selectedCopyItems.value) {
+    if (item.kind === 'inbound') inboundIds.add(item.id)
+    else if (item.kind === 'host') hostIds.add(item.id)
+    else if (item.kind === 'group') groupIds.add(item.id)
+    else if (item.kind === 'upstream') upstreamIds.add(item.id)
+    else if (item.kind === 'rule') ruleIds.add(item.id)
+  }
+
+  // Dependency closure: group -> hosts & inbounds
+  for (const gid of groupIds) {
+    const group = cat.groups?.[gid]
+    if (!group) continue
+    for (const hid of group.hosts ?? []) {
+      if (cat.hosts?.[hid]) hostIds.add(hid)
+    }
+    for (const iid of group.inbounds ?? []) {
+      if (cat.inbounds?.[iid]) inboundIds.add(iid)
+    }
+  }
+
+  // Dependency closure: host -> inbound
+  for (const hid of hostIds) {
+    const host = cat.hosts?.[hid]
+    if (host?.inbound && cat.inbounds?.[host.inbound]) {
+      inboundIds.add(host.inbound)
+    }
+  }
+
+  // Dependency closure: rule -> inbounds
+  for (const rid of ruleIds) {
+    const rule = cat.rules?.[rid]
+    for (const iid of rule?.inbounds ?? []) {
+      if (cat.inbounds?.[iid]) inboundIds.add(iid)
+    }
+  }
+
+  // Dependency closure: upstream -> via / pool members
+  const upstreamQueue = [...upstreamIds]
+  while (upstreamQueue.length > 0) {
+    const uid = upstreamQueue.pop()!
+    const up = cat.upstreams?.[uid]
+    if (!up) continue
+    if (up.via && cat.upstreams?.[up.via] && !upstreamIds.has(up.via)) {
+      upstreamIds.add(up.via)
+      upstreamQueue.push(up.via)
+    }
+    for (const memberId of up.members ?? []) {
+      if (cat.upstreams?.[memberId] && !upstreamIds.has(memberId)) {
+        upstreamIds.add(memberId)
+        upstreamQueue.push(memberId)
+      }
+    }
+  }
+
+  const edits: CatalogueEdit[] = []
+  for (const id of inboundIds) {
+    const value = cat.inbounds?.[id]
+    if (value) edits.push({ kind: 'inbound', id, value, secrets: null })
+  }
+  for (const id of hostIds) {
+    const value = cat.hosts?.[id]
+    if (value) edits.push({ kind: 'host', id, value })
+  }
+  for (const id of groupIds) {
+    const value = cat.groups?.[id]
+    if (value) edits.push({ kind: 'group', id, value })
+  }
+  for (const id of upstreamIds) {
+    const value = cat.upstreams?.[id]
+    if (value) edits.push({ kind: 'upstream', id, value, credential: null, clear_credential: null })
+  }
+  for (const id of ruleIds) {
+    const value = cat.rules?.[id]
+    if (value) edits.push({ kind: 'rule', id, value })
+  }
+  return edits
+}
 
 async function openCopyFromPeer(peer: FleetPeerSummary) {
   copyPeer.value = peer
   copyLoadingResources.value = true
+  copySourceOverview.value = null
   copyResources.value = []
   copySelectedKeys.value = {}
   copyPreviewResult.value = null
@@ -125,7 +215,7 @@ async function openCopyFromPeer(peer: FleetPeerSummary) {
       fetchPeerCatalogueOverview(peer.id),
       fetchPeerCatalogueOverview('local'),
     ])
-    copySourceBase.value = sourceOverview.revision
+    copySourceOverview.value = sourceOverview
     copyTargetBase.value = localOverview.revision
 
     const items: CopyableResourceItem[] = []
@@ -154,28 +244,57 @@ async function openCopyFromPeer(peer: FleetPeerSummary) {
 
 function toggleCopyResource(key: string, checked: boolean) {
   copySelectedKeys.value = { ...copySelectedKeys.value, [key]: checked }
+  copyPreviewResult.value = null
 }
 
 async function onRunCopyPreview() {
-  if (!copyPeer.value || selectedCopyRefs.value.length === 0) return
+  if (!copyPeer.value) return
+  const edits = buildCopyEdits()
+  if (edits.length === 0) return
   copyPreviewBusy.value = true
   try {
-    const requestId =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? crypto.randomUUID()
-        : '00000000-0000-4000-8000-000000000000'
-    copyPreviewResult.value = await previewFleetCopy({
-      request: requestId,
-      source: copyPeer.value.id,
-      source_base: copySourceBase.value,
-      target: payload.value?.local.id || 'local',
-      target_base: copyTargetBase.value,
-      resources: selectedCopyRefs.value,
+    copyPreviewResult.value = await commitCatalogue({
+      base_revision: copyTargetBase.value || null,
+      dry_run: true,
+      edits,
     })
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
     copyPreviewBusy.value = false
+  }
+}
+
+async function onApplyCopy() {
+  if (!copyPeer.value) return
+  const edits = buildCopyEdits()
+  if (edits.length === 0) return
+  copyApplyBusy.value = true
+  try {
+    const res = await commitCatalogue({
+      base_revision: copyTargetBase.value || null,
+      dry_run: false,
+      edits,
+    })
+    if (res.job) {
+      const status = await jobTracker.pollJob(res.job)
+      if (status.ok === false) {
+        toast.error(status.error || t('operations.fleet.copyApplyFailed'))
+        return
+      }
+    }
+    toast.success(t('operations.fleet.copyAppliedToast', { count: String(edits.length) }))
+    copyPeer.value = null
+    copyPreviewResult.value = null
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['nodectl', 'catalogue'] }),
+      queryClient.invalidateQueries({ queryKey: ['nodectl', 'fleet'] }),
+      queryClient.invalidateQueries({ queryKey: ['nodectl', 'overview'] }),
+    ])
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    copyApplyBusy.value = false
   }
 }
 
@@ -513,17 +632,26 @@ async function onConfirmRemove() {
         </div>
       </div>
       <template #footer>
-        <DkButton variant="text" @click="copyPeer = null; copyPreviewResult = null">
+        <DkButton variant="text" :disabled="copyApplyBusy" @click="copyPeer = null; copyPreviewResult = null">
           {{ t('operations.common.cancel') }}
         </DkButton>
         <DkButton
-          variant="filled"
+          variant="tonal"
           icon="file-diff"
           :loading="copyPreviewBusy"
-          :disabled="copyLoadingResources || selectedCopyRefs.length === 0"
+          :disabled="copyLoadingResources || copyApplyBusy || selectedCopyItems.length === 0"
           @click="onRunCopyPreview"
         >
           {{ t('operations.fleet.copyPreviewAction') }}
+        </DkButton>
+        <DkButton
+          variant="filled"
+          icon="check"
+          :loading="copyApplyBusy"
+          :disabled="copyLoadingResources || copyPreviewBusy || selectedCopyItems.length === 0"
+          @click="onApplyCopy"
+        >
+          {{ t('operations.fleet.copyApplyAction') }}
         </DkButton>
       </template>
     </DkDialog>

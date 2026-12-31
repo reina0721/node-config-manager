@@ -25,6 +25,19 @@
       "cpu": "CPU 负载",
       "memory": "内存占用"
     },
+    "xrayBar": {
+      "title": "Xray 核心",
+      "desc": "代理内核快捷控制、配置校验与实时日志入口",
+      "testConfig": "校验配置",
+      "testPassToast": "Xray 配置语法校验通过",
+      "testFailToast": "Xray 配置语法校验失败",
+      "logsAction": "日志",
+      "logsDrawerTitle": "服务日志 · xray",
+      "logsEmptyTitle": "暂无 Xray 日志输出",
+      "logsEmptyDesc": "近期未返回 xray 的 journalctl 日志条目。",
+      "settingsAction": "Xray 设置",
+      "backupAction": "备份恢复"
+    },
     "traffic": {
       "title": "代理流量统计",
       "desc": "各代理入站的累计上行与下行流量统计",
@@ -87,6 +100,18 @@
       "restartDialogTitle": "确认重启服务",
       "restartDialogDesc": "确定立即重启 {name}？通过该服务的连接将短暂重连。",
       "restartSubmitted": "已提交重启任务：{name}",
+      "startAction": "启动",
+      "startDialogTitle": "确认启动服务",
+      "startDialogDesc": "确定立即启动 {name} 服务？",
+      "startSubmitted": "已提交启动任务：{name}",
+      "stopAction": "停止",
+      "stopDialogTitle": "确认停止服务",
+      "stopDialogDesc": "停止 {name} 将立即中断该服务承接的连接，请输入服务名以确认。",
+      "stopSubmitted": "已提交停止任务：{name}",
+      "reloadAction": "重载",
+      "reloadDialogTitle": "确认重载服务",
+      "reloadDialogDesc": "平滑重载 {name} 配置以保持活跃连接不中断？",
+      "reloadSubmitted": "已提交重载任务：{name}",
       "cancel": "取消",
       "emptyTitle": "尚无运行中的服务",
       "emptyDesc": "完成节点部署后，nginx、xray、usque 等服务状态将实时显示于此。"

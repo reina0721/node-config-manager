@@ -24,7 +24,7 @@ import {
   type DkTabItem,
   type DkTableColumn,
 } from '~/ui'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   matchRoute,
@@ -64,7 +64,6 @@ const PRESET_BLOCK_BT_ID = 'preset-block-bittorrent'
 
 const rulesMap = computed(() => overview.value?.catalogue.rules ?? {})
 const upstreamsMap = computed(() => overview.value?.catalogue.upstreams ?? {})
-const builtinInbounds = computed(() => overview.value?.builtin_inbounds ?? [])
 const managedInbounds = computed(() => overview.value?.catalogue.inbounds ?? {})
 const builtinOutbounds = computed(() => overview.value?.builtin_outbounds ?? [])
 
@@ -159,8 +158,6 @@ const nextRuleOrder = computed(() => {
 })
 
 function resolveInboundLabel(target: string): string {
-  const builtin = builtinInbounds.value.find(b => b.id === target)
-  if (builtin) return builtin.remark || builtin.id
   const managed = managedInbounds.value[target]
   if (managed) return managed.remark || target.slice(0, 8)
   return target
@@ -265,7 +262,7 @@ async function confirmDelete() {
 }
 
 // Route simulator state
-const selectedInbound = ref('xhttp')
+const selectedInbound = ref('')
 const customInbound = ref('')
 const domain = ref('example.com')
 const ip = ref('')
@@ -276,24 +273,11 @@ const result = ref<RoutingMatchResponse | null>(null)
 
 const simulatorInboundOptions = computed<DkSelectOption[]>(() => {
   const opts: DkSelectOption[] = []
-  for (const b of builtinInbounds.value) {
-    opts.push({
-      value: b.id,
-      label: `${b.remark || b.id} (${b.id} · :${b.port})`,
-    })
-  }
   for (const [id, ib] of Object.entries(managedInbounds.value)) {
     opts.push({
       value: ib.tag || id,
       label: `${ib.remark || id.slice(0, 8)} (${ib.protocol})`,
     })
-  }
-  if (opts.length === 0) {
-    opts.push(
-      { value: 'vless-xhttp', label: 'vless-xhttp' },
-      { value: 'vless-ws', label: 'vless-ws' },
-      { value: 'vless-reality', label: 'vless-reality' },
-    )
   }
   opts.push({
     value: CUSTOM_INBOUND_SENTINEL,
@@ -301,6 +285,17 @@ const simulatorInboundOptions = computed<DkSelectOption[]>(() => {
   })
   return opts
 })
+
+watch(
+  simulatorInboundOptions,
+  (opts) => {
+    const valid = opts.some(o => o.value === selectedInbound.value)
+    if (!selectedInbound.value || !valid) {
+      selectedInbound.value = opts[0]?.value ?? CUSTOM_INBOUND_SENTINEL
+    }
+  },
+  { immediate: true },
+)
 
 const networkOptions = [
   { value: 'tcp', label: 'TCP' },
@@ -321,7 +316,7 @@ async function simulate() {
   simBusy.value = true
   try {
     result.value = await matchRoute({
-      inbound: resolvedSimInbound.value || 'xhttp',
+      inbound: resolvedSimInbound.value || simulatorInboundOptions.value[0]?.value || '',
       domain: domain.value.trim(),
       ip: ip.value.trim(),
       port: Number.parseInt(port.value, 10) || 443,
@@ -673,7 +668,6 @@ async function simulateFromRule(row: RuleRow) {
       :editing-id="editingId"
       :initial-value="editingRule"
       :next-order="nextRuleOrder"
-      :builtin-inbounds="builtinInbounds"
       :managed-inbounds="managedInbounds"
       :builtin-outbounds="builtinOutbounds"
       :upstreams="upstreamsMap"

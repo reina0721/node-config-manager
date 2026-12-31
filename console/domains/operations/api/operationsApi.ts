@@ -18,6 +18,9 @@ export type FleetProbeResponse = ApiSchemas['FleetProbeResponse']
 export type FleetCopyPreviewRequest = ApiSchemas['FleetCopyPreviewRequest']
 export type FleetCopyResourceRef = ApiSchemas['FleetCopyResourceRef']
 export type CatalogueOverviewResponse = ApiSchemas['CatalogueOverviewResponse']
+export type CatalogueCommitRequest = ApiSchemas['CatalogueCommitRequest']
+export type CatalogueCommitResponse = ApiSchemas['CatalogueCommitResponse']
+export type CatalogueEdit = ApiSchemas['CatalogueEdit']
 export type GenericPayloadResponse = ApiSchemas['GenericPayloadResponse']
 export type BackupsListResponse = ApiSchemas['BackupsListResponse']
 export type BackupSnapshotItem = ApiSchemas['BackupSnapshotItem']
@@ -192,4 +195,11 @@ export function fetchPeerCatalogueOverview(peerId?: string): Promise<CatalogueOv
 
 export function previewFleetCopy(req: FleetCopyPreviewRequest): Promise<ConfigPreviewResponse> {
   return useApiClient().post<ConfigPreviewResponse>('/fleet/copy-preview', req, { localOnly: true })
+}
+
+export function commitCatalogue(req: CatalogueCommitRequest): Promise<CatalogueCommitResponse> {
+  return useApiClient().post<CatalogueCommitResponse>('/catalogue/commit', req, {
+    localOnly: true,
+    injectUnlock: !req.dry_run,
+  })
 }
