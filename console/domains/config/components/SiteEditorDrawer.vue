@@ -24,12 +24,22 @@ import type {
   EdgeLocation,
   EdgeLogPolicy,
   EdgeMatchKind,
+  EdgeResponseHeader,
   EdgeSite,
   EdgeSiteKind,
   LoopbackProxyProfile,
+  LoopbackProxyProtocol,
   NginxSitesCommitResponse,
   NginxTestResponse,
 } from '../api/nginxApi.ts'
+
+type GzipOverrideChoice = 'default' | 'on' | 'off'
+
+interface CustomHeaderDraft {
+  id: string
+  name: string
+  value: string
+}
 
 interface LocationDraft {
   id: string
@@ -48,6 +58,7 @@ interface LocationDraft {
   disable_gzip: boolean
   // loopback-proxy
   upstream_port: string
+  protocol: LoopbackProxyProtocol
   profile: LoopbackProxyProfile
   strip_prefix: boolean
   websocket: boolean
@@ -61,6 +72,11 @@ interface LocationDraft {
   status_code: string
   status_content_type: string
   status_body: string
+  // advanced location controls
+  gzip_override: GzipOverrideChoice
+  ip_allow: string
+  ip_deny: string
+  custom_headers: CustomHeaderDraft[]
 }
 
 const props = defineProps<{
@@ -92,6 +108,8 @@ function newUuid(): string {
 }
 
 function locationToDraft(loc: EdgeLocation): LocationDraft {
+  const gzipChoice: GzipOverrideChoice =
+    loc.gzip_override === true ? 'on' : loc.gzip_override === false ? 'off' : 'default'
   const base: LocationDraft = {
     id: loc.id,
     enabled: loc.enabled,
@@ -107,6 +125,7 @@ function locationToDraft(loc: EdgeLocation): LocationDraft {
     max_ranges: '',
     disable_gzip: false,
     upstream_port: '8080',
+    protocol: 'http',
     profile: 'standard',
     strip_prefix: false,
     websocket: false,
@@ -118,6 +137,14 @@ function locationToDraft(loc: EdgeLocation): LocationDraft {
     status_code: '404',
     status_content_type: 'text/plain',
     status_body: '',
+    gzip_override: gzipChoice,
+    ip_allow: (loc.ip_allow ?? []).join('\n'),
+    ip_deny: (loc.ip_deny ?? []).join('\n'),
+    custom_headers: (loc.custom_headers ?? []).map(h => ({
+      id: newUuid(),
+      name: h.name,
+      value: h.value,
+    })),
   }
   if (loc.backend.kind === 'static-dir') {
     base.root = loc.backend.root
@@ -130,6 +157,7 @@ function locationToDraft(loc: EdgeLocation): LocationDraft {
     base.disable_gzip = Boolean(loc.backend.disable_gzip)
   } else if (loc.backend.kind === 'loopback-proxy') {
     base.upstream_port = String(loc.backend.upstream_port)
+    base.protocol = loc.backend.protocol ?? 'http'
     base.profile = loc.backend.profile ?? 'standard'
     base.strip_prefix = Boolean(loc.backend.strip_prefix)
     base.websocket = Boolean(loc.backend.websocket)
@@ -163,6 +191,7 @@ function createDefaultLocationDraft(): LocationDraft {
     max_ranges: '',
     disable_gzip: false,
     upstream_port: '8080',
+    protocol: 'http',
     profile: 'standard',
     strip_prefix: false,
     websocket: false,
@@ -174,6 +203,10 @@ function createDefaultLocationDraft(): LocationDraft {
     status_code: '404',
     status_content_type: 'text/plain',
     status_body: '',
+    gzip_override: 'default',
+    ip_allow: '',
+    ip_deny: '',
+    custom_headers: [],
   }
 }
 
@@ -189,16 +222,51 @@ const attachSharedInbounds = ref(false)
 const http3AltSvc = ref(true)
 const locations = ref<LocationDraft[]>([])
 const expandedLocId = ref<string | null>(null)
+const advancedOpenByLoc = ref<Record<string, boolean>>({})
 const validationError = ref<string | null>(null)
 const dryRunResult = ref<NginxSitesCommitResponse | null>(null)
 const dryRunning = ref(false)
 const draftTestResult = ref<NginxTestResponse | null>(null)
 const testingDraft = ref(false)
 
+function countAdvancedOverrides(loc: LocationDraft): number {
+  let count = 0
+  if (loc.backendKind === 'loopback-proxy' && loc.protocol !== 'http') count += 1
+  if (loc.gzip_override !== 'default') count += 1
+  if (parseIpList(loc.ip_allow).length > 0) count += 1
+  if (parseIpList(loc.ip_deny).length > 0) count += 1
+  const validHeaders = loc.custom_headers.filter(h => h.name.trim().length > 0 && h.value.trim().length > 0).length
+  if (validHeaders > 0) count += validHeaders
+  return count
+}
+
+function toggleAdvancedControls(locId: string) {
+  advancedOpenByLoc.value = {
+    ...advancedOpenByLoc.value,
+    [locId]: !advancedOpenByLoc.value[locId],
+  }
+}
+
+function parseIpList(raw: string): string[] {
+  return raw
+    .split(/[\n,]+/)
+    .map(item => item.trim())
+    .filter(Boolean)
+}
+
+function addCustomHeader(loc: LocationDraft) {
+  loc.custom_headers = [...loc.custom_headers, { id: newUuid(), name: '', value: '' }]
+}
+
+function removeCustomHeader(loc: LocationDraft, headerId: string) {
+  loc.custom_headers = loc.custom_headers.filter(h => h.id !== headerId)
+}
+
 function hydrateFromProps() {
   validationError.value = null
   dryRunResult.value = null
   draftTestResult.value = null
+  advancedOpenByLoc.value = {}
   if (props.site) {
     siteId.value = props.site.id
     enabled.value = props.site.enabled
@@ -281,6 +349,18 @@ const proxyProfileOptions = computed<DkSelectOption[]>(() => [
   { value: 'standard', label: t('config.nginx.proxyProfile.standard') },
   { value: 'librespeed', label: t('config.nginx.proxyProfile.librespeed') },
   { value: 'openlist', label: t('config.nginx.proxyProfile.openlist') },
+])
+
+const proxyProtocolOptions = computed<DkSelectOption[]>(() => [
+  { value: 'http', label: t('config.nginx.drawer.protocolHttp') },
+  { value: 'https', label: t('config.nginx.drawer.protocolHttps') },
+  { value: 'grpc', label: t('config.nginx.drawer.protocolGrpc') },
+])
+
+const gzipOverrideOptions = computed<DkSelectOption[]>(() => [
+  { value: 'default', label: t('config.nginx.drawer.gzipDefault') },
+  { value: 'on', label: t('config.nginx.drawer.gzipOn') },
+  { value: 'off', label: t('config.nginx.drawer.gzipOff') },
 ])
 
 const redirectStatusOptions: DkSelectOption[] = [
@@ -412,6 +492,7 @@ function buildSitePayload(): EdgeSite | null {
       backend = {
         kind: 'loopback-proxy',
         upstream_port: port,
+        protocol: loc.protocol,
         profile: loc.profile,
         strip_prefix: loc.strip_prefix,
         websocket: loc.websocket,
@@ -440,13 +521,35 @@ function buildSitePayload(): EdgeSite | null {
       }
     }
 
-    compiledLocations.push({
+    const ipAllow = parseIpList(loc.ip_allow)
+    const ipDeny = parseIpList(loc.ip_deny)
+    const customHeaders: EdgeResponseHeader[] = loc.custom_headers
+      .map(h => ({ name: h.name.trim(), value: h.value.trim() }))
+      .filter(h => h.name.length > 0 && h.value.length > 0)
+
+    const compiledLocation: EdgeLocation = {
       id: loc.id,
       enabled: loc.enabled,
       match_kind: loc.match_kind,
       path: cleanPath,
       backend,
-    })
+    }
+    if (loc.gzip_override === 'on') {
+      compiledLocation.gzip_override = true
+    } else if (loc.gzip_override === 'off') {
+      compiledLocation.gzip_override = false
+    }
+    if (ipAllow.length > 0) {
+      compiledLocation.ip_allow = ipAllow
+    }
+    if (ipDeny.length > 0) {
+      compiledLocation.ip_deny = ipDeny
+    }
+    if (customHeaders.length > 0) {
+      compiledLocation.custom_headers = customHeaders
+    }
+
+    compiledLocations.push(compiledLocation)
   }
 
   return {
@@ -503,7 +606,7 @@ function matchPrefixBadge(kind: EdgeMatchKind): string {
 
 function backendSummary(loc: LocationDraft): string {
   if (loc.backendKind === 'static-dir') return `${loc.root}${loc.file ? `/${loc.file}` : ''}`
-  if (loc.backendKind === 'loopback-proxy') return `127.0.0.1:${loc.upstream_port || '?'} (${loc.profile})`
+  if (loc.backendKind === 'loopback-proxy') return `${loc.protocol}://127.0.0.1:${loc.upstream_port || '?'} (${loc.profile})`
   if (loc.backendKind === 'redirect') return `${loc.redirect_status} → ${loc.target_url}`
   return `HTTP ${loc.status_code}`
 }
@@ -814,6 +917,105 @@ function backendSummary(loc: LocationDraft): string {
                   :placeholder="t('config.nginx.drawer.statusBodyPlaceholder')"
                 />
               </template>
+
+              <!-- ADVANCED LOCATION CONTROLS -->
+              <div class="nc-loc-advanced">
+                <div class="nc-loc-advanced__head">
+                  <div class="nc-loc-advanced__title">
+                    <DkIconButton
+                      :icon="advancedOpenByLoc[loc.id] ? 'chevron-up' : 'chevron-down'"
+                      size="sm"
+                      :label="t('config.nginx.drawer.advancedSection')"
+                      @click="toggleAdvancedControls(loc.id)"
+                    />
+                    <DkText as="span" variant="label">{{ t('config.nginx.drawer.advancedSection') }}</DkText>
+                    <DkBadge v-if="countAdvancedOverrides(loc) > 0" tone="info" size="sm">
+                      {{ countAdvancedOverrides(loc) }}
+                    </DkBadge>
+                  </div>
+                  <DkButton
+                    variant="text"
+                    size="sm"
+                    @click="toggleAdvancedControls(loc.id)"
+                  >
+                    {{ advancedOpenByLoc[loc.id] ? t('config.nginx.drawer.advancedHide') : t('config.nginx.drawer.advancedShow') }}
+                  </DkButton>
+                </div>
+
+                <div v-if="advancedOpenByLoc[loc.id]" class="nc-loc-advanced__body">
+                  <div class="nc-loc-grid">
+                    <DkSelect
+                      v-if="loc.backendKind === 'loopback-proxy'"
+                      v-model="loc.protocol"
+                      :label="t('config.nginx.drawer.upstreamProtocolLabel')"
+                      :options="proxyProtocolOptions"
+                    />
+                    <DkSelect
+                      v-model="loc.gzip_override"
+                      :label="t('config.nginx.drawer.gzipOverrideLabel')"
+                      :options="gzipOverrideOptions"
+                    />
+                  </div>
+
+                  <div class="nc-loc-grid">
+                    <DkField
+                      v-model="loc.ip_allow"
+                      type="textarea"
+                      :rows="2"
+                      :label="t('config.nginx.drawer.ipAllowLabel')"
+                      :placeholder="t('config.nginx.drawer.ipListPlaceholder')"
+                      :supporting-text="t('config.nginx.drawer.ipListHint')"
+                    />
+                    <DkField
+                      v-model="loc.ip_deny"
+                      type="textarea"
+                      :rows="2"
+                      :label="t('config.nginx.drawer.ipDenyLabel')"
+                      :placeholder="t('config.nginx.drawer.ipListPlaceholder')"
+                      :supporting-text="t('config.nginx.drawer.ipListHint')"
+                    />
+                  </div>
+
+                  <div class="nc-headers-block">
+                    <div class="nc-headers-block__head">
+                      <DkText as="span" variant="label">{{ t('config.nginx.drawer.customHeadersLabel') }}</DkText>
+                      <DkButton variant="tonal" size="sm" icon="plus" @click="addCustomHeader(loc)">
+                        {{ t('config.nginx.drawer.addHeaderAction') }}
+                      </DkButton>
+                    </div>
+                    <DkText v-if="loc.custom_headers.length === 0" as="p" variant="caption" tone="muted" class="nc-headers-empty">
+                      {{ t('config.nginx.drawer.customHeadersEmpty') }}
+                    </DkText>
+                    <div v-else class="nc-headers-list">
+                      <div
+                        v-for="hdr in loc.custom_headers"
+                        :key="hdr.id"
+                        class="nc-header-row"
+                      >
+                        <DkField
+                          v-model="hdr.name"
+                          :label="t('config.nginx.drawer.headerNameLabel')"
+                          :placeholder="t('config.nginx.drawer.headerNamePlaceholder')"
+                          autocomplete="off"
+                        />
+                        <DkField
+                          v-model="hdr.value"
+                          :label="t('config.nginx.drawer.headerValueLabel')"
+                          :placeholder="t('config.nginx.drawer.headerValuePlaceholder')"
+                          autocomplete="off"
+                        />
+                        <DkIconButton
+                          icon="trash-2"
+                          size="sm"
+                          class="nc-header-row__remove"
+                          :label="t('config.nginx.drawer.removeHeaderAction')"
+                          @click="removeCustomHeader(loc, hdr.id)"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -960,6 +1162,70 @@ function backendSummary(loc: LocationDraft): string {
   gap: 8px;
   font-size: var(--dk-text-sm);
   color: var(--md-sys-color-on-surface);
+}
+
+.nc-loc-advanced {
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--dk-radius-sm);
+  background: var(--md-sys-color-surface-container-low);
+  overflow: hidden;
+}
+
+.nc-loc-advanced__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+}
+
+.nc-loc-advanced__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.nc-loc-advanced__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface);
+}
+
+.nc-headers-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nc-headers-block__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nc-headers-empty {
+  margin: 0;
+}
+
+.nc-headers-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nc-header-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.nc-header-row__remove {
+  margin-bottom: 4px;
 }
 
 .nc-drawer-footer {

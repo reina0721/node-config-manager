@@ -12,6 +12,7 @@ import {
   DkDataTable,
   DkField,
   DkKeyValue,
+  DkQrCode,
   DkSegmentedControl,
   DkSelect,
   DkSettingGroup,
@@ -106,10 +107,6 @@ const totpDisableDialogOpen = ref(false)
 
 const totpEnabled = computed(() => Boolean(query.data.value?.totp_enabled))
 const totpRecoveryRemaining = computed(() => query.data.value?.totp_recovery_remaining ?? 0)
-
-function qrDataUrl(svg: string): string {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
-}
 
 async function onStartTotpSetup() {
   totpBusy.value = true
@@ -614,13 +611,11 @@ function refreshAll() {
         <div v-if="totpSetup" class="nc-totp-setup">
           <p class="nc-totp-hint">{{ t('system.panel.totpSetupHint') }}</p>
           <div class="nc-totp-setup__body">
-            <img
-              :src="qrDataUrl(totpSetup.qr_svg)"
-              :alt="t('system.panel.totpTitle')"
-              class="nc-totp-qr"
-              width="176"
-              height="176"
-            >
+            <DkQrCode
+              :value="totpSetup.otpauth_uri"
+              :size="176"
+              :label="t('system.panel.totpTitle')"
+            />
             <div class="nc-totp-setup__fields">
               <div class="nc-totp-secret-block">
                 <span class="nc-totp-secret-label">{{ t('system.panel.totpManualSecret') }}</span>
@@ -821,13 +816,6 @@ function refreshAll() {
   flex-wrap: wrap;
   align-items: flex-start;
   gap: 20px;
-}
-.nc-totp-qr {
-  border-radius: var(--dk-radius-md);
-  background: #ffffff;
-  padding: 8px;
-  border: 1px solid var(--md-sys-color-outline-variant);
-  flex-shrink: 0;
 }
 .nc-totp-setup__fields {
   flex: 1 1 260px;
