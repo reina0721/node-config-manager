@@ -1456,6 +1456,7 @@ mod tests {
         let (_, deleted_id, deleted, _) = CatalogueEdit::Inbound {
             id: Some(ws_uid),
             value: None,
+            secrets: None,
         }
         .apply_returning_id(&mut cfg, &mut secrets)
         .unwrap();
