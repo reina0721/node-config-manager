@@ -15,6 +15,7 @@ import {
 } from '~/ui'
 import { computed, ref } from 'vue'
 import { fetchProxyAccess, type Group } from '../../api/accessApi.ts'
+import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
 import GroupEditorDrawer from '../../components/GroupEditorDrawer.vue'
 import HostShareLinksDialog from '../../components/HostShareLinksDialog.vue'
 import {
@@ -137,6 +138,13 @@ async function onConfirmDelete() {
         {{ t('access.common.refresh') }}
       </DkButton>
     </template>
+
+    <AccessWorkspaceTabs
+      workspace="clients"
+      active-tab="groups"
+      :clients-count="proxyAccessQuery.data.value?.data.accounts.length || undefined"
+      :groups-count="rows.length || undefined"
+    />
 
     <DkAsyncBoundary
       :loading="overviewQuery.isFetching.value"

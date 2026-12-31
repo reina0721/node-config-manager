@@ -8,9 +8,8 @@ import {
   DkButton,
   DkConfirmDangerDialog,
   DkDataTable,
-  DkFilterBar,
+  DkField,
   DkIconButton,
-  DkMeter,
   DkSelect,
   DkSwitch,
   DkWorkPage,
@@ -20,7 +19,8 @@ import {
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import type { Host, HostSecurity, Security } from '../../api/accessApi.ts'
+import type { Host, HostSecurity, Security, SubSortMode } from '../../api/accessApi.ts'
+import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
 import HostEditorDrawer from '../../components/HostEditorDrawer.vue'
 import HostShareLinksDialog from '../../components/HostShareLinksDialog.vue'
 import {
@@ -75,20 +75,33 @@ interface HostRow extends Record<string, unknown> {
   swrrSharePct: number
 }
 
+const totalInboundCount = computed(() => {
+  const ov = overview.value
+  if (!ov) return undefined
+  return ov.builtin_inbounds.length + Object.keys(ov.catalogue.inbounds).length
+})
+
+const currentSortMode = computed<SubSortMode>(() => overview.value?.catalogue.sub_sort_mode ?? 'host-order')
+
+const subSortModeOptions = computed<DkSelectOption[]>(() => [
+  { value: 'host-order', label: t('access.hosts.sortModeHostOrder') },
+  { value: 'inbound-grouped', label: t('access.hosts.sortModeInboundGrouped') },
+])
+
 function resolveInboundMeta(inboundRef: string): { label: string; security: Security } {
   const ov = overview.value
   if (!ov) return { label: inboundRef, security: 'tls' }
   const builtin = ov.builtin_inbounds.find(b => b.id === inboundRef)
   if (builtin) {
     return {
-      label: `${builtin.remark} (${builtin.transport})`,
+      label: builtin.remark,
       security: builtin.security,
     }
   }
   const custom = ov.catalogue.inbounds[inboundRef]
   if (custom) {
     return {
-      label: `${custom.remark} (${custom.protocol})`,
+      label: custom.remark,
       security: custom.security ?? 'tls',
     }
   }
@@ -192,16 +205,14 @@ function clearFilters() {
   statusFilter.value = ''
 }
 
+// Compact column layout so Enable switch + all 4 action icons fit cleanly at 1440x900 with zero horizontal overflow.
 const columns = computed<DkTableColumn<HostRow>[]>(() => [
-  { key: 'order', label: t('access.hosts.colOrder'), width: '96px' },
-  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '170px' },
-  { key: 'endpoint', label: t('access.hosts.colEndpoint'), minWidth: '210px' },
-  { key: 'inbound', label: t('access.hosts.colInbound'), width: '150px' },
-  { key: 'security', label: t('access.hosts.colSecurity'), width: '170px' },
-  { key: 'weight', label: t('access.hosts.colWeight'), width: '148px' },
-  { key: 'formats', label: t('access.hosts.colFormats'), width: '115px' },
-  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '82px' },
-  { key: 'actions', label: t('access.hosts.colActions'), width: '164px', align: 'right' },
+  { key: 'order', label: t('access.hosts.colOrder'), width: '82px' },
+  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '145px' },
+  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '185px' },
+  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '185px' },
+  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '68px' },
+  { key: 'actions', label: t('access.hosts.colActions'), width: '138px', align: 'right' },
 ])
 
 function openCreate() {
@@ -273,26 +284,41 @@ async function onToggleEnabled(row: HostRow, nextEnabled: boolean) {
 
 async function onReorder(row: HostRow, delta: -1 | 1) {
   if (!overview.value || row.implicit) return
-  const explicit = allRows.value.filter(r => !r.implicit)
-  const idx = explicit.findIndex(r => r.id === row.id)
+  const explicitIds = allRows.value.filter(r => !r.implicit).map(r => r.id)
+  const idx = explicitIds.indexOf(row.id)
   const swapIdx = idx + delta
-  if (idx < 0 || swapIdx < 0 || swapIdx >= explicit.length) return
-  const other = explicit[swapIdx]!
-  const orderA = row.host.order ?? (idx + 1) * 10
-  const orderB = other.host.order ?? (swapIdx + 1) * 10
-  const nextOrderA = orderB === orderA ? (delta < 0 ? Math.max(0, orderA - 1) : orderA + 1) : orderB
-  const nextOrderB = orderA
+  if (idx < 0 || swapIdx < 0 || swapIdx >= explicitIds.length) return
+
+  const nextOrder = [...explicitIds]
+  const moving = nextOrder[idx]!
+  nextOrder[idx] = nextOrder[swapIdx]!
+  nextOrder[swapIdx] = moving
 
   busy.value = true
   try {
     await commitEdits(
-      [
-        { kind: 'host', id: row.id, value: { ...row.host, order: nextOrderA } },
-        { kind: 'host', id: other.id, value: { ...other.host, order: nextOrderB } },
-      ],
+      [{ kind: 'reorder_hosts', order: nextOrder }],
       { baseRevision: overview.value.revision },
     )
     toast.success(t('access.hosts.reorderedToast'))
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onChangeSortMode(nextMode: string) {
+  if (!overview.value) return
+  const mode = nextMode as SubSortMode
+  if (mode === currentSortMode.value) return
+  busy.value = true
+  try {
+    await commitEdits(
+      [{ kind: 'sub_sort_mode', mode }],
+      { baseRevision: overview.value.revision },
+    )
+    toast.success(t('access.hosts.sortModeSavedToast'))
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
@@ -347,7 +373,7 @@ function securityLabel(sec: Security): string {
 </script>
 
 <template>
-  <DkWorkPage :title="t('access.hosts.title')" :description="t('access.hosts.description')">
+  <DkWorkPage :title="t('access.hosts.title')" :description="t('access.hosts.description')" wide>
     <template #actions>
       <DkButton variant="filled" icon="plus" @click="openCreate">
         {{ t('access.hosts.newAction') }}
@@ -368,6 +394,13 @@ function securityLabel(sec: Security): string {
         {{ t('access.common.refresh') }}
       </DkButton>
     </template>
+
+    <AccessWorkspaceTabs
+      workspace="network"
+      active-tab="hosts"
+      :inbounds-count="totalInboundCount"
+      :hosts-count="allRows.length || undefined"
+    />
 
     <DkAsyncBoundary
       :loading="overviewQuery.isFetching.value"
@@ -391,18 +424,31 @@ function securityLabel(sec: Security): string {
         </template>
       </DkBanner>
 
-      <DkFilterBar
-        v-model:search="search"
-        :search-placeholder="t('access.common.searchPlaceholder')"
-        :show-reset="hasFilters"
-        :loading="overviewQuery.isFetching.value"
-        @reset="clearFilters"
-        @refresh="overviewQuery.refetch()"
-      >
-        <DkSelect v-model="inboundFilter" :options="inboundFilterOptions" />
-        <DkSelect v-model="securityFilter" :options="securityFilterOptions" />
-        <DkSelect v-model="statusFilter" :options="statusFilterOptions" />
-      </DkFilterBar>
+      <div class="nc-filter-toolbar">
+        <DkField
+          v-model="search"
+          type="search"
+          class="nc-filter-toolbar__search"
+          :placeholder="t('access.common.searchPlaceholder')"
+          :aria-label="t('access.common.searchPlaceholder')"
+        />
+        <div class="nc-filter-toolbar__controls">
+          <DkSelect v-model="inboundFilter" :options="inboundFilterOptions" />
+          <DkSelect v-model="securityFilter" :options="securityFilterOptions" />
+          <DkSelect v-model="statusFilter" :options="statusFilterOptions" />
+        </div>
+        <div class="nc-filter-toolbar__right">
+          <DkSelect
+            :model-value="currentSortMode"
+            :options="subSortModeOptions"
+            :disabled="busy"
+            @update:model-value="onChangeSortMode"
+          />
+          <DkButton v-if="hasFilters" variant="text" size="sm" icon="rotate-ccw" @click="clearFilters">
+            {{ t('access.common.resetFilters') }}
+          </DkButton>
+        </div>
+      </div>
 
       <DkDataTable
         :rows="filteredRows"
@@ -410,7 +456,7 @@ function securityLabel(sec: Security): string {
         row-key="id"
         :loading="overviewQuery.isFetching.value"
         :filtered="hasFilters"
-        :row-height="64"
+        :row-height="60"
         :empty-title="t('access.hosts.emptyTitle')"
         :empty-description="t('access.hosts.emptyDesc')"
         @clear-filters="clearFilters"
@@ -420,15 +466,15 @@ function securityLabel(sec: Security): string {
             <span class="nc-mono">#{{ row.host.order ?? (index + 1) * 10 }}</span>
             <div v-if="!row.implicit" class="nc-order-btns">
               <DkIconButton
-                icon="chevron-left"
+                icon="chevron-up"
                 :label="t('access.hosts.moveUp')"
-                :disabled="busy || index === 0"
+                :disabled="busy || index === 0 || hasFilters"
                 @click.stop="onReorder(row, -1)"
               />
               <DkIconButton
-                icon="chevron-right"
+                icon="chevron-down"
                 :label="t('access.hosts.moveDown')"
-                :disabled="busy || index === filteredRows.length - 1"
+                :disabled="busy || index === filteredRows.length - 1 || hasFilters"
                 @click.stop="onReorder(row, 1)"
               />
             </div>
@@ -438,11 +484,12 @@ function securityLabel(sec: Security): string {
         <template #cell-remark="{ row }">
           <div class="nc-stack-cell">
             <div class="nc-inline-row">
-              <strong>{{ row.host.remark }}</strong>
+              <strong class="nc-ellipsis">{{ row.host.remark }}</strong>
               <DkBadge v-if="row.implicit" tone="info" size="sm">{{ t('access.hosts.implicitBadge') }}</DkBadge>
+              <DkBadge v-if="row.host.hidden" tone="warning" size="sm">{{ t('access.hosts.hiddenBadge') }}</DkBadge>
             </div>
             <div v-if="row.host.tags?.length" class="nc-inline-row">
-              <DkBadge v-for="tag in row.host.tags.slice(0, 3)" :key="tag" tone="neutral" size="sm">
+              <DkBadge v-for="tag in row.host.tags.slice(0, 2)" :key="tag" tone="neutral" size="sm">
                 {{ tag }}
               </DkBadge>
             </div>
@@ -451,48 +498,33 @@ function securityLabel(sec: Security): string {
 
         <template #cell-endpoint="{ row }">
           <div class="nc-stack-cell">
-            <code class="nc-mono">{{ row.host.addresses[0] ?? '-' }}:{{ row.host.port }}</code>
-            <DkBadge v-if="row.host.addresses.length > 1" tone="info" size="sm">
-              {{ t('access.hosts.extraAddresses', { count: row.host.addresses.length - 1 }) }}
-            </DkBadge>
+            <div class="nc-inline-row">
+              <code class="nc-mono">{{ row.host.addresses[0] ?? '-' }}:{{ row.host.port }}</code>
+              <DkBadge v-if="row.host.addresses.length > 1" tone="info" size="sm">
+                {{ t('access.hosts.extraAddresses', { count: row.host.addresses.length - 1 }) }}
+              </DkBadge>
+            </div>
+            <span v-if="row.host.sni" class="nc-muted">SNI: {{ row.host.sni }}</span>
           </div>
         </template>
 
-        <template #cell-inbound="{ row }">
-          <DkBadge tone="neutral" size="sm">{{ row.inboundLabel }}</DkBadge>
-        </template>
-
-        <template #cell-security="{ row }">
-          <div class="nc-inline-row">
-            <DkBadge :tone="securityBadgeTone(row.effectiveSecurity)" size="sm">
-              {{ securityLabel(row.effectiveSecurity) }}
-            </DkBadge>
-            <DkBadge v-if="row.host.fingerprint" tone="neutral" size="sm">
-              {{ row.host.fingerprint }}
-            </DkBadge>
-            <DkBadge v-if="row.host.alpn?.length" tone="neutral" size="sm">
-              {{ row.host.alpn.join(',') }}
-            </DkBadge>
-          </div>
-        </template>
-
-        <template #cell-weight="{ row }">
-          <div v-if="(row.host.weight ?? 1) > 0" class="nc-weight-cell">
-            <DkMeter
-              :value="row.swrrSharePct"
-              :max="100"
-              :label="t('access.hosts.weightShare', { weight: row.host.weight ?? 1, share: row.swrrSharePct.toFixed(1) })"
-              :value-text="`${row.swrrSharePct.toFixed(1)}%`"
-            />
-          </div>
-          <DkBadge v-else tone="neutral" size="sm">{{ t('access.hosts.manualOnly') }}</DkBadge>
-        </template>
-
-        <template #cell-formats="{ row }">
-          <div class="nc-inline-row">
-            <DkBadge v-for="fmt in (row.host.formats ?? ['xray', 'mihomo'])" :key="fmt" tone="neutral" size="sm">
-              {{ fmt === 'xray' ? 'Xray' : 'Mihomo' }}
-            </DkBadge>
+        <template #cell-stack="{ row }">
+          <div class="nc-stack-cell">
+            <div class="nc-inline-row">
+              <DkBadge tone="neutral" size="sm">{{ row.inboundLabel }}</DkBadge>
+              <DkBadge :tone="securityBadgeTone(row.effectiveSecurity)" size="sm">
+                {{ securityLabel(row.effectiveSecurity) }}
+              </DkBadge>
+              <DkBadge v-if="row.host.fingerprint" tone="neutral" size="sm">
+                {{ row.host.fingerprint }}
+              </DkBadge>
+            </div>
+            <span class="nc-muted">
+              <template v-if="(row.host.weight ?? 1) > 0">
+                {{ t('access.hosts.weightShare', { weight: row.host.weight ?? 1, share: row.swrrSharePct.toFixed(1) }) }}
+              </template>
+              <template v-else>{{ t('access.hosts.manualOnly') }}</template>
+            </span>
           </div>
         </template>
 
@@ -578,10 +610,38 @@ function securityLabel(sec: Security): string {
 </template>
 
 <style scoped>
+.nc-filter-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 14px;
+  border-radius: var(--dk-radius-lg);
+  background: var(--dk-surface-card);
+}
+.nc-filter-toolbar__search {
+  flex: 1 1 200px;
+  min-width: min(100%, 11rem);
+  max-width: 300px;
+}
+.nc-filter-toolbar__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+}
+.nc-filter-toolbar__right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-inline-start: auto;
+}
 .nc-order-cell {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
 }
 .nc-order-btns {
   display: inline-flex;
@@ -590,7 +650,7 @@ function securityLabel(sec: Security): string {
 .nc-stack-cell {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   min-width: 0;
 }
 .nc-inline-row {
@@ -598,14 +658,26 @@ function securityLabel(sec: Security): string {
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+.nc-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .nc-mono {
   font-family: var(--dk-font-mono);
   font-size: var(--dk-text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.nc-weight-cell {
-  width: 100%;
-  min-width: 110px;
+.nc-muted {
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .nc-action-cell {
   display: flex;

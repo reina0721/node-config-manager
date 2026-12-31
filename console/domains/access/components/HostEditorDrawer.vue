@@ -61,6 +61,8 @@ const order = ref('10')
 const weight = ref('1')
 const tagsText = ref('')
 const enabled = ref(true)
+const hidden = ref(false)
+const remarkTemplate = ref('')
 const formatXray = ref(true)
 const formatMihomo = ref(true)
 const security = ref<HostSecurity>('same')
@@ -68,12 +70,14 @@ const sni = ref('')
 const fingerprint = ref('')
 const alpnSelected = ref<string[]>([])
 const pinnedCert = ref('')
+const echConfigList = ref('')
 const realitySpiderX = ref('')
 const realityPublicKey = ref('')
 const realityShortId = ref('')
 const hostHeader = ref('')
 const path = ref('')
 const xhttpMode = ref<string>('')
+const xhttpExtra = ref('')
 const mihomoIpVersion = ref<IpVersion>('dual')
 const mihomoUdp = ref(true)
 const muxMode = ref<'inherit' | 'on' | 'off'>('inherit')
@@ -238,6 +242,8 @@ function resetFromProps() {
     weight.value = String(h.weight ?? 1)
     tagsText.value = (h.tags ?? []).join(', ')
     enabled.value = h.enabled !== false
+    hidden.value = Boolean(h.hidden)
+    remarkTemplate.value = h.remark_template ?? ''
     const fmts = h.formats ?? ['xray', 'mihomo']
     formatXray.value = fmts.includes('xray')
     formatMihomo.value = fmts.includes('mihomo')
@@ -246,12 +252,14 @@ function resetFromProps() {
     fingerprint.value = h.fingerprint ?? ''
     alpnSelected.value = [...(h.alpn ?? [])]
     pinnedCert.value = h.pinned_peer_cert_sha256 ?? ''
+    echConfigList.value = h.ech_config_list ?? ''
     realitySpiderX.value = h.reality_spider_x ?? ''
     realityPublicKey.value = h.reality_public_key ?? ''
     realityShortId.value = h.reality_short_id ?? ''
     hostHeader.value = h.host_header ?? ''
     path.value = h.path ?? ''
     xhttpMode.value = h.xhttp_mode ?? ''
+    xhttpExtra.value = h.xhttp_extra ?? ''
     mihomoIpVersion.value = h.mihomo_ip_version ?? 'dual'
     mihomoUdp.value = h.mihomo_udp !== false
     muxMode.value = h.mux_enabled === true ? 'on' : h.mux_enabled === false ? 'off' : 'inherit'
@@ -272,6 +280,8 @@ function resetFromProps() {
   weight.value = '10'
   tagsText.value = ''
   enabled.value = true
+  hidden.value = false
+  remarkTemplate.value = ''
   formatXray.value = true
   formatMihomo.value = true
   security.value = 'same'
@@ -279,12 +289,14 @@ function resetFromProps() {
   fingerprint.value = 'chrome'
   alpnSelected.value = props.overview.http3_enabled ? ['h3', 'h2'] : ['h2', 'http/1.1']
   pinnedCert.value = ''
+  echConfigList.value = ''
   realitySpiderX.value = ''
   realityPublicKey.value = ''
   realityShortId.value = ''
   hostHeader.value = ''
   path.value = ''
   xhttpMode.value = ''
+  xhttpExtra.value = ''
   mihomoIpVersion.value = 'dual'
   mihomoUdp.value = true
   muxMode.value = 'inherit'
@@ -316,6 +328,7 @@ watch(effectiveSecurity, (sec) => {
   if (sec !== 'tls') {
     alpnSelected.value = []
     pinnedCert.value = ''
+    echConfigList.value = ''
   }
 })
 
@@ -354,18 +367,22 @@ function buildPayload(): Host {
     weight: Number.parseInt(weight.value, 10) || 0,
     tags,
     enabled: enabled.value,
+    hidden: hidden.value,
+    remark_template: remarkTemplate.value.trim() ? remarkTemplate.value.trim() : null,
     formats: formats.length ? formats : ['xray', 'mihomo'],
     security: security.value,
     sni: effSec === 'none' ? '' : sni.value.trim(),
     fingerprint: effSec === 'none' ? '' : fingerprint.value.trim(),
     alpn: effSec === 'tls' ? [...alpnSelected.value] : [],
     pinned_peer_cert_sha256: effSec === 'tls' && pinnedCert.value.trim() ? pinnedCert.value.trim() : null,
+    ech_config_list: effSec === 'tls' && echConfigList.value.trim() ? echConfigList.value.trim() : null,
     reality_spider_x: effSec === 'reality' && realitySpiderX.value.trim() ? realitySpiderX.value.trim() : null,
     reality_public_key: effSec === 'reality' && realityPublicKey.value.trim() ? realityPublicKey.value.trim() : null,
     reality_short_id: effSec === 'reality' && realityShortId.value.trim() ? realityShortId.value.trim() : null,
     host_header: supportsHostHeader.value ? hostHeader.value.trim() : '',
     path: supportsPath.value ? path.value.trim() : '',
     xhttp_mode: isXhttpTransport.value && xhttpMode.value ? (xhttpMode.value as XhttpMode) : null,
+    xhttp_extra: isXhttpTransport.value && xhttpExtra.value.trim() ? xhttpExtra.value.trim() : null,
     mihomo_ip_version: mihomoIpVersion.value,
     mihomo_udp: mihomoUdp.value,
     mux_enabled: muxMode.value === 'on' ? true : muxMode.value === 'off' ? false : null,
@@ -450,11 +467,23 @@ async function runSubmit(dryRun: boolean) {
             :placeholder="t('access.hosts.tagsPlaceholder')"
           />
         </div>
+        <DkField
+          v-model="remarkTemplate"
+          :label="t('access.hosts.remarkTemplateLabel')"
+          :placeholder="t('access.hosts.remarkTemplatePlaceholder')"
+          :supporting-text="t('access.hosts.remarkTemplateHint')"
+        />
         <DkSwitch
           v-model="enabled"
           justify="between"
           :label="t('access.hosts.enabledLabel')"
           :description="t('access.hosts.enabledDesc')"
+        />
+        <DkSwitch
+          v-model="hidden"
+          justify="between"
+          :label="t('access.hosts.hiddenLabel')"
+          :description="t('access.hosts.hiddenDesc')"
         />
       </DkSection>
 
@@ -516,6 +545,12 @@ async function runSubmit(dryRun: boolean) {
             :label="t('access.hosts.pinnedCertLabel')"
             :placeholder="t('access.hosts.pinnedCertPlaceholder')"
           />
+          <DkField
+            v-model="echConfigList"
+            :label="t('access.hosts.echConfigLabel')"
+            :placeholder="t('access.hosts.echConfigPlaceholder')"
+            :supporting-text="t('access.hosts.echConfigHint')"
+          />
         </template>
 
         <template v-else-if="effectiveSecurity === 'reality'">
@@ -569,6 +604,16 @@ async function runSubmit(dryRun: boolean) {
             :options="ipVersionOptions"
           />
         </div>
+
+        <DkField
+          v-if="isXhttpTransport"
+          v-model="xhttpExtra"
+          type="textarea"
+          :rows="3"
+          :label="t('access.hosts.xhttpExtraLabel')"
+          :placeholder="t('access.hosts.xhttpExtraPlaceholder')"
+          :supporting-text="t('access.hosts.xhttpExtraHint')"
+        />
 
         <div class="nc-check-group">
           <span class="nc-check-group__label">{{ t('access.hosts.formatsLabel') }}</span>

@@ -16,6 +16,7 @@ import {
 } from '~/ui'
 import { computed } from 'vue'
 import { fetchClientExport } from '../../api/accessApi.ts'
+import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
 
 const { t } = useConsoleI18n()
 const toast = useToast()
@@ -89,6 +90,8 @@ function downloadConfig() {
         {{ t('access.export.download') }}
       </DkButton>
     </template>
+
+    <AccessWorkspaceTabs workspace="clients" active-tab="export" />
 
     <DkSegmentedControl
       v-model="format"

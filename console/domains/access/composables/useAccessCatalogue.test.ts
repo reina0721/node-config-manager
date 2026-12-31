@@ -1,5 +1,6 @@
 import { parseEntityQuickJump } from '~/sdk'
 import { describe, expect, it } from 'vitest'
+import { accessCommandContributions, accessNavContributions } from '../contributions/index.ts'
 import { formatImpactToken } from './useAccessCatalogue.ts'
 
 describe('Wave 2 Access catalogue helpers & entity quick jump', () => {
@@ -34,5 +35,20 @@ describe('Wave 2 Access catalogue helpers & entity quick jump', () => {
       kind: 'inbound',
       inboundId: 'xhttp',
     })
+  })
+
+  it('exposes exactly 2 consolidated sidebar nav entries while preserving all 6 command routes', () => {
+    expect(accessNavContributions.map(n => n.to)).toEqual([
+      '/access/inbounds',
+      '/access/clients',
+    ])
+    expect(accessCommandContributions.map(c => c.to)).toEqual([
+      '/access/inbounds',
+      '/access/hosts',
+      '/access/clients',
+      '/access/groups',
+      '/access/share',
+      '/access/clients-export',
+    ])
   })
 })
