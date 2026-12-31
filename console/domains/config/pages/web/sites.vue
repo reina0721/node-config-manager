@@ -132,16 +132,16 @@ async function runCommitEdits(edits: EdgeEdit[]): Promise<boolean> {
   }
 }
 
-// Tab 1: Sites table & editor drawer
+// Tab 1: Sites table & editor drawer (1280px/1440px-safe budget <= 776px -> zero horizontal overflow)
 const siteColumns = computed<DkTableColumn<EdgeSite>[]>(() => [
-  { key: 'name', label: t('config.nginx.sites.colName'), minWidth: '136px' },
-  { key: 'hostnames', label: t('config.nginx.sites.colHostnames'), minWidth: '160px' },
-  { key: 'kind', label: t('config.nginx.sites.colKind'), width: '110px' },
-  { key: 'cert', label: t('config.nginx.sites.colCert'), width: '108px' },
-  { key: 'locations', label: t('config.nginx.sites.colLocations'), width: '104px' },
-  { key: 'shared', label: t('config.nginx.sites.colShared'), width: '104px' },
-  { key: 'enabled', label: t('config.nginx.sites.colEnabled'), width: '74px' },
-  { key: 'actions', label: t('config.nginx.sites.colActions'), width: '92px', align: 'right' },
+  { key: 'name', label: t('config.nginx.sites.colName'), minWidth: '124px' },
+  { key: 'hostnames', label: t('config.nginx.sites.colHostnames'), minWidth: '140px' },
+  { key: 'kind', label: t('config.nginx.sites.colKind'), width: '88px' },
+  { key: 'cert', label: t('config.nginx.sites.colCert'), width: '84px' },
+  { key: 'locations', label: t('config.nginx.sites.colLocations'), width: '84px' },
+  { key: 'shared', label: t('config.nginx.sites.colShared'), width: '84px' },
+  { key: 'enabled', label: t('config.nginx.sites.colEnabled'), width: '64px' },
+  { key: 'actions', label: t('config.nginx.sites.colActions'), width: '84px', align: 'right' },
 ])
 
 const drawerOpen = ref(false)
@@ -208,6 +208,12 @@ function certTone(cert: EdgeCertRef): 'success' | 'info' | 'danger' {
   return 'danger'
 }
 
+function logPolicyLabel(policy?: string | null): string {
+  if (policy === 'safe') return t('config.nginx.logPolicy.safe')
+  if (policy === 'off') return t('config.nginx.logPolicy.off')
+  return t('config.nginx.logPolicy.standard')
+}
+
 // Tab 2: Effective Port-443 Route Map
 type RouteRow = Effective443Route & { _rowKey: string }
 
@@ -243,12 +249,12 @@ const filteredRoutes = computed<RouteRow[]>(() => {
 })
 
 const routeColumns = computed<DkTableColumn<RouteRow>[]>(() => [
-  { key: 'hostname', label: t('config.nginx.routes.colHostname'), minWidth: '150px' },
-  { key: 'precedence', label: t('config.nginx.routes.colPrecedence'), width: '110px' },
-  { key: 'path', label: t('config.nginx.routes.colPath'), minWidth: '150px' },
-  { key: 'source', label: t('config.nginx.routes.colSource'), width: '148px' },
-  { key: 'target', label: t('config.nginx.routes.colTarget'), minWidth: '180px' },
-  { key: 'actions', label: t('config.nginx.routes.colActions'), width: '112px', align: 'right' },
+  { key: 'hostname', label: t('config.nginx.routes.colHostname'), minWidth: '132px' },
+  { key: 'precedence', label: t('config.nginx.routes.colPrecedence'), width: '88px' },
+  { key: 'path', label: t('config.nginx.routes.colPath'), minWidth: '124px' },
+  { key: 'source', label: t('config.nginx.routes.colSource'), width: '132px' },
+  { key: 'target', label: t('config.nginx.routes.colTarget'), minWidth: '148px' },
+  { key: 'actions', label: t('config.nginx.routes.colActions'), width: '96px', align: 'right' },
 ])
 
 function matchSymbol(kind: EdgeMatchKind): string {
@@ -412,7 +418,7 @@ function refreshAll() {
           <DkStatCard
             :label="t('config.nginx.kpi.serviceStatus')"
             :value="overview.nginx_service_active ? t('config.nginx.kpi.active') : t('config.nginx.kpi.inactive')"
-            :hint="`Template v${overview.template_version}`"
+            :hint="t('config.nginx.kpi.templateVersion', { version: overview.template_version })"
             icon="activity"
           />
           <DkStatCard
@@ -479,9 +485,9 @@ function refreshAll() {
             >
               <template #cell-name="{ row }">
                 <div class="nc-cell-stack">
-                  <strong>{{ row.name }}</strong>
-                  <DkText as="span" variant="caption" tone="muted">
-                    {{ row.log_policy ?? 'standard' }}
+                  <strong class="nc-ellipsis" :title="row.name">{{ row.name }}</strong>
+                  <DkText as="span" variant="caption" tone="muted" class="nc-ellipsis" :title="logPolicyLabel(row.log_policy)">
+                    {{ logPolicyLabel(row.log_policy) }}
                     <template v-if="row.http3_alt_svc"> · H3 Alt-Svc</template>
                   </DkText>
                 </div>
@@ -489,8 +495,8 @@ function refreshAll() {
 
               <template #cell-hostnames="{ row }">
                 <div class="nc-chip-wrap">
-                  <DkBadge v-for="host in row.hostnames" :key="host" tone="neutral" size="sm">
-                    {{ host }}
+                  <DkBadge v-for="host in row.hostnames" :key="host" tone="neutral" size="sm" class="nc-host-badge" :title="host">
+                    <span class="nc-ellipsis">{{ host }}</span>
                   </DkBadge>
                 </div>
               </template>
@@ -588,8 +594,8 @@ function refreshAll() {
             >
               <template #cell-hostname="{ row }">
                 <div class="nc-cell-stack">
-                  <DkText as="code" variant="mono">{{ row.hostname }}</DkText>
-                  <DkText as="span" variant="caption" tone="muted">{{ row.site_name }}</DkText>
+                  <DkText as="code" variant="mono" class="nc-ellipsis" :title="row.hostname">{{ row.hostname }}</DkText>
+                  <DkText as="span" variant="caption" tone="muted" class="nc-ellipsis" :title="row.site_name">{{ row.site_name }}</DkText>
                 </div>
               </template>
 
@@ -601,7 +607,7 @@ function refreshAll() {
               </template>
 
               <template #cell-path="{ row }">
-                <DkText as="code" variant="mono">{{ row.path }}</DkText>
+                <DkText as="code" variant="mono" class="nc-ellipsis" :title="row.path">{{ row.path }}</DkText>
               </template>
 
               <template #cell-source="{ row }">
@@ -713,7 +719,7 @@ function refreshAll() {
                   ? (nginxTestResult.skipped ? t('config.nginx.preview.testSkippedTitle') : t('config.nginx.preview.testPassTitle'))
                   : t('config.nginx.preview.testFailTitle')
               "
-              :description="`${nginxTestResult.summary} (exit=${nginxTestResult.exit_code}, ${nginxTestResult.duration_ms}ms)`"
+              :description="t('config.nginx.preview.testMeta', { summary: nginxTestResult.summary, code: nginxTestResult.exit_code, ms: nginxTestResult.duration_ms })"
               class="nc-test-banner"
             />
 
@@ -787,8 +793,33 @@ function refreshAll() {
 
 .nc-kpi-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+}
+
+@media (max-width: 960px) {
+  .nc-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .nc-kpi-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.nc-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.nc-host-badge {
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .nc-toolbar-actions {

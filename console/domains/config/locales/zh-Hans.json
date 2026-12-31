@@ -274,7 +274,8 @@
         "enabledHint": "已启用 {count} 个",
         "conflictsCount": "路由冲突",
         "blockingErrors": "{count} 项阻断错误",
-        "cleanHint": "无路由冲突"
+        "cleanHint": "无路由冲突",
+        "templateVersion": "模板 v{version}"
       },
       "kind": {
         "primary": "主站 (Primary)",
@@ -379,7 +380,8 @@
         "testFailToast": "nginx -t 配置校验失败",
         "testPassTitle": "配置校验通过（nginx -t 成功）",
         "testSkippedTitle": "已跳过校验（非 Linux 开发模式）",
-        "testFailTitle": "Nginx 配置测试未通过"
+        "testFailTitle": "Nginx 配置测试未通过",
+        "testMeta": "{summary}（退出码 {code}，耗时 {ms} ms）"
       },
       "drawer": {
         "createTitle": "新建虚拟主机",

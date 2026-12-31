@@ -378,6 +378,16 @@ const auditRows = computed<Array<AuditLogEntry & { id: string }>>(() =>
   })),
 )
 
+function archHostStateLabel(state?: string | null): string {
+  const norm = (state ?? '').trim().toLowerCase()
+  if (norm === 'running' || norm === 'ready' || norm === 'active') return t('system.panel.archStateRunning')
+  if (norm === 'booting' || norm === 'starting' || norm === 'init') return t('system.panel.archStateBooting')
+  if (norm === 'draining' || norm === 'stopping') return t('system.panel.archStateDraining')
+  if (norm === 'stopped' || norm === 'shutdown') return t('system.panel.archStateStopped')
+  if (norm === 'degraded') return t('system.panel.archStateDegraded')
+  return state || '—'
+}
+
 function refreshAll() {
   void query.refetch()
   void sessionsQuery.refetch()
@@ -750,11 +760,11 @@ function refreshAll() {
         :description="t('system.panel.archDesc')"
       >
         <template #badge>
-          <DkBadge tone="success" size="sm">{{ archQuery.data.value.host_state }}</DkBadge>
+          <DkBadge tone="success" size="sm">{{ archHostStateLabel(archQuery.data.value.host_state) }}</DkBadge>
         </template>
         <DkKeyValue
           :items="[
-            { key: 'state', label: t('system.panel.archHostState'), value: `${archQuery.data.value.host_state} (v${archQuery.data.value.version})` },
+            { key: 'state', label: t('system.panel.archHostState'), value: `${archHostStateLabel(archQuery.data.value.host_state)} (v${archQuery.data.value.version})` },
             { key: 'topo', label: t('system.panel.archTopoOrder'), value: archQuery.data.value.topo_order.join(' -> ') || t('system.panel.archNone') },
             { key: 'units', label: t('system.panel.archManagedUnits'), value: archQuery.data.value.managed_systemd_units.join(', ') || t('system.panel.archNone') },
           ]"

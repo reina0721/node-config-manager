@@ -352,7 +352,7 @@ function removeHostEntry(id: string) {
 // Workbench tabs
 const workbenchTabs = computed<DkTabItem[]>(() => [
   { id: 'basic', label: tXray('tabBasic'), icon: 'sliders' },
-  { id: 'dns', label: tXray('tabDns'), icon: 'globe', badge: dnsEnabled.value ? 'ON' : undefined },
+  { id: 'dns', label: tXray('tabDns'), icon: 'globe', badge: dnsEnabled.value ? t('system.common.enabled') : undefined },
   { id: 'json', label: tXray('tabJson'), icon: 'code' },
 ])
 
@@ -387,7 +387,7 @@ const sliceTabs = computed<DkTabItem[]>(() => [
   { id: 'inbounds', label: tXray('sliceInbounds'), icon: 'cable', badge: inboundsCount.value || undefined },
   { id: 'outbounds', label: tXray('sliceOutbounds'), icon: 'waypoints', badge: outboundsCount.value || undefined },
   { id: 'routing', label: tXray('sliceRouting'), icon: 'git-branch', badge: rulesCount.value || undefined },
-  { id: 'dns', label: tXray('sliceDns'), icon: 'globe', badge: hasDnsSlice.value ? 'ON' : undefined },
+  { id: 'dns', label: tXray('sliceDns'), icon: 'globe', badge: hasDnsSlice.value ? t('system.common.enabled') : undefined },
 ])
 
 const slicedData = computed<unknown>(() => {

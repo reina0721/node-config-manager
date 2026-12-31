@@ -7,12 +7,14 @@ import {
   DkCopyable,
   DkDialog,
   DkEmptyState,
+  DkQrCode,
   DkSelect,
   DkSpinner,
   useToast,
   type DkSelectOption,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   fetchProxyAccess,
   fetchShareLinks,
@@ -42,11 +44,14 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useConsoleI18n()
+const router = useRouter()
 const toast = useToast()
 
 const selectedDeviceId = ref<string>('')
 const loading = ref(false)
+const loadFailed = ref(false)
 const response = ref<ShareLinksResponse | null>(null)
+let requestSeq = 0
 
 const proxyAccessQuery = useScopedQuery({
   queryKey: ['nodectl', 'proxy-access'],
@@ -77,32 +82,50 @@ const deviceOptions = computed<DkSelectOption[]>(() => {
 })
 
 async function loadLinks() {
-  if (!props.open) return
+  const seq = ++requestSeq
+  if (!props.open) {
+    loading.value = false
+    return
+  }
   loading.value = true
+  loadFailed.value = false
   try {
-    response.value = await fetchShareLinks({
+    const res = await fetchShareLinks({
       host_ids: props.hostIds.length ? [...props.hostIds] : [],
       inbounds: props.inbounds.length ? [...props.inbounds] : [],
       group_id: props.groupId || null,
       device_id: selectedDeviceId.value || null,
-      include_qr: true,
+      include_qr: false,
     })
+    if (seq !== requestSeq || !props.open) return
+    response.value = res
   } catch (err) {
+    if (seq !== requestSeq || !props.open) return
     reportApiErrorToast(err)
+    loadFailed.value = true
     response.value = null
   } finally {
-    loading.value = false
+    if (seq === requestSeq) {
+      loading.value = false
+    }
   }
 }
 
 watch(
-  () => [props.open, props.hostIds.join(','), props.inbounds.join(','), props.groupId ?? '', props.initialDeviceId ?? ''],
+  () => [props.open, props.hostIds.join(','), props.inbounds.join(','), props.groupId ?? '', props.initialDeviceId ?? ''] as const,
   ([isOpen]) => {
     if (isOpen) {
-      selectedDeviceId.value = props.initialDeviceId ?? ''
-      void loadLinks()
+      const nextDevice = props.initialDeviceId ?? ''
+      if (selectedDeviceId.value !== nextDevice) {
+        selectedDeviceId.value = nextDevice
+      } else {
+        void loadLinks()
+      }
     } else {
+      requestSeq += 1
       response.value = null
+      loadFailed.value = false
+      loading.value = false
     }
   },
   { immediate: true },
@@ -113,6 +136,12 @@ watch(selectedDeviceId, () => {
     void loadLinks()
   }
 })
+
+const emptyDescription = computed(() =>
+  props.inbounds.length > 0
+    ? t('access.shareLinks.emptyInboundHint')
+    : t('access.shareLinks.emptyHostHint'),
+)
 
 async function copyBundle() {
   const bundle = response.value?.bundle_base64
@@ -125,8 +154,12 @@ async function copyBundle() {
   }
 }
 
-function qrDataUrl(svg: string): string {
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
+function goToHosts() {
+  emit('update:open', false)
+  const target = props.inbounds.length === 1
+    ? `/access/hosts?inbound=${encodeURIComponent(props.inbounds[0]!)}`
+    : '/access/hosts'
+  void router.push(target)
 }
 </script>
 
@@ -165,6 +198,22 @@ function qrDataUrl(svg: string): string {
     </div>
 
     <div v-else-if="response && response.links.length > 0" class="nc-share-grid">
+      <div v-if="response.subscription_url" class="nc-share-card nc-share-card--sub">
+        <div class="nc-share-card__header">
+          <strong class="nc-share-card__remark">{{ t('access.shareLinks.subscriptionUrlLabel') }}</strong>
+        </div>
+        <div class="nc-share-card__body">
+          <DkQrCode
+            :value="response.subscription_url"
+            :size="112"
+            :label="t('access.shareLinks.subscriptionUrlLabel')"
+          />
+          <div class="nc-share-card__meta">
+            <DkCopyable :value="response.subscription_url" mono />
+          </div>
+        </div>
+      </div>
+
       <div v-for="(item, idx) in response.links" :key="`${item.remark}-${item.address}-${idx}`" class="nc-share-card">
         <div class="nc-share-card__header">
           <strong class="nc-share-card__remark">{{ item.remark }}</strong>
@@ -175,13 +224,10 @@ function qrDataUrl(svg: string): string {
           </div>
         </div>
         <div class="nc-share-card__body">
-          <img
-            v-if="item.qr_svg"
-            :src="qrDataUrl(item.qr_svg)"
-            :alt="t('access.shareLinks.qrAlt', { remark: item.remark })"
-            class="nc-qr-img"
-            width="160"
-            height="160"
+          <DkQrCode
+            :value="item.uri"
+            :size="152"
+            :label="t('access.shareLinks.qrAlt', { remark: item.remark })"
           />
           <div class="nc-share-card__meta">
             <code class="nc-share-card__addr">{{ item.address }}:{{ item.port }}</code>
@@ -195,8 +241,17 @@ function qrDataUrl(svg: string): string {
       v-else
       icon="link"
       :title="t('access.shareLinks.emptyTitle')"
-      :description="t('access.shareLinks.emptyDesc')"
-    />
+      :description="emptyDescription"
+    >
+      <div class="nc-empty-actions">
+        <DkButton v-if="loadFailed" variant="tonal" size="sm" icon="refresh-cw" @click="loadLinks">
+          {{ t('access.shareLinks.retryAction') }}
+        </DkButton>
+        <DkButton variant="filled" size="sm" icon="globe" @click="goToHosts">
+          {{ t('access.shareLinks.openHostsAction') }}
+        </DkButton>
+      </div>
+    </DkEmptyState>
 
     <template #footer>
       <DkButton variant="text" @click="emit('update:open', false)">
@@ -263,13 +318,11 @@ function qrDataUrl(svg: string): string {
   gap: 14px;
   flex-wrap: wrap;
 }
-.nc-qr-img {
-  width: 152px;
-  height: 152px;
-  border-radius: var(--dk-radius-sm);
-  background: #ffffff;
-  padding: 6px;
-  flex-shrink: 0;
+.nc-empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
 .nc-share-card__meta {
   display: flex;

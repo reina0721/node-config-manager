@@ -24,8 +24,10 @@ const toast = useToast()
 const queryClient = useQueryClient()
 const jobTracker = useJobTracker()
 
-const restartTarget = ref<string | null>(null)
-const restarting = ref(false)
+type ServiceActionKind = 'start' | 'stop' | 'reload' | 'restart'
+
+const pendingAction = ref<{ service: string; operation: ServiceActionKind } | null>(null)
+const actionBusy = ref(false)
 const logUnit = ref<string | null>(null)
 
 const query = useScopedQuery({
@@ -100,20 +102,59 @@ function serviceDescription(svc: { active_state: string; sub_state?: string | nu
   return t('operations.services.unitSubMeta', { sub: serviceSubStateLabel(svc.sub_state ?? ''), enabled: enabledText })
 }
 
-async function confirmRestart() {
-  if (!restartTarget.value) return
-  const name = restartTarget.value
-  restarting.value = true
+const actionDialogMeta = computed(() => {
+  const act = pendingAction.value
+  if (!act) return { title: '', desc: '', confirmLabel: '' }
+  if (act.operation === 'start') {
+    return {
+      title: t('operations.services.startDialogTitle'),
+      desc: t('operations.services.startDialogDesc', { name: act.service }),
+      confirmLabel: t('operations.services.startAction'),
+    }
+  }
+  if (act.operation === 'stop') {
+    return {
+      title: t('operations.services.stopDialogTitle'),
+      desc: t('operations.services.stopDialogDesc', { name: act.service }),
+      confirmLabel: t('operations.services.stopAction'),
+    }
+  }
+  if (act.operation === 'reload') {
+    return {
+      title: t('operations.services.reloadDialogTitle'),
+      desc: t('operations.services.reloadDialogDesc', { name: act.service }),
+      confirmLabel: t('operations.services.reloadAction'),
+    }
+  }
+  return {
+    title: t('operations.services.restartDialogTitle'),
+    desc: t('operations.services.restartDialogDesc', { name: act.service }),
+    confirmLabel: t('operations.services.restartAction'),
+  }
+})
+
+async function confirmServiceAction() {
+  if (!pendingAction.value) return
+  const { service: name, operation } = pendingAction.value
+  actionBusy.value = true
   try {
-    const task = await runOperation({ operation: 'restart', service: name, confirm: name })
-    restartTarget.value = null
+    const task = await runOperation({ operation, service: name, confirm: name })
+    pendingAction.value = null
     void jobTracker.pollJob(task.job)
-    toast.success(t('operations.services.restartSubmitted', { name }))
+    const toastKey =
+      operation === 'start'
+        ? 'operations.services.startSubmitted'
+        : operation === 'stop'
+          ? 'operations.services.stopSubmitted'
+          : operation === 'reload'
+            ? 'operations.services.reloadSubmitted'
+            : 'operations.services.restartSubmitted'
+    toast.success(t(toastKey, { name }))
     await queryClient.invalidateQueries({ queryKey: ['nodectl', 'services'] })
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
-    restarting.value = false
+    actionBusy.value = false
   }
 }
 </script>
@@ -162,12 +203,39 @@ async function confirmRestart() {
                 {{ t('operations.services.logsAction') }}
               </DkButton>
               <DkButton
+                v-if="!svc.active"
+                variant="tonal"
+                size="sm"
+                icon="play"
+                @click="pendingAction = { service: svc.name, operation: 'start' }"
+              >
+                {{ t('operations.services.startAction') }}
+              </DkButton>
+              <DkButton
+                v-if="svc.active"
+                variant="text"
+                size="sm"
+                icon="refresh-cw"
+                @click="pendingAction = { service: svc.name, operation: 'reload' }"
+              >
+                {{ t('operations.services.reloadAction') }}
+              </DkButton>
+              <DkButton
                 variant="tonal"
                 size="sm"
                 icon="rotate-cw"
-                @click="restartTarget = svc.name"
+                @click="pendingAction = { service: svc.name, operation: 'restart' }"
               >
                 {{ t('operations.services.restartAction') }}
+              </DkButton>
+              <DkButton
+                v-if="svc.active"
+                variant="text"
+                size="sm"
+                icon="square"
+                @click="pendingAction = { service: svc.name, operation: 'stop' }"
+              >
+                {{ t('operations.services.stopAction') }}
               </DkButton>
             </div>
           </DkTonalRow>
@@ -183,16 +251,16 @@ async function confirmRestart() {
     </DkAsyncBoundary>
 
     <DkConfirmDangerDialog
-      :open="Boolean(restartTarget)"
-      :title="t('operations.services.restartDialogTitle')"
-      :description="t('operations.services.restartDialogDesc', { name: restartTarget ?? '' })"
-      :confirm-keyword="restartTarget ?? 'restart'"
+      :open="Boolean(pendingAction)"
+      :title="actionDialogMeta.title"
+      :description="actionDialogMeta.desc"
+      :confirm-keyword="pendingAction?.service ?? 'confirm'"
       :require-reason="false"
-      :confirm-label="t('operations.services.restartAction')"
+      :confirm-label="actionDialogMeta.confirmLabel"
       :cancel-label="t('operations.common.cancel')"
-      :loading="restarting"
-      @update:open="v => { if (!v) restartTarget = null }"
-      @confirm="confirmRestart"
+      :loading="actionBusy"
+      @update:open="v => { if (!v) pendingAction = null }"
+      @confirm="confirmServiceAction"
     />
 
     <DkDrawer

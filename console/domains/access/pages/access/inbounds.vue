@@ -5,24 +5,31 @@ import {
   DkActionMenu,
   DkAsyncBoundary,
   DkBadge,
+  DkBatchTaskBar,
   DkButton,
   DkConfirmDangerDialog,
   DkDataTable,
+  DkField,
   DkIcon,
   DkIconButton,
   DkPopover,
+  DkSelect,
   DkSettingGroup,
+  DkStickyActionBar,
   DkSwitch,
   DkTonalRow,
   DkTrafficPill,
   DkWorkPage,
   useToast,
+  type DkBatchTaskSummary,
+  type DkSelectOption,
   type DkTableColumn,
 } from '~/ui'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   fetchProxyAccess,
+  type CatalogueEdit,
   type Host,
   type Inbound,
   type Security,
@@ -72,6 +79,14 @@ const shareInbounds = ref<string[]>([])
 const shareHostIds = ref<string[]>([])
 const deleteTarget = ref<{ id: string; inbound: Inbound } | null>(null)
 const expandedIds = ref<string[]>([])
+
+// Search, filter & multi-select batch actions state
+const search = ref('')
+const protocolFilter = ref('')
+const statusFilter = ref('')
+const selectedRowIds = ref<string[]>([])
+const batchDeleteOpen = ref(false)
+const batchTask = ref<DkBatchTaskSummary | null>(null)
 
 interface MountedHostEntry {
   id: string
@@ -225,10 +240,86 @@ const parentRows = computed<UnifiedInboundTableRow[]>(() => {
   })
 })
 
+const parentRowMap = computed(() => {
+  const map = new Map<string, UnifiedInboundTableRow>()
+  for (const row of parentRows.value) {
+    map.set(row.rowId, row)
+  }
+  return map
+})
+
+watch(parentRows, () => {
+  const valid = selectedRowIds.value.filter(id => parentRowMap.value.has(id))
+  if (valid.length !== selectedRowIds.value.length) {
+    selectedRowIds.value = valid
+  }
+})
+
+const selectedParentRows = computed<UnifiedInboundTableRow[]>(() =>
+  selectedRowIds.value
+    .map(id => parentRowMap.value.get(id))
+    .filter((row): row is UnifiedInboundTableRow => Boolean(row)),
+)
+
+function onUpdateSelectedRowIds(keys: string[]) {
+  selectedRowIds.value = keys.filter(id => parentRowMap.value.has(id))
+}
+
+function clearSelection() {
+  selectedRowIds.value = []
+}
+
+const protocolFilterOptions = computed<DkSelectOption[]>(() => {
+  const seen = new Set<string>()
+  const opts: DkSelectOption[] = [{ value: '', label: t('access.inbounds.filterProtocol') }]
+  for (const row of parentRows.value) {
+    if (seen.has(row.protocol)) continue
+    seen.add(row.protocol)
+    opts.push({ value: row.protocol, label: row.protocol.toUpperCase() })
+  }
+  return opts
+})
+
+const statusFilterOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('access.inbounds.filterStatus') },
+  { value: 'enabled', label: t('access.common.enabled') },
+  { value: 'disabled', label: t('access.common.disabled') },
+])
+
+const hasFilters = computed(() => Boolean(search.value.trim() || protocolFilter.value || statusFilter.value))
+
+function clearFilters() {
+  search.value = ''
+  protocolFilter.value = ''
+  statusFilter.value = ''
+}
+
+const filteredParentRows = computed<UnifiedInboundTableRow[]>(() => {
+  const q = search.value.trim().toLowerCase()
+  return parentRows.value.filter((row) => {
+    if (protocolFilter.value && row.protocol !== protocolFilter.value) return false
+    if (statusFilter.value === 'enabled' && !row.enabled) return false
+    if (statusFilter.value === 'disabled' && row.enabled) return false
+    if (!q) return true
+    const haystack = [
+      row.remark,
+      row.protocol,
+      row.transport,
+      row.listener,
+      row.endpointLabel,
+      row.inbound.tag ?? '',
+      ...row.mountedHosts.map(h => `${h.host.remark} ${h.host.sni ?? ''}`),
+    ]
+      .join(' ')
+      .toLowerCase()
+    return haystack.includes(q)
+  })
+})
+
 const tableRows = computed<UnifiedInboundTableRow[]>(() => {
   const expanded = new Set(expandedIds.value)
   const out: UnifiedInboundTableRow[] = []
-  for (const parent of parentRows.value) {
+  for (const parent of filteredParentRows.value) {
     out.push(parent)
     if (expanded.has(parent.id) && parent.mountedHosts.length > 0) {
       for (const hEntry of parent.mountedHosts) {
@@ -244,14 +335,14 @@ const tableRows = computed<UnifiedInboundTableRow[]>(() => {
   return out
 })
 
-// Clean 1280px/1440px-safe column budget so remark never clips and traffic pill has breathing room
+// Clean 1280px/1440px-safe column budget (total <= 744px with checkbox -> zero horizontal overflow)
 const columns = computed<DkTableColumn<UnifiedInboundTableRow>[]>(() => [
   { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '56px' },
-  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '180px' },
+  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '168px' },
   { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '132px' },
   { key: 'clients', label: t('access.inbounds.colClients'), width: '84px' },
   { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '150px' },
-  { key: 'actions', label: t('access.inbounds.colActions'), width: '96px', align: 'right' },
+  { key: 'actions', label: t('access.inbounds.colActions'), width: '92px', align: 'right' },
 ])
 
 function isExpanded(inboundId: string): boolean {
@@ -318,10 +409,135 @@ function openShareInbound(inboundId: string) {
   shareOpen.value = true
 }
 
+function openBatchShareInbounds() {
+  if (selectedParentRows.value.length === 0) return
+  shareHostIds.value = []
+  shareInbounds.value = selectedParentRows.value.map(r => r.id)
+  shareOpen.value = true
+}
+
 function openShareHost(entry: MountedHostEntry) {
   shareInbounds.value = []
   shareHostIds.value = [entry.id]
   shareOpen.value = true
+}
+
+function listenerShortLabel(lis: string): string {
+  if (lis === 'shared-https') return t('access.inbounds.listenerShortSharedHttps')
+  if (lis === 'fallback') return t('access.inbounds.listenerShortFallback')
+  if (lis === 'namespace') return t('access.inbounds.listenerShortNamespace')
+  return t('access.inbounds.listenerShortDedicated')
+}
+
+async function onBatchSetEnabled(nextEnabled: boolean) {
+  if (!overview.value || selectedParentRows.value.length === 0) return
+  const targets = [...selectedParentRows.value]
+  const edits: CatalogueEdit[] = targets.map(row => ({
+    kind: 'inbound',
+    id: row.id,
+    value: { ...row.inbound, enabled: nextEnabled },
+  }))
+  const taskId = `inbounds-batch-${nextEnabled ? 'enable' : 'disable'}-${Date.now()}`
+  const taskLabel = nextEnabled
+    ? t('access.inbounds.batchEnableTaskLabel', { count: edits.length })
+    : t('access.inbounds.batchDisableTaskLabel', { count: edits.length })
+  batchTask.value = {
+    id: taskId,
+    label: taskLabel,
+    total: edits.length,
+    succeeded: 0,
+    failed: 0,
+    status: 'running',
+  }
+  busy.value = true
+  try {
+    await commitEdits(edits, { baseRevision: overview.value.revision })
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: edits.length,
+      failed: 0,
+      status: 'completed',
+    }
+    selectedRowIds.value = []
+    toast.success(
+      nextEnabled
+        ? t('access.inbounds.batchEnabledToast', { count: edits.length })
+        : t('access.inbounds.batchDisabledToast', { count: edits.length }),
+    )
+  } catch (err) {
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: 0,
+      failed: edits.length,
+      status: 'completed',
+    }
+    reportApiErrorToast(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+function requestBatchDelete() {
+  if (selectedParentRows.value.length === 0) return
+  const blockedCount = selectedParentRows.value.filter(
+    row => row.mountedHosts.length + row.groupCount + row.ruleCount + row.fallbackChildCount > 0,
+  ).length
+  if (blockedCount > 0) {
+    toast.warning(t('access.inbounds.batchDeleteBlockedRef', { count: blockedCount }))
+    return
+  }
+  batchDeleteOpen.value = true
+}
+
+async function onConfirmBatchDelete() {
+  if (!overview.value || selectedParentRows.value.length === 0) return
+  const targets = [...selectedParentRows.value]
+  const edits: CatalogueEdit[] = targets.map(row => ({
+    kind: 'inbound',
+    id: row.id,
+    value: null,
+  }))
+  const taskId = `inbounds-batch-delete-${Date.now()}`
+  const taskLabel = t('access.inbounds.batchDeleteTaskLabel', { count: edits.length })
+  batchTask.value = {
+    id: taskId,
+    label: taskLabel,
+    total: edits.length,
+    succeeded: 0,
+    failed: 0,
+    status: 'running',
+  }
+  busy.value = true
+  try {
+    await commitEdits(edits, { baseRevision: overview.value.revision })
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: edits.length,
+      failed: 0,
+      status: 'completed',
+    }
+    batchDeleteOpen.value = false
+    selectedRowIds.value = []
+    toast.success(t('access.inbounds.batchDeletedToast', { count: edits.length }))
+  } catch (err) {
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: 0,
+      failed: edits.length,
+      status: 'completed',
+    }
+    reportApiErrorToast(err)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function refreshAll() {
@@ -428,15 +644,39 @@ function securityLabel(sec: Security): string {
       show-progress
       @retry="refreshAll"
     >
+      <div v-if="overview" class="nc-filter-toolbar">
+        <DkField
+          v-model="search"
+          type="search"
+          class="nc-filter-toolbar__search"
+          :placeholder="t('access.inbounds.searchPlaceholder')"
+          :aria-label="t('access.inbounds.searchPlaceholder')"
+        />
+        <div class="nc-filter-toolbar__controls">
+          <DkSelect v-model="protocolFilter" :options="protocolFilterOptions" />
+          <DkSelect v-model="statusFilter" :options="statusFilterOptions" />
+        </div>
+        <DkButton v-if="hasFilters" variant="text" size="sm" icon="rotate-ccw" @click="clearFilters">
+          {{ t('access.common.resetFilters') }}
+        </DkButton>
+      </div>
+
       <DkDataTable
         v-if="overview"
         :rows="tableRows"
         :columns="columns"
         row-key="rowId"
+        selectable
+        :selected-keys="selectedRowIds"
+        :select-all-label="t('access.inbounds.selectAllLabel')"
+        :select-row-label="t('access.inbounds.selectRowLabel')"
         :row-height="66"
         :loading="overviewQuery.isFetching.value"
+        :filtered="hasFilters"
         :empty-title="t('access.inbounds.emptyManagedTitle')"
         :empty-description="t('access.inbounds.emptyManagedDesc')"
+        @update:selected-keys="onUpdateSelectedRowIds"
+        @clear-filters="clearFilters"
       >
         <template #cell-enabled="{ row }">
           <DkSwitch
@@ -478,10 +718,10 @@ function securityLabel(sec: Security): string {
                   {{ t('access.inbounds.hostsCount', { count: row.mountedHosts.length }) }}
                 </DkBadge>
                 <span
-                  class="nc-muted"
-                  :title="`${row.transport} · ${row.listener}${row.inbound.tag ? ` · ${row.inbound.tag}` : ''}`"
+                  class="nc-muted nc-ellipsis"
+                  :title="`${row.transport} · ${listenerShortLabel(row.listener)}${row.inbound.tag ? ` · ${row.inbound.tag}` : ''}`"
                 >
-                  {{ row.transport }} · {{ row.listener }}
+                  {{ row.transport }} · {{ listenerShortLabel(row.listener) }}
                 </span>
               </div>
             </div>
@@ -646,7 +886,64 @@ function securityLabel(sec: Security): string {
           <DkBadge tone="info" size="sm">{{ t('access.inbounds.pqSafeBadge') }}</DkBadge>
         </DkTonalRow>
       </DkSettingGroup>
+      <DkStickyActionBar
+        :visible="selectedParentRows.length > 0"
+        :summary="t('access.inbounds.batchSelectedSummary', { count: selectedParentRows.length })"
+      >
+        <template #actions>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="link"
+            :disabled="busy"
+            @click="openBatchShareInbounds"
+          >
+            {{ t('access.inbounds.batchShareAction') }}
+          </DkButton>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="check"
+            :disabled="busy"
+            @click="onBatchSetEnabled(true)"
+          >
+            {{ t('access.inbounds.batchEnableAction') }}
+          </DkButton>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="pause"
+            :disabled="busy"
+            @click="onBatchSetEnabled(false)"
+          >
+            {{ t('access.inbounds.batchDisableAction') }}
+          </DkButton>
+          <DkButton
+            variant="danger"
+            size="sm"
+            icon="trash"
+            :disabled="busy"
+            @click="requestBatchDelete"
+          >
+            {{ t('access.inbounds.batchDeleteAction') }}
+          </DkButton>
+          <DkButton
+            variant="text"
+            size="sm"
+            :disabled="busy"
+            @click="clearSelection"
+          >
+            {{ t('access.inbounds.batchClearSelection') }}
+          </DkButton>
+        </template>
+      </DkStickyActionBar>
     </DkAsyncBoundary>
+
+    <DkBatchTaskBar
+      :task="batchTask"
+      :dismiss-label="t('access.common.close')"
+      @dismiss="batchTask = null"
+    />
 
     <InboundEditorDrawer
       v-if="overview"
@@ -678,16 +975,52 @@ function securityLabel(sec: Security): string {
       @update:open="v => { if (!v) deleteTarget = null }"
       @confirm="onConfirmDelete"
     />
+
+    <DkConfirmDangerDialog
+      :open="batchDeleteOpen"
+      :title="t('access.inbounds.batchDeleteTitle')"
+      :description="t('access.inbounds.batchDeleteDesc', { count: selectedParentRows.length })"
+      confirm-keyword="delete"
+      :require-reason="false"
+      :confirm-label="t('access.inbounds.batchDeleteAction')"
+      :cancel-label="t('access.common.cancel')"
+      :loading="busy"
+      @update:open="v => { batchDeleteOpen = v }"
+      @confirm="onConfirmBatchDelete"
+    />
   </DkWorkPage>
 </template>
 
 <style scoped>
+.nc-filter-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 14px;
+  border-radius: var(--dk-radius-lg);
+  background: var(--dk-surface-card);
+}
+.nc-filter-toolbar__search {
+  flex: 1 1 220px;
+  min-width: min(100%, 11rem);
+  max-width: 340px;
+}
+.nc-filter-toolbar__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
 .nc-remark-cell,
 .nc-subrow-cell {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .nc-subrow-cell {
   padding-inline-start: 18px;

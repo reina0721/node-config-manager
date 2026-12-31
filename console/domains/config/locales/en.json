@@ -274,7 +274,8 @@
         "enabledHint": "{count} enabled",
         "conflictsCount": "Route Conflicts",
         "blockingErrors": "{count} blocking error(s)",
-        "cleanHint": "Zero conflicts"
+        "cleanHint": "Zero conflicts",
+        "templateVersion": "Template v{version}"
       },
       "kind": {
         "primary": "Primary",
@@ -379,7 +380,8 @@
         "testFailToast": "nginx -t failed",
         "testPassTitle": "Configuration Valid (nginx -t passed)",
         "testSkippedTitle": "Validation Skipped (Non-Linux Dev Mode)",
-        "testFailTitle": "Configuration Test Failed"
+        "testFailTitle": "Configuration Test Failed",
+        "testMeta": "{summary} (exit {code}, {ms} ms)"
       },
       "drawer": {
         "createTitle": "New Virtual Host",

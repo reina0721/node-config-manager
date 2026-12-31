@@ -138,6 +138,8 @@ export { default as DkActorBadge } from './components/DkActorBadge.vue'
 export { default as DkBadge } from './components/DkBadge.vue'
 export { default as DkTrafficPill, formatBytesCompact } from './components/DkTrafficPill.vue'
 export { default as DkMediaThumb } from './components/DkMediaThumb.vue'
+export { default as DkQrCode } from './components/DkQrCode.vue'
+export { default as QrCodeSvg } from './components/DkQrCode.vue'
 
 // Layer 10: Managed Overlays & Preview Sanitation
 export { default as DkActionMenu } from './components/DkActionMenu.vue'

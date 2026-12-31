@@ -8,6 +8,7 @@ import {
   DkDialog,
   DkEmptyState,
   DkKeyValue,
+  DkQrCode,
   DkSection,
   DkSelect,
   DkSpinner,
@@ -56,10 +57,6 @@ const deviceOptions = computed<DkSelectOption[]>(() =>
   })),
 )
 
-function qrDataUrl(svg: string): string {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
-}
-
 let requestSeq = 0
 
 async function loadDeviceLinks(deviceId: string) {
@@ -74,7 +71,7 @@ async function loadDeviceLinks(deviceId: string) {
   try {
     const [devRes, shareRes] = await Promise.all([
       fetchDeviceLinks(deviceId),
-      fetchShareLinks({ device_id: deviceId }).catch(() => null),
+      fetchShareLinks({ device_id: deviceId, include_qr: false }).catch(() => null),
     ])
     if (seq !== requestSeq || !props.open || selectedDeviceId.value !== deviceId) return
     linksData.value = devRes.data
@@ -180,8 +177,18 @@ async function copyBundle() {
 
         <template v-else-if="linksData">
           <DkSection :title="t('access.clients.subscriptionUrlsSection')">
-            <DkCopyable :value="linksData.mihomo_weighted_url" mono />
-            <DkCopyable :value="linksData.xray_url" mono />
+            <div class="nc-sub-qr-row">
+              <DkQrCode
+                v-if="linksData.mihomo_weighted_url || linksData.xray_url"
+                :value="linksData.mihomo_weighted_url || linksData.xray_url"
+                :size="112"
+                :label="t('access.clients.subQrLabel')"
+              />
+              <div class="nc-sub-qr-links">
+                <DkCopyable :value="linksData.mihomo_weighted_url" mono />
+                <DkCopyable :value="linksData.xray_url" mono />
+              </div>
+            </div>
           </DkSection>
 
           <DkSection :title="t('access.clients.directUriQrSection')">
@@ -200,13 +207,10 @@ async function copyBundle() {
                   :key="`${item.remark}-${item.address}-${idx}`"
                   class="nc-qr-card"
                 >
-                  <img
-                    v-if="item.qr_svg"
-                    :src="qrDataUrl(item.qr_svg)"
-                    :alt="t('access.shareLinks.qrAlt', { remark: item.remark })"
-                    class="nc-qr-img"
-                    width="128"
-                    height="128"
+                  <DkQrCode
+                    :value="item.uri"
+                    :size="128"
+                    :label="t('access.shareLinks.qrAlt', { remark: item.remark })"
                   />
                   <div class="nc-qr-meta">
                     <div class="nc-inline-row">
@@ -292,11 +296,18 @@ async function copyBundle() {
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--dk-surface-card);
 }
-.nc-qr-img {
-  border-radius: var(--dk-radius-sm);
-  background: #ffffff;
-  padding: 4px;
-  flex-shrink: 0;
+.nc-sub-qr-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.nc-sub-qr-links {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 240px;
+  min-width: 0;
 }
 .nc-qr-meta {
   display: flex;
