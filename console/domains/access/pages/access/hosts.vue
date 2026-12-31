@@ -76,6 +76,8 @@ interface HostRow extends Record<string, unknown> {
   id: string
   host: Host
   inboundLabel: string
+  inboundPort: number
+  primaryEndpoint: string
   effectiveSecurity: Security
   swrrSharePct: number
 }
@@ -87,17 +89,47 @@ const subSortModeOptions = computed<DkSelectOption[]>(() => [
   { value: 'inbound-grouped', label: t('access.hosts.sortModeInboundGrouped') },
 ])
 
-function resolveInboundMeta(inboundRef: string): { label: string; security: Security } {
+function resolveInboundMeta(inboundRef: string): { label: string; security: Security; port: number } {
   const ov = overview.value
-  if (!ov) return { label: inboundRef, security: 'tls' }
+  if (!ov) return { label: inboundRef, security: 'none', port: 0 }
   const custom = ov.catalogue.inbounds[inboundRef]
   if (custom) {
+    const cap = capabilities.value?.combinations.find(
+      c => c.protocol === custom.protocol
+        && (!custom.transport || c.transport === custom.transport)
+        && (!custom.listener || c.listener === custom.listener),
+    )
+    const sec: Security = custom.security
+      ?? cap?.security
+      ?? (custom.listener === 'shared-https' ? 'tls' : 'none')
+    const port = custom.listener === 'shared-https' ? 443 : (custom.port || 0)
     return {
       label: custom.remark,
-      security: custom.security ?? 'tls',
+      security: sec,
+      port,
     }
   }
-  return { label: inboundRef, security: 'tls' }
+  return { label: inboundRef, security: 'none', port: 0 }
+}
+
+function formatEndpoint(addr: string | undefined, hostPort: number, inboundPort: number): string {
+  if (!addr) return '-'
+  const trimmed = addr.trim()
+  if (!trimmed) return '-'
+  const effectivePort = hostPort > 0 ? hostPort : inboundPort
+  if (/^\[[^\]]+\]:\d+$/.test(trimmed)) return trimmed
+  if (/^\[[^\]]+\]$/.test(trimmed)) {
+    return effectivePort > 0 ? `${trimmed}:${effectivePort}` : trimmed
+  }
+  const firstColon = trimmed.indexOf(':')
+  const lastColon = trimmed.lastIndexOf(':')
+  if (firstColon !== -1 && firstColon !== lastColon) {
+    return effectivePort > 0 ? `[${trimmed}]:${effectivePort}` : trimmed
+  }
+  if (firstColon !== -1) {
+    return trimmed
+  }
+  return effectivePort > 0 ? `${trimmed}:${effectivePort}` : trimmed
 }
 
 function resolveEffectiveSecurity(host: Host, inboundSec: Security): Security {
@@ -119,6 +151,8 @@ const allRows = computed<HostRow[]>(() => {
         id,
         host,
         inboundLabel: meta.label,
+        inboundPort: meta.port,
+        primaryEndpoint: formatEndpoint(host.addresses[0], host.port ?? 0, meta.port),
         effectiveSecurity: resolveEffectiveSecurity(host, meta.security),
         swrrSharePct: share,
       }
@@ -208,14 +242,14 @@ function clearFilters() {
   statusFilter.value = ''
 }
 
-// Clean column layout with crisp single-row order controls and unclipped stack badges
+// Crisp 3x-ui aligned columns sized so Enabled & Actions are never clipped at 1015px–1440px
 const columns = computed<DkTableColumn<HostRow>[]>(() => [
-  { key: 'order', label: t('access.hosts.colOrder'), width: '108px' },
-  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '124px' },
-  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '168px' },
-  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '196px' },
-  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '60px', align: 'center' },
-  { key: 'actions', label: t('access.hosts.colActions'), width: '148px', align: 'right', sticky: 'none' },
+  { key: 'order', label: t('access.hosts.colOrder'), width: '86px' },
+  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '108px' },
+  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '148px' },
+  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '154px' },
+  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '54px', align: 'center' },
+  { key: 'actions', label: t('access.hosts.colActions'), width: '132px', align: 'right', sticky: 'right' },
 ])
 
 function openCreate() {
@@ -590,8 +624,8 @@ function securityLabel(sec: Security): string {
         <template #cell-endpoint="{ row }">
           <div class="nc-stack-cell">
             <div class="nc-inline-row">
-              <code class="nc-mono" :title="`${row.host.addresses[0] ?? '-'}:${row.host.port}`">
-                {{ row.host.addresses[0] ?? '-' }}:{{ row.host.port }}
+              <code class="nc-mono" :title="row.primaryEndpoint">
+                {{ row.primaryEndpoint }}
               </code>
               <DkBadge v-if="row.host.addresses.length > 1" tone="info" size="sm">
                 {{ t('access.hosts.extraAddresses', { count: row.host.addresses.length - 1 }) }}
@@ -636,7 +670,7 @@ function securityLabel(sec: Security): string {
           <div class="nc-action-cell">
             <DkIconButton
               size="sm"
-              icon="link"
+              icon="qr-code"
               :label="t('access.hosts.shareAction')"
               @click.stop="openShare([row.id])"
             />
@@ -648,7 +682,7 @@ function securityLabel(sec: Security): string {
             />
             <DkIconButton
               size="sm"
-              icon="sliders"
+              icon="pencil"
               :label="t('access.common.edit')"
               @click.stop="openEdit(row)"
             />
@@ -781,7 +815,7 @@ function securityLabel(sec: Security): string {
 <style scoped>
 .nc-filter-toolbar {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-width: 0;
@@ -790,49 +824,47 @@ function securityLabel(sec: Security): string {
   background: var(--dk-surface-card);
 }
 .nc-filter-toolbar__search {
-  flex: 1 1 130px;
-  min-width: 110px;
-  max-width: 240px;
+  flex: 1 1 180px;
+  min-width: 150px;
+  max-width: 260px;
 }
 .nc-filter-toolbar__controls {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
 }
 .nc-filter-toolbar__controls > * {
-  min-width: 0;
-  max-width: 136px;
+  flex: 0 1 auto;
+  min-width: 120px;
 }
 .nc-filter-toolbar__right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
   margin-inline-start: auto;
 }
 @media (max-width: 699px) {
-  .nc-filter-toolbar {
-    flex-wrap: wrap;
-  }
   .nc-filter-toolbar__search {
     flex: 1 1 100%;
     max-width: none;
   }
-  .nc-filter-toolbar__controls {
-    flex-wrap: wrap;
+  .nc-filter-toolbar__right {
+    margin-inline-start: 0;
   }
 }
 .nc-order-cell {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   white-space: nowrap;
 }
 .nc-order-num {
-  min-width: 26px;
+  min-width: 24px;
   flex-shrink: 0;
 }
 .nc-order-btns {
