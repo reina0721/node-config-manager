@@ -20,10 +20,18 @@ export type CatalogueCommitResponse = ApiSchemas['CatalogueCommitResponse']
 export type CatalogueEdit = ApiSchemas['CatalogueEdit']
 export type Upstream = ApiSchemas['Upstream']
 export type UpstreamStreamSettings = ApiSchemas['UpstreamStreamSettings']
+export type UpstreamMultiplex = ApiSchemas['UpstreamMultiplex']
+export type UpstreamSockopt = ApiSchemas['UpstreamSockopt']
+export type UpstreamWireguardSettings = ApiSchemas['UpstreamWireguardSettings']
+export type XudpProxyUdp443 = ApiSchemas['XudpProxyUdp443']
 export type OutboundTransport = ApiSchemas['OutboundTransport']
 export type OutboundSecurity = ApiSchemas['OutboundSecurity']
 export type VlessFlow = ApiSchemas['VlessFlow']
 export type XhttpMode = ApiSchemas['XhttpMode']
+export type KeygenKind = ApiSchemas['KeygenKind']
+export type KeygenRequest = ApiSchemas['KeygenRequest']
+export type KeygenResponse = ApiSchemas['KeygenResponse']
+export type CnWarp = ApiSchemas['CnWarp']
 export type Rule = ApiSchemas['Rule']
 export type EgressProtocol = ApiSchemas['EgressProtocol']
 export type Network = ApiSchemas['Network']
@@ -98,6 +106,10 @@ export async function fetchCatalogueOverview(): Promise<CatalogueOverviewRespons
 
 export function commitCatalogue(req: CatalogueCommitRequest): Promise<CatalogueCommitResponse> {
   return useApiClient().post<CatalogueCommitResponse>('/catalogue/commit', req, { injectUnlock: true })
+}
+
+export function generateCatalogueKey(req: KeygenRequest): Promise<KeygenResponse> {
+  return useApiClient().post<KeygenResponse>('/catalogue/keygen', req)
 }
 
 export function testOutbound(req: OutboundTestRequest): Promise<TaskResponse> {

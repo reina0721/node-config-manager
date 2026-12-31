@@ -33,6 +33,7 @@ import UpstreamEditorDrawer from '../../components/UpstreamEditorDrawer.vue'
 import WarpConfigDrawer, { type WarpDrawerMode } from '../../components/WarpConfigDrawer.vue'
 import {
   isPoolProtocol,
+  upstreamBalancerTag,
   upstreamOutboundTag,
   useTrafficCatalogue,
 } from '../../composables/useTrafficCatalogue.ts'
@@ -134,8 +135,15 @@ function countUpstreamReferences(targetId: string): number {
     if (up.members?.includes(targetId)) count += 1
   }
   const expectedTag = upstreamOutboundTag(targetId)
+  const expectedBalancerTag = upstreamBalancerTag(targetId)
   for (const rule of Object.values(rulesMap.value)) {
-    if (rule.outbound === expectedTag || rule.outbound === `upstream-${targetId}` || rule.outbound === targetId) {
+    if (
+      rule.outbound === expectedTag
+      || rule.outbound === `upstream-${targetId}`
+      || rule.outbound === targetId
+      || rule.balancer_tag === expectedBalancerTag
+      || rule.balancer_tag === `balancer-${targetId}`
+    ) {
       count += 1
     }
   }
@@ -164,13 +172,16 @@ const PROTOCOL_LABELS: Record<EgressProtocol, string> = {
   shadowsocks: 'SS',
   'shadowsocks-2022': 'SS-2022',
   hysteria2: 'Hysteria2',
+  wireguard: 'WireGuard',
   'round-robin': 'Round-Robin',
   'least-ping': 'Least-Ping',
 }
 
 function protocolTone(protocol: EgressProtocol): 'primary' | 'info' | 'neutral' {
   if (isPoolProtocol(protocol)) return 'info'
-  if (protocol === 'vless' || protocol === 'hysteria2' || protocol === 'shadowsocks-2022') return 'primary'
+  if (protocol === 'vless' || protocol === 'hysteria2' || protocol === 'shadowsocks-2022' || protocol === 'wireguard') {
+    return 'primary'
+  }
   return 'neutral'
 }
 

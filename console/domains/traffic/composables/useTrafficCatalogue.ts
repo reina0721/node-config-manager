@@ -16,6 +16,10 @@ export function upstreamOutboundTag(id: string): string {
   return `upstream-${id.replace(/-/g, '')}`
 }
 
+export function upstreamBalancerTag(id: string): string {
+  return `balancer-${id.replace(/-/g, '')}`
+}
+
 export function isPoolProtocol(protocol: EgressProtocol): boolean {
   return protocol === 'round-robin' || protocol === 'least-ping'
 }
@@ -25,6 +29,7 @@ export function protocolUsesTls(protocol: EgressProtocol): boolean {
     protocol !== 'socks5'
     && protocol !== 'shadowsocks'
     && protocol !== 'shadowsocks-2022'
+    && protocol !== 'wireguard'
     && !isPoolProtocol(protocol)
   )
 }
@@ -32,7 +37,7 @@ export function protocolUsesTls(protocol: EgressProtocol): boolean {
 export function resolveOutboundName(
   tag: string,
   upstreams: Record<string, Upstream> | undefined,
-): { label: string; kind: 'builtin' | 'upstream'; tone: 'neutral' | 'success' | 'danger' | 'info' | 'primary' } {
+): { label: string; kind: 'builtin' | 'upstream' | 'balancer'; tone: 'neutral' | 'success' | 'danger' | 'info' | 'primary' } {
   if (tag === 'direct') return { label: 'direct', kind: 'builtin', tone: 'success' }
   if (tag === 'block') return { label: 'block', kind: 'builtin', tone: 'danger' }
   if (tag === 'warp') return { label: 'warp', kind: 'builtin', tone: 'info' }
@@ -40,8 +45,15 @@ export function resolveOutboundName(
 
   if (upstreams) {
     for (const [id, up] of Object.entries(upstreams)) {
+      if (tag === upstreamBalancerTag(id) || tag === `balancer-${id}`) {
+        return { label: up.name, kind: 'balancer', tone: 'info' }
+      }
       if (tag === upstreamOutboundTag(id) || tag === `upstream-${id}` || tag === id) {
-        return { label: up.name, kind: 'upstream', tone: 'primary' }
+        return {
+          label: up.name,
+          kind: isPoolProtocol(up.protocol) ? 'balancer' : 'upstream',
+          tone: isPoolProtocol(up.protocol) ? 'info' : 'primary',
+        }
       }
     }
   }

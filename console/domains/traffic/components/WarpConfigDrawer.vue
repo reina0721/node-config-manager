@@ -19,6 +19,7 @@ import {
   applyTrafficNodeConfig,
   fetchTrafficNodeConfig,
   previewTrafficNodeConfig,
+  type CnWarp,
   type ConfigResponse,
 } from '../api/trafficApi.ts'
 
@@ -44,6 +45,7 @@ const saving = ref(false)
 const loadError = ref<string | null>(null)
 const draft = ref<ConfigResponse['config'] | null>(null)
 const baseline = ref<ConfigResponse['config'] | null>(null)
+const cnWarpDefaults = ref<Partial<CnWarp> | null>(null)
 
 const isCnWarp = computed(() => props.mode === 'cn-warp')
 
@@ -76,6 +78,8 @@ async function loadConfig() {
     if (!alive || seq !== requestSeq || !props.open) return
     baseline.value = JSON.parse(JSON.stringify(res.config)) as ConfigResponse['config']
     draft.value = JSON.parse(JSON.stringify(res.config)) as ConfigResponse['config']
+    const caps = res.capabilities as { cn_warp_defaults?: Partial<CnWarp> } | null | undefined
+    cnWarpDefaults.value = caps?.cn_warp_defaults ?? null
   } catch (err) {
     if (!alive || seq !== requestSeq || !props.open) return
     loadError.value = err instanceof Error ? err.message : t('traffic.common.commitFailed')
@@ -96,6 +100,7 @@ watch(
       requestSeq += 1
       draft.value = null
       baseline.value = null
+      cnWarpDefaults.value = null
       loadError.value = null
       loading.value = false
       saving.value = false
@@ -108,14 +113,18 @@ function setCnWarpEnabled(nextEnabled: boolean) {
   if (!draft.value) return
   if (!draft.value.cn_warp) {
     if (!nextEnabled) return
+    const defaults = cnWarpDefaults.value
     draft.value.cn_warp = {
       enabled: true,
-      interface: 'warp-cn',
-      config_file: '/etc/usque-cn/config.json',
-      routing_table: 5271,
-      rule_priority: 15271,
-      socket_mark: 5271,
-      geodata_dir: baseline.value?.cn_warp?.geodata_dir || '/var/lib/nodectl-geodata',
+      interface: defaults?.interface || 'warp-cn',
+      config_file: defaults?.config_file || '/etc/usque-cn/config.json',
+      routing_table: defaults?.routing_table ?? 5271,
+      rule_priority: defaults?.rule_priority ?? 15271,
+      socket_mark: defaults?.socket_mark ?? 5271,
+      geodata_dir:
+        baseline.value?.cn_warp?.geodata_dir
+        || defaults?.geodata_dir
+        || '/var/lib/nodectl-geodata/202612290344',
     }
   } else {
     draft.value.cn_warp.enabled = nextEnabled
@@ -252,6 +261,12 @@ async function onSaveAndApply() {
               type="number"
               @update:model-value="v => { const n = Number(v); if (draft?.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.socket_mark = n }"
             />
+          </DkSettingRow>
+          <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpConfigFileLabel')">
+            <div class="nc-readonly-row">
+              <DkField :model-value="draft.cn_warp.config_file" readonly disabled />
+              <DkBadge tone="neutral" size="sm">{{ t('traffic.egress.warpDrawer.readOnlyBadge') }}</DkBadge>
+            </div>
           </DkSettingRow>
           <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpGeodataLabel')">
             <div class="nc-readonly-row">

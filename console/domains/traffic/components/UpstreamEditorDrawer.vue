@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { reportApiErrorToast } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkBadge,
@@ -18,16 +19,21 @@ import {
   type DkSelectOption,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
-import type {
-  CatalogueCommitResponse,
-  CatalogueEdit,
-  EgressProtocol,
-  OutboundSecurity,
-  OutboundTransport,
-  Upstream,
-  UpstreamStreamSettings,
-  VlessFlow,
-  XhttpMode,
+import {
+  generateCatalogueKey,
+  type CatalogueCommitResponse,
+  type CatalogueEdit,
+  type EgressProtocol,
+  type OutboundSecurity,
+  type OutboundTransport,
+  type Upstream,
+  type UpstreamMultiplex,
+  type UpstreamSockopt,
+  type UpstreamStreamSettings,
+  type UpstreamWireguardSettings,
+  type VlessFlow,
+  type XhttpMode,
+  type XudpProxyUdp443,
 } from '../api/trafficApi.ts'
 import {
   hasNonDefaultStream,
@@ -68,6 +74,7 @@ const SINGLE_PROTOCOLS: ReadonlyArray<{ value: SingleProtocol; label: string }> 
   { value: 'shadowsocks', label: 'Shadowsocks' },
   { value: 'shadowsocks-2022', label: 'Shadowsocks 2022' },
   { value: 'hysteria2', label: 'Hysteria 2' },
+  { value: 'wireguard', label: 'WireGuard' },
 ]
 
 const mode = ref<'single' | 'pool'>('single')
@@ -93,19 +100,55 @@ const streamFingerprint = ref('')
 const streamAlpn = ref('')
 const streamRealityPublicKey = ref('')
 const streamRealityShortId = ref('')
-const streamAllowInsecure = ref(false)
+const streamRealitySpiderX = ref('')
+const streamRealityMldsa65Verify = ref('')
+const streamPinnedCertSha256 = ref('')
+const streamVerifyCertByName = ref('')
+const hadLegacyAllowInsecure = ref(false)
+
+// Multiplex (VLESS / VMess)
+const muxSectionOpen = ref(false)
+const muxEnabled = ref(false)
+const muxConcurrency = ref('')
+const muxXudpConcurrency = ref('')
+const muxXudpProxyUdp443 = ref<'' | XudpProxyUdp443>('')
+
+// Sockopt
+const sockoptSectionOpen = ref(false)
+const sockoptTcpFastOpen = ref(false)
+const sockoptTcpMptcp = ref(false)
+const sockoptMark = ref('')
+const sockoptTcpCongestion = ref('')
+
+// WireGuard settings
+const wgLocalAddresses = ref('')
+const wgPeerPublicKey = ref('')
+const wgAllowedIps = ref('')
+const wgMtu = ref('')
+const wgReserved = ref('')
+const wgKeepAlive = ref('')
+const wgNoKernelTun = ref(true)
 
 const credMode = ref<CredMode>('set')
 const credUuid = ref('')
 const credUsername = ref('')
 const credPassword = ref('')
 const credSecret = ref('')
+const credWgSecretKey = ref('')
+const credWgPsk = ref('')
+const wgGeneratedPublicKey = ref('')
+const wgKeygenBusy = ref(false)
 
 const dryRunResult = ref<CatalogueCommitResponse | null>(null)
 
 const isEditing = computed(() => Boolean(props.editingId))
+const isWireguard = computed(() => mode.value === 'single' && protocol.value === 'wireguard')
+const supportsMultiplex = computed(
+  () => mode.value === 'single' && (protocol.value === 'vless' || protocol.value === 'vmess'),
+)
+
 const usesTls = computed(() => {
-  if (mode.value !== 'single') return false
+  if (mode.value !== 'single' || protocol.value === 'wireguard') return false
   if (streamSecurity.value === 'none') return false
   if (streamSecurity.value === 'tls' || streamSecurity.value === 'reality') return true
   return protocolUsesTls(protocol.value)
@@ -120,6 +163,8 @@ const showFlowField = computed(() => {
     || (!streamSecurity.value && protocolUsesTls(protocol.value))
   return isRaw && isTlsOrReality
 })
+
+const isVisionFlow = computed(() => showFlowField.value && streamFlow.value === 'vision')
 
 const modeOptions = computed<DkSegmentOption[]>(() => [
   { value: 'single', label: t('traffic.egress.drawer.modeSingle') },
@@ -161,13 +206,23 @@ const flowOptions = computed<DkSelectOption[]>(() => [
   { value: 'vision', label: 'xtls-rprx-vision (vision)' },
 ])
 
+const xudpProxyUdp443Options = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('traffic.egress.drawer.streamDefault') },
+  { value: 'reject', label: 'reject' },
+  { value: 'allow', label: 'allow' },
+  { value: 'skip', label: 'skip' },
+])
+
 const protocolOptions = computed<DkSelectOption[]>(() =>
   SINGLE_PROTOCOLS.map(item => ({ value: item.value, label: item.label })),
 )
 
-function storedCredentialKind(proto: EgressProtocol): 'vless' | 'vmess' | 'password' | 'secret' | 'none' {
+function storedCredentialKind(
+  proto: EgressProtocol,
+): 'vless' | 'vmess' | 'password' | 'secret' | 'wireguard' | 'none' {
   if (proto === 'vless') return 'vless'
   if (proto === 'vmess') return 'vmess'
+  if (proto === 'wireguard') return 'wireguard'
   if (proto === 'socks5' || proto === 'socks5-tls' || proto === 'https-connect') return 'password'
   if (isPoolProtocol(proto)) return 'none'
   return 'secret'
@@ -184,8 +239,9 @@ const credModeOptions = computed<DkSegmentOption[]>(() => [
   { value: 'clear', label: t('traffic.egress.drawer.credClear') },
 ])
 
-const credKind = computed<'uuid' | 'password' | 'secret'>(() => {
+const credKind = computed<'uuid' | 'password' | 'secret' | 'wireguard'>(() => {
   if (protocol.value === 'vless' || protocol.value === 'vmess') return 'uuid'
+  if (protocol.value === 'wireguard') return 'wireguard'
   if (protocol.value === 'socks5' || protocol.value === 'socks5-tls' || protocol.value === 'https-connect') {
     return 'password'
   }
@@ -241,8 +297,35 @@ function resetStreamFields() {
   streamAlpn.value = ''
   streamRealityPublicKey.value = ''
   streamRealityShortId.value = ''
-  streamAllowInsecure.value = false
+  streamRealitySpiderX.value = ''
+  streamRealityMldsa65Verify.value = ''
+  streamPinnedCertSha256.value = ''
+  streamVerifyCertByName.value = ''
+  hadLegacyAllowInsecure.value = false
   streamSectionOpen.value = false
+  sockoptTcpFastOpen.value = false
+  sockoptTcpMptcp.value = false
+  sockoptMark.value = ''
+  sockoptTcpCongestion.value = ''
+  sockoptSectionOpen.value = false
+}
+
+function resetMultiplexFields() {
+  muxEnabled.value = false
+  muxConcurrency.value = ''
+  muxXudpConcurrency.value = ''
+  muxXudpProxyUdp443.value = ''
+  muxSectionOpen.value = false
+}
+
+function resetWireguardFields() {
+  wgLocalAddresses.value = ''
+  wgPeerPublicKey.value = ''
+  wgAllowedIps.value = ''
+  wgMtu.value = ''
+  wgReserved.value = ''
+  wgKeepAlive.value = ''
+  wgNoKernelTun.value = true
 }
 
 function hydrateStreamFields(stream: UpstreamStreamSettings | null | undefined) {
@@ -260,7 +343,11 @@ function hydrateStreamFields(stream: UpstreamStreamSettings | null | undefined) 
   streamAlpn.value = (stream.alpn ?? []).join(', ')
   streamRealityPublicKey.value = stream.reality_public_key ?? ''
   streamRealityShortId.value = stream.reality_short_id ?? ''
-  streamAllowInsecure.value = Boolean(stream.allow_insecure)
+  streamRealitySpiderX.value = stream.reality_spider_x ?? ''
+  streamRealityMldsa65Verify.value = stream.reality_mldsa65_verify ?? ''
+  streamPinnedCertSha256.value = stream.pinned_peer_cert_sha256 ?? ''
+  streamVerifyCertByName.value = stream.verify_peer_cert_by_name ?? ''
+  hadLegacyAllowInsecure.value = Boolean(stream.allow_insecure)
   streamSectionOpen.value = Boolean(
     stream.transport
     || stream.security
@@ -272,8 +359,55 @@ function hydrateStreamFields(stream: UpstreamStreamSettings | null | undefined) 
     || (stream.alpn && stream.alpn.length > 0)
     || stream.reality_public_key
     || stream.reality_short_id
+    || stream.reality_spider_x
+    || stream.reality_mldsa65_verify
+    || stream.pinned_peer_cert_sha256
+    || stream.verify_peer_cert_by_name
     || stream.allow_insecure,
   )
+
+  const so = stream.sockopt
+  sockoptTcpFastOpen.value = Boolean(so?.tcp_fast_open)
+  sockoptTcpMptcp.value = Boolean(so?.tcp_mptcp)
+  sockoptMark.value = so?.mark != null ? String(so.mark) : ''
+  sockoptTcpCongestion.value = so?.tcp_congestion ?? ''
+  sockoptSectionOpen.value = Boolean(
+    so?.tcp_fast_open
+    || so?.tcp_mptcp
+    || so?.mark != null
+    || so?.tcp_congestion,
+  )
+}
+
+function hydrateMultiplexFields(mux: UpstreamMultiplex | null | undefined) {
+  if (!mux) {
+    resetMultiplexFields()
+    return
+  }
+  muxEnabled.value = Boolean(mux.enabled)
+  muxConcurrency.value = mux.concurrency != null ? String(mux.concurrency) : ''
+  muxXudpConcurrency.value = mux.xudp_concurrency != null ? String(mux.xudp_concurrency) : ''
+  muxXudpProxyUdp443.value = mux.xudp_proxy_udp443 ?? ''
+  muxSectionOpen.value = Boolean(
+    mux.enabled
+    || mux.concurrency != null
+    || mux.xudp_concurrency != null
+    || mux.xudp_proxy_udp443,
+  )
+}
+
+function hydrateWireguardFields(wg: UpstreamWireguardSettings | null | undefined) {
+  if (!wg) {
+    resetWireguardFields()
+    return
+  }
+  wgLocalAddresses.value = (wg.local_addresses ?? []).join(', ')
+  wgPeerPublicKey.value = wg.peer_public_key ?? ''
+  wgAllowedIps.value = (wg.allowed_ips ?? []).join(', ')
+  wgMtu.value = wg.mtu != null ? String(wg.mtu) : ''
+  wgReserved.value = wg.reserved && wg.reserved.length > 0 ? wg.reserved.join(', ') : ''
+  wgKeepAlive.value = wg.keep_alive != null ? String(wg.keep_alive) : ''
+  wgNoKernelTun.value = wg.no_kernel_tun ?? true
 }
 
 watch(
@@ -286,6 +420,9 @@ watch(
     credUsername.value = ''
     credPassword.value = ''
     credSecret.value = ''
+    credWgSecretKey.value = ''
+    credWgPsk.value = ''
+    wgGeneratedPublicKey.value = ''
 
     const init = props.initialValue
     if (init) {
@@ -302,17 +439,21 @@ watch(
         members.value = [...(init.members ?? [])]
         credMode.value = 'keep'
         resetStreamFields()
+        resetMultiplexFields()
+        resetWireguardFields()
       } else {
         mode.value = 'single'
         poolStrategy.value = 'round-robin'
         protocol.value = init.protocol as SingleProtocol
         address.value = init.address
-        port.value = String(init.port || 443)
+        port.value = String(init.port || (init.protocol === 'wireguard' ? 51820 : 443))
         serverName.value = init.server_name
         via.value = init.via ?? ''
         members.value = []
         credMode.value = props.hasStoredCredential ? 'keep' : 'set'
         hydrateStreamFields(init.stream)
+        hydrateMultiplexFields(init.multiplex)
+        hydrateWireguardFields(init.wireguard)
       }
     } else {
       mode.value = 'single'
@@ -327,6 +468,8 @@ watch(
       members.value = []
       credMode.value = 'set'
       resetStreamFields()
+      resetMultiplexFields()
+      resetWireguardFields()
     }
   },
   { immediate: true },
@@ -341,7 +484,19 @@ watch(protocol, (nextProto) => {
   ) {
     credMode.value = 'set'
   }
+  if (!isEditing.value && nextProto === 'wireguard' && port.value === '443') {
+    port.value = '51820'
+  }
 })
+
+watch(
+  [isVisionFlow, muxEnabled],
+  ([vision, muxOn]) => {
+    if (vision && muxOn) {
+      muxConcurrency.value = '-1'
+    }
+  },
+)
 
 watch(
   [
@@ -360,6 +515,8 @@ watch(
     credUsername,
     credPassword,
     credSecret,
+    credWgSecretKey,
+    credWgPsk,
     streamTransport,
     streamSecurity,
     streamPath,
@@ -370,7 +527,25 @@ watch(
     streamAlpn,
     streamRealityPublicKey,
     streamRealityShortId,
-    streamAllowInsecure,
+    streamRealitySpiderX,
+    streamRealityMldsa65Verify,
+    streamPinnedCertSha256,
+    streamVerifyCertByName,
+    muxEnabled,
+    muxConcurrency,
+    muxXudpConcurrency,
+    muxXudpProxyUdp443,
+    sockoptTcpFastOpen,
+    sockoptTcpMptcp,
+    sockoptMark,
+    sockoptTcpCongestion,
+    wgLocalAddresses,
+    wgPeerPublicKey,
+    wgAllowedIps,
+    wgMtu,
+    wgReserved,
+    wgKeepAlive,
+    wgNoKernelTun,
   ],
   () => {
     dryRunResult.value = null
@@ -391,7 +566,31 @@ function handleQuickImport() {
   if (parsed.name) {
     name.value = parsed.name
   }
-  if (parsed.credential) {
+  if (parsed.protocol === 'socks5' || parsed.protocol === 'socks5-tls' || parsed.protocol === 'https-connect') {
+    if (parsed.username || parsed.password) {
+      credMode.value = 'set'
+      credUsername.value = parsed.username ?? ''
+      credPassword.value = parsed.password ?? ''
+    }
+  } else if (parsed.protocol === 'wireguard') {
+    if (parsed.credential) {
+      credMode.value = 'set'
+      credWgSecretKey.value = parsed.credential
+    }
+    if (parsed.wireguard) {
+      wgLocalAddresses.value = parsed.wireguard.local_addresses.join(', ')
+      wgPeerPublicKey.value = parsed.wireguard.peer_public_key
+      wgAllowedIps.value = parsed.wireguard.allowed_ips.join(', ')
+      wgMtu.value = parsed.wireguard.mtu != null ? String(parsed.wireguard.mtu) : ''
+      wgReserved.value = parsed.wireguard.reserved ? parsed.wireguard.reserved.join(', ') : ''
+      wgKeepAlive.value = parsed.wireguard.keep_alive != null ? String(parsed.wireguard.keep_alive) : ''
+      wgNoKernelTun.value = parsed.wireguard.no_kernel_tun
+      if (parsed.wireguard.pre_shared_key) {
+        credMode.value = 'set'
+        credWgPsk.value = parsed.wireguard.pre_shared_key
+      }
+    }
+  } else if (parsed.credential) {
     credMode.value = 'set'
     if (parsed.protocol === 'vless' || parsed.protocol === 'vmess') {
       credUuid.value = parsed.credential
@@ -399,6 +598,7 @@ function handleQuickImport() {
       credSecret.value = parsed.credential
     }
   }
+
   streamTransport.value = parsed.stream.transport
   streamSecurity.value = parsed.stream.security
   streamPath.value = parsed.stream.path
@@ -409,15 +609,63 @@ function handleQuickImport() {
   streamAlpn.value = parsed.stream.alpn
   streamRealityPublicKey.value = parsed.stream.reality_public_key
   streamRealityShortId.value = parsed.stream.reality_short_id
-  streamAllowInsecure.value = parsed.stream.allow_insecure
-  if (hasNonDefaultStream(parsed.stream)) {
+  streamRealitySpiderX.value = parsed.stream.reality_spider_x
+  streamRealityMldsa65Verify.value = parsed.stream.reality_mldsa65_verify
+  streamPinnedCertSha256.value = parsed.stream.pinned_peer_cert_sha256
+  streamVerifyCertByName.value = parsed.stream.verify_peer_cert_by_name
+  if (parsed.stream.allow_insecure) {
+    hadLegacyAllowInsecure.value = true
+  }
+  if (parsed.protocol !== 'wireguard' && hasNonDefaultStream(parsed.stream)) {
     streamSectionOpen.value = true
   }
   quickImportUri.value = ''
   toast.success(t('traffic.egress.drawer.quickImportSuccess', { protocol: parsed.protocol.toUpperCase() }))
 }
 
+function buildSockopt(): UpstreamSockopt | null {
+  const tcp_fast_open = sockoptTcpFastOpen.value ? true : null
+  const tcp_mptcp = sockoptTcpMptcp.value ? true : null
+  const markRaw = sockoptMark.value.trim()
+  const markNum = markRaw ? Number.parseInt(markRaw, 10) : Number.NaN
+  const mark = markRaw && Number.isFinite(markNum) ? markNum : null
+  const tcp_congestion = sockoptTcpCongestion.value.trim() || null
+
+  if (tcp_fast_open === null && tcp_mptcp === null && mark === null && tcp_congestion === null) {
+    return null
+  }
+  return {
+    tcp_fast_open,
+    tcp_mptcp,
+    mark,
+    tcp_congestion,
+  }
+}
+
 function buildStreamSettings(): UpstreamStreamSettings | null {
+  const sockopt = buildSockopt()
+  if (protocol.value === 'wireguard') {
+    if (!sockopt) return null
+    return {
+      transport: null,
+      security: null,
+      path: null,
+      host: null,
+      xhttp_mode: null,
+      flow: null,
+      fingerprint: null,
+      alpn: null,
+      reality_public_key: null,
+      reality_short_id: null,
+      reality_spider_x: null,
+      reality_mldsa65_verify: null,
+      pinned_peer_cert_sha256: null,
+      verify_peer_cert_by_name: null,
+      allow_insecure: false,
+      sockopt,
+    }
+  }
+
   const transport = streamTransport.value || null
   const security = streamSecurity.value || null
   const path = streamPath.value.trim() || null
@@ -431,7 +679,10 @@ function buildStreamSettings(): UpstreamStreamSettings | null {
   const alpn = alpnList.length > 0 ? alpnList : null
   const reality_public_key = security === 'reality' ? (streamRealityPublicKey.value.trim() || null) : null
   const reality_short_id = security === 'reality' ? (streamRealityShortId.value.trim() || null) : null
-  const allow_insecure = security === 'none' ? false : streamAllowInsecure.value
+  const reality_spider_x = security === 'reality' ? (streamRealitySpiderX.value.trim() || null) : null
+  const reality_mldsa65_verify = security === 'reality' ? (streamRealityMldsa65Verify.value.trim() || null) : null
+  const pinned_peer_cert_sha256 = security === 'none' ? null : (streamPinnedCertSha256.value.trim() || null)
+  const verify_peer_cert_by_name = security === 'none' ? null : (streamVerifyCertByName.value.trim() || null)
 
   const isAllDefault =
     transport === null
@@ -444,7 +695,11 @@ function buildStreamSettings(): UpstreamStreamSettings | null {
     && alpn === null
     && reality_public_key === null
     && reality_short_id === null
-    && !allow_insecure
+    && reality_spider_x === null
+    && reality_mldsa65_verify === null
+    && pinned_peer_cert_sha256 === null
+    && verify_peer_cert_by_name === null
+    && sockopt === null
 
   if (isAllDefault) return null
 
@@ -459,7 +714,94 @@ function buildStreamSettings(): UpstreamStreamSettings | null {
     alpn,
     reality_public_key,
     reality_short_id,
-    allow_insecure,
+    reality_spider_x,
+    reality_mldsa65_verify,
+    pinned_peer_cert_sha256,
+    verify_peer_cert_by_name,
+    allow_insecure: false,
+    sockopt,
+  }
+}
+
+function buildMultiplexSettings(): UpstreamMultiplex | null {
+  if (!supportsMultiplex.value || !muxEnabled.value) return null
+  const concRaw = muxConcurrency.value.trim()
+  const concurrency = isVisionFlow.value
+    ? -1
+    : (concRaw ? Number.parseInt(concRaw, 10) : null)
+  const xudpRaw = muxXudpConcurrency.value.trim()
+  const xudp_concurrency = xudpRaw ? Number.parseInt(xudpRaw, 10) : null
+  const xudp_proxy_udp443 = muxXudpProxyUdp443.value || null
+  return {
+    enabled: true,
+    concurrency: concurrency !== null && Number.isFinite(concurrency) ? concurrency : null,
+    xudp_concurrency: xudp_concurrency !== null && Number.isFinite(xudp_concurrency) ? xudp_concurrency : null,
+    xudp_proxy_udp443,
+  }
+}
+
+function parseListInput(raw: string): string[] {
+  return raw
+    .split(/[\n,]+/)
+    .map(s => s.trim())
+    .filter(Boolean)
+}
+
+function buildWireguardSettings(): { ok: true; value: UpstreamWireguardSettings | null } | { ok: false } {
+  if (protocol.value !== 'wireguard') return { ok: true, value: null }
+
+  const local_addresses = parseListInput(wgLocalAddresses.value)
+  const peer_public_key = wgPeerPublicKey.value.trim()
+  if (local_addresses.length === 0 || !peer_public_key) {
+    toast.warning(t('traffic.egress.drawer.errWgRequired'))
+    return { ok: false }
+  }
+
+  const allowed_ips = parseListInput(wgAllowedIps.value)
+  const mtuRaw = wgMtu.value.trim()
+  let mtu: number | null = null
+  if (mtuRaw) {
+    const parsedMtu = Number.parseInt(mtuRaw, 10)
+    if (!Number.isFinite(parsedMtu) || parsedMtu < 576 || parsedMtu > 9000) {
+      toast.warning(t('traffic.egress.drawer.errWgMtu'))
+      return { ok: false }
+    }
+    mtu = parsedMtu
+  }
+
+  const reservedRaw = wgReserved.value.trim()
+  let reserved: number[] | null = null
+  if (reservedRaw) {
+    const parts = reservedRaw.split(',').map(s => Number.parseInt(s.trim(), 10))
+    if (parts.length !== 3 || parts.some(n => !Number.isFinite(n) || n < 0 || n > 255)) {
+      toast.warning(t('traffic.egress.drawer.errWgReserved'))
+      return { ok: false }
+    }
+    reserved = parts
+  }
+
+  const keepAliveRaw = wgKeepAlive.value.trim()
+  let keep_alive: number | null = null
+  if (keepAliveRaw) {
+    const parsedKa = Number.parseInt(keepAliveRaw, 10)
+    if (!Number.isFinite(parsedKa) || parsedKa < 0 || parsedKa > 65535) {
+      toast.warning(t('traffic.egress.drawer.errWgKeepAlive'))
+      return { ok: false }
+    }
+    keep_alive = parsedKa
+  }
+
+  return {
+    ok: true,
+    value: {
+      local_addresses,
+      peer_public_key,
+      allowed_ips,
+      mtu,
+      reserved,
+      keep_alive,
+      no_kernel_tun: wgNoKernelTun.value,
+    },
   }
 }
 
@@ -481,6 +823,22 @@ function generateSs2022Key() {
 
 function generateRandomUuid() {
   credUuid.value = crypto.randomUUID()
+}
+
+async function generateWireguardKeypair() {
+  wgKeygenBusy.value = true
+  try {
+    const res = await generateCatalogueKey({ kind: 'wireguard' })
+    if (res.private_key) {
+      credWgSecretKey.value = res.private_key
+      wgGeneratedPublicKey.value = res.public_key ?? ''
+      toast.success(t('traffic.egress.drawer.wgKeygenSuccess'))
+    }
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    wgKeygenBusy.value = false
+  }
 }
 
 function buildEditPayload(): CatalogueEdit | null {
@@ -526,6 +884,9 @@ function buildEditPayload(): CatalogueEdit | null {
     return null
   }
 
+  const wgBuilt = buildWireguardSettings()
+  if (!wgBuilt.ok) return null
+
   let credentialPayload: Record<string, unknown> | null = null
   let clearCredential: boolean | null = null
 
@@ -551,6 +912,17 @@ function buildEditPayload(): CatalogueEdit | null {
         }
         credentialPayload = { kind: 'password', username: u, password: p }
       }
+    } else if (credKind.value === 'wireguard') {
+      const sk = credWgSecretKey.value.trim()
+      const psk = credWgPsk.value.trim()
+      if (sk) {
+        credentialPayload = psk
+          ? { kind: 'wireguard', secret_key: sk, pre_shared_key: psk }
+          : { kind: 'wireguard', secret_key: sk }
+      } else if (enabled.value) {
+        toast.warning(t('traffic.egress.drawer.errCredentialRequired'))
+        return null
+      }
     } else {
       const sec = credSecret.value.trim()
       if (sec) {
@@ -563,6 +935,7 @@ function buildEditPayload(): CatalogueEdit | null {
   }
 
   const builtStream = buildStreamSettings()
+  const builtMux = buildMultiplexSettings()
   const upstreamValue: Upstream = {
     name: trimmedName,
     enabled: enabled.value,
@@ -577,6 +950,16 @@ function buildEditPayload(): CatalogueEdit | null {
     upstreamValue.stream = builtStream
   } else if (props.initialValue?.stream) {
     upstreamValue.stream = null
+  }
+  if (builtMux !== null) {
+    upstreamValue.multiplex = builtMux
+  } else if (props.initialValue?.multiplex) {
+    upstreamValue.multiplex = null
+  }
+  if (wgBuilt.value !== null) {
+    upstreamValue.wireguard = wgBuilt.value
+  } else if (props.initialValue?.wireguard) {
+    upstreamValue.wireguard = null
   }
 
   return {
@@ -673,7 +1056,7 @@ async function handleCommit() {
             v-model="port"
             type="number"
             :label="t('traffic.egress.drawer.portLabel')"
-            placeholder="443"
+            :placeholder="isWireguard ? '51820' : '443'"
           />
         </DkGrid>
 
@@ -690,8 +1073,62 @@ async function handleCommit() {
           :options="viaOptions"
         />
 
+        <!-- WIREGUARD SETTINGS SECTION -->
+        <div v-if="isWireguard" class="nc-cred-box">
+          <div class="nc-cred-box__head">
+            <DkText variant="card-title" as="h3">{{ t('traffic.egress.drawer.wgSectionTitle') }}</DkText>
+            <DkBadge tone="info" size="sm">WireGuard</DkBadge>
+          </div>
+
+          <DkField
+            v-model="wgLocalAddresses"
+            :label="t('traffic.egress.drawer.wgLocalAddressesLabel')"
+            placeholder="172.16.0.2/32, 2606:4700:110::2/128"
+          />
+
+          <DkField
+            v-model="wgPeerPublicKey"
+            :label="t('traffic.egress.drawer.wgPeerPublicKeyLabel')"
+            :placeholder="t('traffic.egress.drawer.wgPeerPublicKeyPlaceholder')"
+          />
+
+          <DkField
+            v-model="wgAllowedIps"
+            :label="t('traffic.egress.drawer.wgAllowedIpsLabel')"
+            placeholder="0.0.0.0/0, ::/0"
+          />
+
+          <DkGrid :cols="3" gap="md">
+            <DkField
+              v-model="wgMtu"
+              type="number"
+              :label="t('traffic.egress.drawer.wgMtuLabel')"
+              placeholder="1420"
+            />
+            <DkField
+              v-model="wgReserved"
+              :label="t('traffic.egress.drawer.wgReservedLabel')"
+              placeholder="0, 0, 0"
+            />
+            <DkField
+              v-model="wgKeepAlive"
+              type="number"
+              :label="t('traffic.egress.drawer.wgKeepAliveLabel')"
+              placeholder="25"
+            />
+          </DkGrid>
+
+          <div class="nc-switch-inline">
+            <DkSwitch
+              v-model="wgNoKernelTun"
+              :aria-label="t('traffic.egress.drawer.wgNoKernelTunLabel')"
+            />
+            <DkText variant="body">{{ t('traffic.egress.drawer.wgNoKernelTunLabel') }}</DkText>
+          </div>
+        </div>
+
         <!-- COLLAPSIBLE TRANSPORT & TLS/REALITY SECTION -->
-        <div class="nc-stream-box">
+        <div v-if="!isWireguard" class="nc-stream-box">
           <div class="nc-stream-header">
             <DkButton
               variant="text"
@@ -709,6 +1146,13 @@ async function handleCommit() {
 
           <DkCollapse :open="streamSectionOpen">
             <div class="nc-stream-body">
+              <DkBanner
+                v-if="hadLegacyAllowInsecure"
+                tone="info"
+                :title="t('traffic.egress.drawer.legacyAllowInsecureTitle')"
+                :description="t('traffic.egress.drawer.legacyAllowInsecureDesc')"
+              />
+
               <DkGrid :cols="2" gap="md">
                 <DkSelect
                   :model-value="streamTransport"
@@ -767,27 +1211,158 @@ async function handleCommit() {
                   />
                 </DkGrid>
 
-                <DkGrid v-if="streamSecurity === 'reality'" :cols="2" gap="md">
+                <template v-if="streamSecurity === 'reality'">
+                  <DkGrid :cols="2" gap="md">
+                    <DkField
+                      v-model="streamRealityPublicKey"
+                      :label="t('traffic.egress.drawer.streamRealityPbkLabel')"
+                      placeholder="REALITY Public Key"
+                    />
+                    <DkField
+                      v-model="streamRealityShortId"
+                      :label="t('traffic.egress.drawer.streamRealitySidLabel')"
+                      placeholder="01ab23cd"
+                    />
+                  </DkGrid>
+                  <DkGrid :cols="2" gap="md">
+                    <DkField
+                      v-model="streamRealitySpiderX"
+                      :label="t('traffic.egress.drawer.streamRealitySpxLabel')"
+                      placeholder="/"
+                    />
+                    <DkField
+                      v-model="streamRealityMldsa65Verify"
+                      :label="t('traffic.egress.drawer.streamRealityPqvLabel')"
+                      :placeholder="t('traffic.egress.drawer.streamRealityPqvPlaceholder')"
+                    />
+                  </DkGrid>
+                </template>
+
+                <DkGrid :cols="2" gap="md">
                   <DkField
-                    v-model="streamRealityPublicKey"
-                    :label="t('traffic.egress.drawer.streamRealityPbkLabel')"
-                    placeholder="REALITY Public Key"
+                    v-model="streamPinnedCertSha256"
+                    :label="t('traffic.egress.drawer.streamPinnedCertLabel')"
+                    :placeholder="t('traffic.egress.drawer.streamPinnedCertPlaceholder')"
                   />
                   <DkField
-                    v-model="streamRealityShortId"
-                    :label="t('traffic.egress.drawer.streamRealitySidLabel')"
-                    placeholder="01ab23cd"
+                    v-model="streamVerifyCertByName"
+                    :label="t('traffic.egress.drawer.streamVerifyCertNameLabel')"
+                    :placeholder="t('traffic.egress.drawer.streamVerifyCertNamePlaceholder')"
                   />
                 </DkGrid>
+              </template>
+            </div>
+          </DkCollapse>
+        </div>
 
+        <!-- COLLAPSIBLE MULTIPLEX SECTION (VLESS / VMESS) -->
+        <div v-if="supportsMultiplex" class="nc-stream-box">
+          <div class="nc-stream-header">
+            <DkButton
+              variant="text"
+              size="sm"
+              :icon="muxSectionOpen ? 'chevron-down' : 'chevron-right'"
+              :aria-expanded="muxSectionOpen"
+              @click="muxSectionOpen = !muxSectionOpen"
+            >
+              {{ t('traffic.egress.drawer.muxSectionTitle') }}
+            </DkButton>
+            <DkText variant="caption" tone="muted" as="span">
+              {{ t('traffic.egress.drawer.muxSectionHint') }}
+            </DkText>
+          </div>
+
+          <DkCollapse :open="muxSectionOpen">
+            <div class="nc-stream-body">
+              <div class="nc-switch-inline">
+                <DkSwitch
+                  v-model="muxEnabled"
+                  :aria-label="t('traffic.egress.drawer.muxEnabledLabel')"
+                />
+                <DkText variant="body">{{ t('traffic.egress.drawer.muxEnabledLabel') }}</DkText>
+              </div>
+
+              <template v-if="muxEnabled">
+                <DkBanner
+                  v-if="isVisionFlow"
+                  tone="info"
+                  :title="t('traffic.egress.drawer.muxVisionLockTitle')"
+                  :description="t('traffic.egress.drawer.muxVisionLockDesc')"
+                />
+                <DkGrid :cols="3" gap="md">
+                  <DkField
+                    v-model="muxConcurrency"
+                    type="number"
+                    :disabled="isVisionFlow"
+                    :label="t('traffic.egress.drawer.muxConcurrencyLabel')"
+                    placeholder="8"
+                  />
+                  <DkField
+                    v-model="muxXudpConcurrency"
+                    type="number"
+                    :label="t('traffic.egress.drawer.muxXudpConcurrencyLabel')"
+                    placeholder="16"
+                  />
+                  <DkSelect
+                    :model-value="muxXudpProxyUdp443"
+                    :label="t('traffic.egress.drawer.muxXudpProxyUdp443Label')"
+                    :options="xudpProxyUdp443Options"
+                    @update:model-value="v => { muxXudpProxyUdp443 = v as '' | XudpProxyUdp443 }"
+                  />
+                </DkGrid>
+              </template>
+            </div>
+          </DkCollapse>
+        </div>
+
+        <!-- COLLAPSIBLE SOCKOPT SECTION -->
+        <div class="nc-stream-box">
+          <div class="nc-stream-header">
+            <DkButton
+              variant="text"
+              size="sm"
+              :icon="sockoptSectionOpen ? 'chevron-down' : 'chevron-right'"
+              :aria-expanded="sockoptSectionOpen"
+              @click="sockoptSectionOpen = !sockoptSectionOpen"
+            >
+              {{ t('traffic.egress.drawer.sockoptSectionTitle') }}
+            </DkButton>
+            <DkText variant="caption" tone="muted" as="span">
+              {{ t('traffic.egress.drawer.sockoptSectionHint') }}
+            </DkText>
+          </div>
+
+          <DkCollapse :open="sockoptSectionOpen">
+            <div class="nc-stream-body">
+              <div class="nc-drawer-row-between">
                 <div class="nc-switch-inline">
                   <DkSwitch
-                    v-model="streamAllowInsecure"
-                    :aria-label="t('traffic.egress.drawer.streamAllowInsecureLabel')"
+                    v-model="sockoptTcpFastOpen"
+                    :aria-label="t('traffic.egress.drawer.sockoptTfoLabel')"
                   />
-                  <DkText variant="body">{{ t('traffic.egress.drawer.streamAllowInsecureLabel') }}</DkText>
+                  <DkText variant="body">{{ t('traffic.egress.drawer.sockoptTfoLabel') }}</DkText>
                 </div>
-              </template>
+                <div class="nc-switch-inline">
+                  <DkSwitch
+                    v-model="sockoptTcpMptcp"
+                    :aria-label="t('traffic.egress.drawer.sockoptMptcpLabel')"
+                  />
+                  <DkText variant="body">{{ t('traffic.egress.drawer.sockoptMptcpLabel') }}</DkText>
+                </div>
+              </div>
+              <DkGrid :cols="2" gap="md">
+                <DkField
+                  v-model="sockoptMark"
+                  type="number"
+                  :label="t('traffic.egress.drawer.sockoptMarkLabel')"
+                  placeholder="255"
+                />
+                <DkField
+                  v-model="sockoptTcpCongestion"
+                  :label="t('traffic.egress.drawer.sockoptCongestionLabel')"
+                  placeholder="bbr"
+                />
+              </DkGrid>
             </div>
           </DkCollapse>
         </div>
@@ -839,6 +1414,35 @@ async function handleCommit() {
                 :placeholder="t('traffic.egress.drawer.optionalPlaceholder')"
               />
             </DkGrid>
+
+            <div v-else-if="credKind === 'wireguard'" class="nc-wg-cred-stack">
+              <div class="nc-cred-gen-row">
+                <DkField
+                  v-model="credWgSecretKey"
+                  type="password"
+                  :label="t('traffic.egress.drawer.credWgSecretKeyLabel')"
+                  :placeholder="t('traffic.egress.drawer.credWgSecretKeyPlaceholder')"
+                />
+                <DkButton
+                  variant="tonal"
+                  size="sm"
+                  icon="sparkles"
+                  :loading="wgKeygenBusy"
+                  @click="generateWireguardKeypair"
+                >
+                  {{ t('traffic.egress.drawer.generateWgKey') }}
+                </DkButton>
+              </div>
+              <DkText v-if="wgGeneratedPublicKey" variant="mono" tone="muted">
+                {{ t('traffic.egress.drawer.wgDerivedPublicKey', { key: wgGeneratedPublicKey }) }}
+              </DkText>
+              <DkField
+                v-model="credWgPsk"
+                type="password"
+                :label="t('traffic.egress.drawer.credWgPskLabel')"
+                :placeholder="t('traffic.egress.drawer.optionalPlaceholder')"
+              />
+            </div>
 
             <div v-else class="nc-cred-gen-row">
               <DkField
@@ -967,6 +1571,12 @@ async function handleCommit() {
   border-radius: var(--dk-radius-md);
   background: var(--md-sys-color-surface-container-low);
   border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.nc-wg-cred-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .nc-quick-import-box {
