@@ -7,6 +7,7 @@ export const accessNavContributions: readonly NavContribution[] = [
     labelKey: 'access.nav.inboundsAndHosts',
     icon: 'cable',
     to: '/access/inbounds',
+    matchPaths: ['/access/hosts'],
     order: 20,
   },
   {
@@ -15,6 +16,7 @@ export const accessNavContributions: readonly NavContribution[] = [
     labelKey: 'access.nav.clientsAndSubs',
     icon: 'users',
     to: '/access/clients',
+    matchPaths: ['/access/groups', '/access/share', '/access/clients-export'],
     order: 21,
   },
 ]

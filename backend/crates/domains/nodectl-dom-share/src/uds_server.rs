@@ -204,6 +204,7 @@ async fn render_subscription_response(
             let mut secrets = validated.secrets().clone();
             let mut identity = ShareClientIdentity::NodeDefault;
             let mut userinfo_header: Option<String> = None;
+            let mut device_groups: Vec<uuid::Uuid> = Vec::new();
 
             if let Some(dev_uuid) = device_id {
                 let lookup = clients.as_ref().ok_or_else(|| {
@@ -231,6 +232,7 @@ async fn render_subscription_response(
                     transit_uuid: transit,
                 };
                 userinfo_header = Some(format_subscription_userinfo(&view));
+                device_groups = view.groups.clone();
             }
 
             let (ct, body) = match effective_format.as_str() {
@@ -259,10 +261,66 @@ async fn render_subscription_response(
                 "base64" | "v2ray" | "links" => {
                     let cfg = validated.config();
                     let mut uris = Vec::new();
-                    for (_, _, host) in materialize_default_hosts(cfg) {
-                        if !host.enabled {
-                            continue;
-                        }
+                    let managed_hosts: Option<
+                        Vec<(uuid::Uuid, nodectl_contracts::catalogue::Host)>,
+                    > = cfg
+                        .management
+                        .as_ref()
+                        .filter(|m| !m.hosts.is_empty())
+                        .map(|m| {
+                            let allowed_host_ids: Option<std::collections::BTreeSet<uuid::Uuid>> =
+                                if device_groups.is_empty() {
+                                    None
+                                } else {
+                                    let mut ids = std::collections::BTreeSet::new();
+                                    for gid in &device_groups {
+                                        if let Some(g) = m.groups.get(gid) {
+                                            for hid in &g.hosts {
+                                                ids.insert(*hid);
+                                            }
+                                        }
+                                    }
+                                    Some(ids)
+                                };
+                            let mut list: Vec<(uuid::Uuid, nodectl_contracts::catalogue::Host)> = m
+                                .hosts
+                                .iter()
+                                .filter(|(hid, h)| {
+                                    h.enabled
+                                        && !h.hidden
+                                        && allowed_host_ids
+                                            .as_ref()
+                                            .is_none_or(|allowed| allowed.contains(hid))
+                                })
+                                .map(|(hid, h)| (*hid, h.clone()))
+                                .collect();
+                            match m.sub_sort_mode {
+                                nodectl_contracts::catalogue::SubSortMode::HostOrder => {
+                                    list.sort_by(|(aid, a), (bid, b)| {
+                                        a.order.cmp(&b.order).then_with(|| aid.cmp(bid))
+                                    });
+                                }
+                                nodectl_contracts::catalogue::SubSortMode::InboundGrouped => {
+                                    list.sort_by(|(aid, a), (bid, b)| {
+                                        a.inbound
+                                            .cmp(&b.inbound)
+                                            .then_with(|| a.order.cmp(&b.order))
+                                            .then_with(|| aid.cmp(bid))
+                                    });
+                                }
+                            }
+                            list
+                        });
+                    let hosts_to_export: Vec<nodectl_contracts::catalogue::Host> =
+                        match managed_hosts {
+                            Some(list) => list.into_iter().map(|(_, h)| h).collect(),
+                            None => materialize_default_hosts(cfg)
+                                .into_iter()
+                                .map(|(_, _, h)| h)
+                                .filter(|h| h.enabled && !h.hidden)
+                                .collect(),
+                        };
+                    for host in hosts_to_export {
                         if let Ok(compiled) =
                             compile_host_share_links(cfg, &secrets, &host, &identity, false)
                         {

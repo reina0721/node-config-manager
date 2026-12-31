@@ -1097,23 +1097,30 @@ impl ProxyClientLookupPort for ProxyAccessDomain {
         let now = now_secs();
         let ledger = self.traffic_snapshot(now);
         let account_usage = aggregate_account_usage(&db, &ledger);
-        let (username, groups, acct_active, used_up_bytes, used_down_bytes, quota_bytes, expires_at) =
-            match db.accounts.get(&dev.account_id) {
-                Some(acct) => {
-                    let (up, down) = account_usage.get(&acct.id).copied().unwrap_or((0, 0));
-                    let eligible = is_account_eligible(acct, up.saturating_add(down), now);
-                    (
-                        acct.username.clone(),
-                        acct.groups.clone(),
-                        eligible,
-                        up,
-                        down,
-                        acct.quota_bytes,
-                        acct.expires_at,
-                    )
-                }
-                None => (String::new(), Vec::new(), false, 0, 0, None, None),
-            };
+        let (
+            username,
+            groups,
+            acct_active,
+            used_up_bytes,
+            used_down_bytes,
+            quota_bytes,
+            expires_at,
+        ) = match db.accounts.get(&dev.account_id) {
+            Some(acct) => {
+                let (up, down) = account_usage.get(&acct.id).copied().unwrap_or((0, 0));
+                let eligible = is_account_eligible(acct, up.saturating_add(down), now);
+                (
+                    acct.username.clone(),
+                    acct.groups.clone(),
+                    eligible,
+                    up,
+                    down,
+                    acct.quota_bytes,
+                    acct.expires_at,
+                )
+            }
+            None => (String::new(), Vec::new(), false, 0, 0, None, None),
+        };
         Ok(Some(EnrolledClientView {
             device_id: dev.id,
             account_id: dev.account_id,

@@ -1709,9 +1709,7 @@ mod tests {
 
         let (_s2, special_uri) = begin_totp_setup(&store, "My Node: Prod/1").unwrap();
         assert!(
-            special_uri.starts_with(
-                "otpauth://totp/My%20Node%3A%20Prod%2F1:ops_totp?secret="
-            ),
+            special_uri.starts_with("otpauth://totp/My%20Node%3A%20Prod%2F1:ops_totp?secret="),
             "otpauth URI must percent-encode issuer: {special_uri}"
         );
         assert!(special_uri.contains("&issuer=My%20Node%3A%20Prod%2F1&"));

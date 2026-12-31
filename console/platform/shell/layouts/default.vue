@@ -130,8 +130,8 @@ const groupedNav = computed(() => {
   return groups
 })
 
-function isActiveRoute(to: string, group?: NavGroup, isOnlyItemInGroup = false): boolean {
-  const [targetPath = '/', targetQuery] = to.split('?')
+function isActiveRoute(item: NavContribution, group?: NavGroup, isOnlyItemInGroup = false): boolean {
+  const [targetPath = '/', targetQuery] = item.to.split('?')
   if (targetPath === '/') return route.path === '/'
   if (targetQuery) {
     if (route.path !== targetPath) return false
@@ -143,6 +143,9 @@ function isActiveRoute(to: string, group?: NavGroup, isOnlyItemInGroup = false):
     return true
   }
   if (route.path === targetPath || route.path.startsWith(`${targetPath}/`)) return true
+  if (item.matchPaths?.some(p => route.path === p || route.path.startsWith(`${p}/`))) {
+    return true
+  }
   if (isOnlyItemInGroup && group && group !== 'workspace' && route.path.startsWith(`/${group}/`)) {
     return true
   }
@@ -151,13 +154,13 @@ function isActiveRoute(to: string, group?: NavGroup, isOnlyItemInGroup = false):
 
 const activeGroup = computed(() =>
   groupedNav.value.find(group =>
-    group.items.some(item => isActiveRoute(item.to, group.group, group.items.length === 1)),
+    group.items.some(item => isActiveRoute(item, group.group, group.items.length === 1)),
   ),
 )
 const activeNavItem = computed(() => {
   const group = activeGroup.value
   if (!group) return undefined
-  const matches = group.items.filter(item => isActiveRoute(item.to, group.group, group.items.length === 1))
+  const matches = group.items.filter(item => isActiveRoute(item, group.group, group.items.length === 1))
   if (matches.length <= 1) return matches[0]
   return matches.toSorted((a, b) => {
     const aHasQuery = a.to.includes('?') ? 1 : 0
@@ -339,7 +342,11 @@ function jobKindLabel(kind: string): string {
 
 const latestTrackedJob = computed(() => jobTracker.jobs.value[0] ?? null)
 
-const hasVersionsRoute = computed(() => navItems.some(i => i.to === '/operations/versions'))
+const hasVersionsRoute = computed(
+  () =>
+    navItems.some(i => i.to === '/operations/versions')
+    || commands.some(c => c.to === '/operations/versions'),
+)
 const updateCheckQuery = useQuery({
   queryKey: ['nodectl', 'versions-check'],
   queryFn: () =>

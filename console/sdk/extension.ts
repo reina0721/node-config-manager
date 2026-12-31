@@ -47,6 +47,7 @@ export interface NavContribution {
   readonly icon: string
   readonly to: string
   readonly order: number
+  readonly matchPaths?: readonly string[]
   readonly requiresStepUp?: boolean
 }
 
