@@ -30,8 +30,11 @@ import { useRouter } from 'vue-router'
 import {
   fetchProxyAccess,
   type CatalogueEdit,
+  type Group,
   type Host,
   type Inbound,
+  type ProxyAccountSummary,
+  type ProxyDeviceSummary,
   type Security,
   type TrafficCounterDto,
 } from '../../api/accessApi.ts'
@@ -108,6 +111,7 @@ interface UnifiedInboundTableRow extends Record<string, unknown> {
   enabled: boolean
   clientsLabel: string
   clientsCount: number | null
+  eligibleClients: LinkedClientPreview[]
   trafficTag: string
   upBytes: number
   downBytes: number
@@ -125,21 +129,98 @@ interface LinkedClientPreview {
   online: boolean
 }
 
-const linkedActiveClients = computed<LinkedClientPreview[]>(() => {
-  const data = proxyAccessQuery.data.value?.data
-  if (!data) return []
-  const accountNames = new Map(data.accounts.map(a => [a.id, a.username]))
-  return data.devices
-    .filter(d => d.active)
-    .map(d => ({
-      id: d.id,
-      username: accountNames.get(d.account_id) ?? d.account_id.slice(0, 8),
-      deviceLabel: d.label || d.id.slice(0, 8),
-      online: Boolean(d.online),
-    }))
+const MULTI_USER_PROTOCOLS = new Set([
+  'vless',
+  'vmess',
+  'trojan',
+  'shadowsocks',
+  'shadowsocks-2022',
+])
+
+function isAccountEligible(acct: ProxyAccountSummary): boolean {
+  if (acct.disabled) return false
+  const eff = acct.effective_status
+  if (eff) {
+    return eff === 'active'
+  }
+  const nowSec = Math.floor(Date.now() / 1000)
+  if (acct.expires_at && acct.expires_at <= nowSec) return false
+  const used = (acct.used_up_bytes ?? 0) + (acct.used_down_bytes ?? 0)
+  if (acct.quota_bytes && acct.quota_bytes > 0 && used >= acct.quota_bytes) return false
+  return true
+}
+
+function accountAllowsInbound(
+  acct: ProxyAccountSummary,
+  inboundId: string,
+  groupsMap: Record<string, Group>,
+  hostsMap: Record<string, Host>,
+): boolean {
+  const allowedInbounds = acct.inbounds ?? []
+  const allowedGroups = acct.groups ?? []
+  if (allowedInbounds.length === 0 && allowedGroups.length === 0) {
+    return true
+  }
+  if (allowedInbounds.includes(inboundId)) {
+    return true
+  }
+  for (const gid of allowedGroups) {
+    const grp = groupsMap[gid]
+    if (!grp || grp.enabled === false) continue
+    if (grp.inbounds.includes(inboundId)) return true
+    for (const hid of grp.hosts) {
+      const host = hostsMap[hid]
+      if (host && host.enabled !== false && host.inbound === inboundId) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+const activeDevicesByAccount = computed(() => {
+  const map = new Map<string, ProxyDeviceSummary[]>()
+  const devices = proxyAccessQuery.data.value?.data.devices ?? []
+  for (const dev of devices) {
+    if (!dev.active) continue
+    const list = map.get(dev.account_id)
+    if (list) list.push(dev)
+    else map.set(dev.account_id, [dev])
+  }
+  return map
 })
 
-const eligibleVlessClientCount = computed(() => linkedActiveClients.value.length)
+function computeEligibleClientsForInbound(
+  inboundId: string,
+  groupsMap: Record<string, Group>,
+  hostsMap: Record<string, Host>,
+): LinkedClientPreview[] {
+  const accounts = proxyAccessQuery.data.value?.data.accounts ?? []
+  const out: LinkedClientPreview[] = []
+  for (const acct of accounts) {
+    if (!isAccountEligible(acct)) continue
+    if (!accountAllowsInbound(acct, inboundId, groupsMap, hostsMap)) continue
+    if ((acct.auth_mode ?? 'direct') === 'direct') {
+      out.push({
+        id: `direct:${acct.id}`,
+        username: acct.username,
+        deviceLabel: t('access.clients.editor.authModeDirect'),
+        online: (acct.online_devices ?? 0) > 0,
+      })
+    } else {
+      const activeDevs = activeDevicesByAccount.value.get(acct.id) ?? []
+      for (const dev of activeDevs) {
+        out.push({
+          id: dev.id,
+          username: acct.username,
+          deviceLabel: dev.label || dev.id.slice(0, 8),
+          online: Boolean(dev.online),
+        })
+      }
+    }
+  }
+  return out
+}
 
 function inboundMoreItems() {
   return [
@@ -210,7 +291,10 @@ const parentRows = computed<UnifiedInboundTableRow[]>(() => {
         : (ib.path || '-')
     const traffic = resolveTrafficCounter(id, ib)
     const mounted = hostEntries.filter(h => h.host.inbound === id)
-    const isVless = ib.protocol === 'vless'
+    const isMultiUser = MULTI_USER_PROTOCOLS.has(ib.protocol)
+    const eligibleClients = isMultiUser
+      ? computeEligibleClientsForInbound(id, ov.catalogue.groups, ov.catalogue.hosts)
+      : []
 
     return {
       rowId: `ib:${id}`,
@@ -225,10 +309,11 @@ const parentRows = computed<UnifiedInboundTableRow[]>(() => {
       endpointLabel: endpoint,
       sniffing: ib.sniffing !== false,
       enabled: ib.enabled,
-      clientsLabel: isVless
-        ? t('access.inbounds.clientsEligible', { count: eligibleVlessClientCount.value })
+      clientsLabel: isMultiUser
+        ? t('access.inbounds.clientsEligible', { count: eligibleClients.length })
         : t('access.inbounds.clientsSingle'),
-      clientsCount: isVless ? eligibleVlessClientCount.value : null,
+      clientsCount: isMultiUser ? eligibleClients.length : null,
+      eligibleClients,
       trafficTag: traffic.tag,
       upBytes: traffic.counter?.up_bytes ?? 0,
       downBytes: traffic.counter?.down_bytes ?? 0,
@@ -781,10 +866,10 @@ function securityLabel(sec: Security): string {
             <div class="nc-client-popover">
               <div class="nc-client-popover__head">
                 <strong>{{ t('access.inbounds.clientsPopoverTitle') }}</strong>
-                <DkBadge tone="info" size="sm">{{ linkedActiveClients.length }}</DkBadge>
+                <DkBadge tone="info" size="sm">{{ row.eligibleClients.length }}</DkBadge>
               </div>
-              <div v-if="linkedActiveClients.length > 0" class="nc-client-popover__list">
-                <div v-for="client in linkedActiveClients" :key="client.id" class="nc-client-popover__item">
+              <div v-if="row.eligibleClients.length > 0" class="nc-client-popover__list">
+                <div v-for="client in row.eligibleClients" :key="client.id" class="nc-client-popover__item">
                   <span
                     class="nc-dot"
                     :class="client.online ? 'nc-dot--on' : 'nc-dot--off'"
