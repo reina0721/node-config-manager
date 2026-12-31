@@ -164,6 +164,9 @@
             "$ref": "#/definitions/Inbound"
           }
         },
+        "materialized_builtins": {
+          "type": "boolean"
+        },
         "rules": {
           "type": "object",
           "additionalProperties": {
@@ -584,6 +587,12 @@
             }
           ]
         },
+        "listen": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "listener": {
           "anyOf": [
             {
@@ -605,8 +614,29 @@
         "protocol": {
           "$ref": "#/definitions/Protocol"
         },
+        "reality_server_names": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "reality_target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "remark": {
           "type": "string"
+        },
+        "route_only": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "security": {
           "anyOf": [
@@ -621,6 +651,27 @@
         "sniffing": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "sniffing_override": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "stream_extra": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tag": {
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -654,6 +705,12 @@
             }
           ]
         },
+        "uds_socket": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "vless_encryption": {
           "type": [
             "boolean",
@@ -669,6 +726,14 @@
               "type": "null"
             }
           ]
+        },
+        "xver": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0.0
         }
       },
       "additionalProperties": false

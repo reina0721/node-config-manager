@@ -218,7 +218,12 @@ fn normalize_inbound_tag<'a>(
 ) -> Option<&'a str> {
     match tag {
         "api" | "" => None,
-        other => Some(aliases.get(other).map(String::as_str).unwrap_or(other)),
+        other => {
+            if let Some(mapped) = aliases.get(other) {
+                return Some(mapped.as_str());
+            }
+            Some(other.strip_suffix("-ipv6").unwrap_or(other))
+        }
     }
 }
 
@@ -759,6 +764,9 @@ mod tests {
             "stat": [
                 { "name": "inbound>>>vless-xhttp>>>traffic>>>uplink", "value": "1176" },
                 { "name": "inbound>>>vless-xhttp>>>traffic>>>downlink", "value": 2048 },
+                { "name": "inbound>>>vless-reality>>>traffic>>>uplink", "value": "50" },
+                { "name": "inbound>>>vless-reality-ipv6>>>traffic>>>uplink", "value": "70" },
+                { "name": "inbound>>>managed-deadbeef-ipv6>>>traffic>>>downlink", "value": "90" },
                 { "name": "inbound>>>edge-v4>>>traffic>>>uplink", "value": "100" },
                 { "name": "inbound>>>edge-v6>>>traffic>>>uplink", "value": 250 },
                 { "name": "inbound>>>edge-v6>>>traffic>>>downlink" },
@@ -776,6 +784,10 @@ mod tests {
 
         let snapshot = parse_xray_statsquery_json_with_aliases(raw, &aliases);
         assert_eq!(snapshot.inbounds.get("vless-xhttp"), Some(&(1176, 2048)));
+        assert_eq!(snapshot.inbounds.get("vless-reality"), Some(&(120, 0)));
+        assert!(!snapshot.inbounds.contains_key("vless-reality-ipv6"));
+        assert_eq!(snapshot.inbounds.get("managed-deadbeef"), Some(&(0, 90)));
+        assert!(!snapshot.inbounds.contains_key("managed-deadbeef-ipv6"));
         assert_eq!(snapshot.inbounds.get("edge-v4"), Some(&(350, 0)));
         assert!(!snapshot.inbounds.contains_key("edge-v6"));
         assert!(!snapshot.inbounds.contains_key("api"));

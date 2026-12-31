@@ -227,6 +227,11 @@ impl SecretRedactor {
                         collect_json_secrets(&json_val, None, true, &mut raw_secrets);
                     }
                 }
+                for inbound_val in parsed.inbounds.values() {
+                    if let Ok(json_val) = serde_json::to_value(inbound_val) {
+                        collect_json_secrets(&json_val, None, true, &mut raw_secrets);
+                    }
+                }
             }
             // Also scan raw `secrets.json` JSON tree so unknown/extra upstream fields are redacted.
             if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw)
@@ -753,8 +758,22 @@ impl HostDiagnosticsRunner {
             "/run/nodectl-share/api.sock".to_owned(),
         ];
         if let Some(cfg) = config {
-            paths_to_stat.push(cfg.transport.xhttp.socket.clone());
-            paths_to_stat.push(cfg.transport.ws.socket.clone());
+            let cat = nodectl_contracts::catalogue::adapt_legacy_v1_to_catalogue(cfg);
+            let mut seen_sockets = std::collections::BTreeSet::new();
+            for (id, ib) in &cat.inbounds {
+                if !ib.enabled || !ib.uses_nginx() {
+                    continue;
+                }
+                let sock = ib
+                    .uds_socket
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!("/tmp/nodectl-ib-{}.sock", id.simple()));
+                if seen_sockets.insert(sock.clone()) {
+                    paths_to_stat.push(sock);
+                }
+            }
             paths_to_stat.push(cfg.tls.domain_cert_dir.clone());
             paths_to_stat.push(cfg.tls.ip_cert_dir.clone());
         }
@@ -1165,25 +1184,56 @@ impl HostDiagnosticsRunner {
                 && files_ok;
         }
 
-        // 5. REALITY TCP listener reachability check on loopback
-        let reality_port = cfg.ports.reality;
-        let reality_tcp_ok = std::net::TcpStream::connect_timeout(
-            &std::net::SocketAddr::from(([127, 0, 0, 1], reality_port)),
-            Duration::from_secs(2),
-        )
-        .is_ok();
-        out.push_str(&format!(
-            "=== REALITY TCP 127.0.0.1:{reality_port} (reachable={reality_tcp_ok}) ===\n"
-        ));
+        // 5. Dedicated TCP inbound listener reachability checks on loopback
+        let cat = nodectl_contracts::catalogue::adapt_legacy_v1_to_catalogue(cfg);
+        let mut dedicated_tcp_ports = std::collections::BTreeSet::new();
+        for ib in cat.inbounds.values() {
+            if !ib.enabled || ib.port == 0 {
+                continue;
+            }
+            let Some(stack) = ib.checked_stack() else {
+                continue;
+            };
+            if stack.listener == nodectl_contracts::catalogue::Listener::Dedicated
+                && !matches!(
+                    ib.protocol,
+                    nodectl_contracts::catalogue::Protocol::Hysteria2
+                        | nodectl_contracts::catalogue::Protocol::Tuic
+                        | nodectl_contracts::catalogue::Protocol::Wireguard
+                        | nodectl_contracts::catalogue::Protocol::Amneziawg
+                        | nodectl_contracts::catalogue::Protocol::Masque
+                )
+            {
+                dedicated_tcp_ports.insert(ib.port);
+            }
+        }
+        let mut dedicated_tcp_ok = true;
+        if dedicated_tcp_ports.is_empty() {
+            out.push_str("=== Dedicated TCP inbounds: none enabled ===\n");
+        } else {
+            for port in &dedicated_tcp_ports {
+                let reachable = std::net::TcpStream::connect_timeout(
+                    &std::net::SocketAddr::from(([127, 0, 0, 1], *port)),
+                    Duration::from_secs(2),
+                )
+                .is_ok();
+                if !reachable {
+                    dedicated_tcp_ok = false;
+                }
+                out.push_str(&format!(
+                    "=== Dedicated TCP 127.0.0.1:{port} (reachable={reachable}) ===\n"
+                ));
+            }
+        }
 
-        let ok = h2_ok && uds_ok && web_ok && reality_tcp_ok;
+        let ok = h2_ok && uds_ok && web_ok && dedicated_tcp_ok;
         DiagnosticProbeResult {
             probe: DiagnosticProbeKind::LiveHandshake.as_str().into(),
             ok,
             exit_code: if ok { 0 } else { 1 },
             duration_ms: started.elapsed().as_millis() as u64,
             summary: format!(
-                "HTTPS/H2: {}, HTTP/3: {}, UDS /nodes/: {}, Web camouflage: {}, REALITY TCP: {}",
+                "HTTPS/H2: {}, HTTP/3: {}, UDS /nodes/: {}, Web camouflage: {}, Dedicated TCP: {}",
                 if h2_ok { "ok" } else { "failed" },
                 if c_h3 == 0 { "ok" } else { "n/a" },
                 if uds_ok { "ok" } else { "failed" },
@@ -1194,7 +1244,13 @@ impl HostDiagnosticsRunner {
                 } else {
                     "failed"
                 },
-                if reality_tcp_ok { "ok" } else { "failed" }
+                if dedicated_tcp_ports.is_empty() {
+                    "none"
+                } else if dedicated_tcp_ok {
+                    "ok"
+                } else {
+                    "failed"
+                }
             ),
             stdout: Self::redact_and_cap(&out, secrets),
             stderr: String::new(),

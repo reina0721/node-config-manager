@@ -23,7 +23,7 @@ use nodectl_contracts::{
     catalogue::{
         ALLOWED_ALPNS, ALLOWED_FINGERPRINTS, BuiltinInboundKind, BuiltinInboundPatch,
         BuiltinWeightsPatch, Catalogue, Host, HostSecurity, Protocol, REALITY_FINGERPRINTS,
-        SubSortMode, Transport, materialize_default_hosts, seed_default_hosts,
+        SubSortMode, Transport, adapt_legacy_v1_to_catalogue, seed_default_hosts,
     },
     evaluate_mutation,
 };
@@ -294,47 +294,10 @@ fn build_overview(http: &HttpRuntime) -> Result<CatalogueOverviewResponse, Domai
     let (cfg, secrets) = http.store.load_raw_inputs()?;
     let revision = http.store.fingerprint()?;
 
-    let builtin_defs = [
-        ("xhttp", cfg.clients.xhttp_weight),
-        ("ws", cfg.clients.ws_weight),
-        ("reality", cfg.clients.reality_weight),
-    ];
-    let mut builtin_inbounds = Vec::with_capacity(3);
-    for (id, weight_percent) in builtin_defs {
-        if let Some(spec) = Catalogue::resolve_inbound_target(&cfg, id) {
-            let xhttp_mode = match id {
-                "xhttp" => Some(cfg.transport.xhttp.mode.clone()),
-                "reality" => Some(cfg.transport.reality.mode.clone()),
-                _ => None,
-            };
-            let is_reality = id == "reality";
-            builtin_inbounds.push(BuiltinInboundView {
-                id: spec.id,
-                remark: spec.remark,
-                protocol: spec.protocol,
-                transport: spec.stack.transport,
-                security: spec.stack.security,
-                listener: spec.stack.listener,
-                port: spec.port,
-                path: spec.path,
-                sni: spec.default_sni,
-                weight_percent,
-                vless_encryption: spec.vless_encryption,
-                xhttp_mode,
-                reality_domain: is_reality.then(|| cfg.node.reality_domain.clone()),
-                reality_public_key: is_reality.then(|| secrets.public_key().ok()).flatten(),
-                reality_short_id: is_reality.then(|| secrets.reality_short_id.clone()),
-                sniffing: true,
-            });
-        }
-    }
-
-    let implicit_hosts: Vec<Host> = materialize_default_hosts(&cfg)
-        .into_iter()
-        .map(|(_, _, h)| h)
-        .collect();
-    let catalogue = cfg.management.clone().unwrap_or_default();
-    let using_implicit_hosts = catalogue.hosts.is_empty();
+    let catalogue = adapt_legacy_v1_to_catalogue(&cfg);
+    let builtin_inbounds = Vec::new();
+    let implicit_hosts = Vec::new();
+    let using_implicit_hosts = false;
     let configured_upstream_credentials: Vec<Uuid> = secrets.upstreams.keys().copied().collect();
 
     let builtin_outbounds = vec![
@@ -585,45 +548,35 @@ async fn exec_share_links(state: DomainState<CatalogueDomain>, req: ShareLinksRe
             let explicit_host_filter: BTreeSet<Uuid> = req.host_ids.iter().copied().collect();
             let inbound_filter: BTreeSet<&str> = req.inbounds.iter().map(String::as_str).collect();
 
+            let cat = adapt_legacy_v1_to_catalogue(cfg);
+
             let group_filter: Option<(BTreeSet<Uuid>, BTreeSet<String>)> = match req.group_id {
                 None => None,
                 Some(gid) => {
-                    let group = cfg
-                        .management
-                        .as_ref()
-                        .and_then(|m| m.groups.get(&gid))
-                        .ok_or_else(|| {
-                            DomainError::new(ErrorCode::NotFound, "catalogue group not found")
-                        })?;
+                    let group = cat.groups.get(&gid).ok_or_else(|| {
+                        DomainError::new(ErrorCode::NotFound, "catalogue group not found")
+                    })?;
                     let ib_strs = group.inbounds.iter().map(Uuid::to_string).collect();
                     Some((group.hosts.clone(), ib_strs))
                 }
             };
 
-            let raw_hosts: Vec<(Option<Uuid>, Host)> = if let Some(m) =
-                cfg.management.as_ref().filter(|m| !m.hosts.is_empty())
-            {
-                let mut list: Vec<(Uuid, &Host)> = m
-                    .hosts
-                    .iter()
-                    .filter(|(id, h)| (h.enabled && !h.hidden) || explicit_host_filter.contains(id))
-                    .map(|(id, h)| (*id, h))
-                    .collect();
-                match m.sub_sort_mode {
-                    SubSortMode::HostOrder => list.sort_by_key(|(id, h)| (h.order, *id)),
-                    SubSortMode::InboundGrouped => {
-                        list.sort_by_key(|(id, h)| (h.inbound.as_str(), h.order, *id));
-                    }
+            let mut list: Vec<(Uuid, &Host)> = cat
+                .hosts
+                .iter()
+                .filter(|(id, h)| (h.enabled && !h.hidden) || explicit_host_filter.contains(id))
+                .map(|(id, h)| (*id, h))
+                .collect();
+            match cat.sub_sort_mode {
+                SubSortMode::HostOrder => list.sort_by_key(|(id, h)| (h.order, *id)),
+                SubSortMode::InboundGrouped => {
+                    list.sort_by_key(|(id, h)| (h.inbound.as_str(), h.order, *id));
                 }
-                list.into_iter()
-                    .map(|(id, h)| (Some(id), h.clone()))
-                    .collect()
-            } else {
-                materialize_default_hosts(cfg)
-                    .into_iter()
-                    .map(|(_, _, h)| (None, h))
-                    .collect()
-            };
+            }
+            let raw_hosts: Vec<(Option<Uuid>, Host)> = list
+                .into_iter()
+                .map(|(id, h)| (Some(id), h.clone()))
+                .collect();
 
             let device_scoped = matches!(identity, ShareClientIdentity::Device { .. });
             let selected_hosts: Vec<(Option<Uuid>, Host)> = raw_hosts

@@ -1543,6 +1543,8 @@ export interface components {
             inbounds: {
                 [key: string]: components["schemas"]["Inbound"];
             };
+            /** @default false */
+            materialized_builtins: boolean;
             /** @default {} */
             rules: {
                 [key: string]: components["schemas"]["Rule"];
@@ -2151,19 +2153,29 @@ export interface components {
             /** Format: uuid */
             fallback_parent?: string | null;
             flow?: null | components["schemas"]["VlessFlow"];
+            listen?: string | null;
             listener?: null | components["schemas"]["Listener"];
             path: string;
             /** Format: int32 */
             port: number;
             protocol: components["schemas"]["Protocol"];
+            reality_server_names?: string[] | null;
+            reality_target?: string | null;
             remark: string;
+            route_only?: boolean | null;
             security?: null | components["schemas"]["Security"];
             sniffing?: boolean | null;
+            sniffing_override?: string[] | null;
+            stream_extra?: string | null;
+            tag?: string | null;
             transport?: null | components["schemas"]["CatalogueTransport"];
             tun?: null | components["schemas"]["Tun"];
             tunnel?: null | components["schemas"]["Tunnel"];
+            uds_socket?: string | null;
             vless_encryption?: boolean | null;
             xhttp_mode?: null | components["schemas"]["XhttpMode"];
+            /** Format: int32 */
+            xver?: number | null;
         };
         InboundStackCapability: {
             allowed_host_securities: components["schemas"]["HostSecurity"][];

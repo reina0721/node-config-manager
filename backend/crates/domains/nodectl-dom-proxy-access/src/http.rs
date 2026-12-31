@@ -217,11 +217,26 @@ async fn handle_proxy_access_profile(
             }
             let validated = store.load_validated_inputs()?;
             let mut secrets = validated.secrets().clone();
-            // Bind this exported client profile exclusively to the device's dedicated transit UUID.
+            // Bind this exported client profile exclusively to the device's dedicated transit UUID
+            // across ALL VLESS inbounds (materialized defaults + custom VLESS inbounds).
             let dev_uuid = device.transit_uuid.to_string();
             secrets.xhttp_uuid = dev_uuid.clone();
             secrets.ws_uuid = dev_uuid.clone();
-            secrets.reality_uuid = dev_uuid;
+            secrets.reality_uuid = dev_uuid.clone();
+            let cat =
+                nodectl_contracts::catalogue::adapt_legacy_v1_to_catalogue(validated.config());
+            for (ib_id, ib) in &cat.inbounds {
+                if matches!(
+                    ib.protocol,
+                    nodectl_contracts::catalogue::Protocol::Vless
+                        | nodectl_contracts::catalogue::Protocol::Xhttp
+                        | nodectl_contracts::catalogue::Protocol::Ws
+                        | nodectl_contracts::catalogue::Protocol::Reality
+                ) {
+                    secrets.inbounds.entry(*ib_id).or_default().client_uuid =
+                        Some(dev_uuid.clone());
+                }
+            }
 
             let (filename, content_type, content) = match format.as_str() {
                 "xray" => {

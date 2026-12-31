@@ -7,7 +7,8 @@ use nodectl_contracts::{
     Config, Secrets,
     catalogue::{
         Catalogue, Host, InboundTargetSpec, Protocol, Security, Transport, VlessFlow, XhttpMode,
-        derive_inbound_password, derive_inbound_ss2022_key, derive_inbound_uuid,
+        resolve_inbound_client_uuid, resolve_inbound_password, resolve_inbound_reality_keys,
+        resolve_inbound_ss2022_key, resolve_inbound_vless_pair,
     },
 };
 use nodectl_kernel::{DomainError, ErrorCode};
@@ -107,33 +108,27 @@ fn resolve_vless_or_vmess_uuid(
     if let ShareClientIdentity::Device { transit_uuid, .. } = identity {
         return Ok(transit_uuid.clone());
     }
-    match target.id.as_str() {
-        "xhttp" => Ok(s.xhttp_uuid.clone()),
-        "ws" => Ok(s.ws_uuid.clone()),
-        "reality" => Ok(s.reality_uuid.clone()),
-        other => {
-            let uid = other
-                .parse()
-                .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
-            Ok(derive_inbound_uuid(s, uid).to_string())
-        }
-    }
+    let uid = target
+        .id
+        .parse()
+        .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
+    Ok(resolve_inbound_client_uuid(s, uid))
 }
 
 fn resolve_password(target: &InboundTargetSpec, s: &Secrets) -> Result<String, DomainError> {
     let uid = target
         .id
         .parse()
-        .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
-    Ok(derive_inbound_password(s, uid))
+        .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
+    Ok(resolve_inbound_password(s, uid))
 }
 
 fn resolve_ss2022_key(target: &InboundTargetSpec, s: &Secrets) -> Result<String, DomainError> {
     let uid = target
         .id
         .parse()
-        .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
-    Ok(derive_inbound_ss2022_key(s, uid))
+        .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
+    Ok(resolve_inbound_ss2022_key(s, uid))
 }
 
 #[derive(Serialize)]
@@ -180,7 +175,11 @@ pub fn target_supports_share_uri(target: &InboundTargetSpec) -> bool {
 
 /// Whether `target` authenticates per-device `proxy-access` `transit_uuid` credentials in Xray.
 pub fn target_supports_device_scoped_share(target: &InboundTargetSpec) -> bool {
-    target.builtin || target.protocol == Protocol::Vless
+    target.builtin
+        || matches!(
+            target.protocol,
+            Protocol::Vless | Protocol::Xhttp | Protocol::Ws | Protocol::Reality
+        )
 }
 
 /// Compile a single deterministic share URI (and optional SVG QR) for `(host, address, identity)`.
@@ -229,23 +228,23 @@ pub fn compile_share_uri(
 
     let (scheme, uri) = match target.protocol {
         Protocol::Vless | Protocol::Xhttp | Protocol::Ws | Protocol::Reality => {
+            let target_uid = target
+                .id
+                .parse()
+                .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
             let uuid = resolve_vless_or_vmess_uuid(&target, s, identity)?;
             let encoded_uuid = utf8_percent_encode(&uuid, USERINFO_SET);
 
-            let (encryption, flow_vision) = if target.builtin {
-                if c.encrypted() {
-                    if let Some(pair) = s.vless.as_ref().and_then(|v| v.pair(&target.id)) {
-                        (pair.encryption.as_str(), true)
-                    } else {
-                        ("none", false)
-                    }
-                } else {
-                    ("none", false)
-                }
+            let vless_pair = if target.vless_encryption {
+                resolve_inbound_vless_pair(s, target_uid)
             } else {
-                let flow_v = target.flow == Some(VlessFlow::Vision);
-                ("none", flow_v)
+                None
             };
+            let encryption = vless_pair
+                .as_ref()
+                .map(|p| p.encryption.as_str())
+                .unwrap_or("none");
+            let flow_vision = vless_pair.is_some() || target.flow == Some(VlessFlow::Vision);
 
             let mut params: Vec<(String, String)> = Vec::new();
             params.push((
@@ -282,9 +281,10 @@ pub fn compile_share_uri(
                 ));
             }
             if eff_sec == Security::Reality {
+                let (priv_key, default_sid) = resolve_inbound_reality_keys(s, target_uid);
                 let pbk = match &host.reality_public_key {
                     Some(override_pbk) => override_pbk.clone(),
-                    None => s.public_key()?,
+                    None => nodectl_contracts::config::public_key_from_private(&priv_key)?,
                 };
                 params.push((
                     "pbk".into(),
@@ -293,7 +293,7 @@ pub fn compile_share_uri(
                 let sid = host
                     .reality_short_id
                     .as_deref()
-                    .unwrap_or(s.reality_short_id.as_str());
+                    .unwrap_or(default_sid.as_str());
                 if !sid.is_empty() {
                     params.push((
                         "sid".into(),
@@ -709,6 +709,7 @@ mod tests {
             reality_short_id: "0123456789abcdef".into(),
             vless: None,
             upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
         };
         (cfg, secrets)
     }
@@ -794,6 +795,15 @@ mod tests {
             tunnel: None,
             tun: None,
             sniffing: None,
+            tag: None,
+            uds_socket: None,
+            reality_server_names: None,
+            reality_target: None,
+            xver: None,
+            listen: None,
+            sniffing_override: None,
+            route_only: None,
+            stream_extra: None,
         };
         let uid_vmess = "11111111-1111-4111-8111-111111111111".parse().unwrap();
         let uid_trojan = "22222222-2222-4222-8222-222222222222".parse().unwrap();

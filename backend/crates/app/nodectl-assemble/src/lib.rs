@@ -216,12 +216,10 @@ impl Assembly {
             Arc::new(HostDiagnosticsRunner::new(Arc::clone(&runner)));
         let self_updater: Arc<dyn SelfUpdatePort> =
             Arc::new(HostSelfUpdater::new(Arc::clone(&runner)));
-        let mut inbound_aliases = std::collections::BTreeMap::new();
-        inbound_aliases.insert("vless-reality-ipv6".to_owned(), "vless-reality".to_owned());
-        let traffic_meter: Arc<dyn TrafficMeterPort> = Arc::new(
-            HostTrafficMeter::new(store.state_dir.clone(), Arc::clone(&runner))
-                .with_inbound_aliases(inbound_aliases),
-        );
+        let traffic_meter: Arc<dyn TrafficMeterPort> = Arc::new(HostTrafficMeter::new(
+            store.state_dir.clone(),
+            Arc::clone(&runner),
+        ));
         #[cfg(feature = "dom-deploy")]
         let network: Arc<dyn nodectl_contracts::ports::HostNetworkPort> =
             Arc::new(nodectl_sys_host::HostNetworkDetector::new());

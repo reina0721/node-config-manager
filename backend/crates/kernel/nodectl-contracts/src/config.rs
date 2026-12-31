@@ -171,6 +171,21 @@ model!(Warp {
     take_over_default_route: bool,
 });
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InboundSecret {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_private_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_short_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vless_encryption: Option<EncryptionPair>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Secrets {
@@ -183,6 +198,8 @@ pub struct Secrets {
     pub vless: Option<EncryptionSecrets>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub upstreams: BTreeMap<Uuid, Credential>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inbounds: BTreeMap<Uuid, InboundSecret>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,10 +308,14 @@ pub fn key_bytes(key: &str) -> Result<[u8; 32], DomainError> {
     Ok(key)
 }
 
+pub fn public_key_from_private(private_key: &str) -> Result<String, DomainError> {
+    let private = x25519_dalek::StaticSecret::from(key_bytes(private_key)?);
+    Ok(URL_SAFE_NO_PAD.encode(x25519_dalek::PublicKey::from(&private).as_bytes()))
+}
+
 impl Secrets {
     pub fn public_key(&self) -> Result<String, DomainError> {
-        let private = x25519_dalek::StaticSecret::from(key_bytes(&self.reality_private_key)?);
-        Ok(URL_SAFE_NO_PAD.encode(x25519_dalek::PublicKey::from(&private).as_bytes()))
+        public_key_from_private(&self.reality_private_key)
     }
 
     pub fn sensitive(&self) -> Vec<&str> {
@@ -315,6 +336,24 @@ impl Secrets {
         }
         for credential in self.upstreams.values() {
             values.extend(credential.sensitive());
+        }
+        for ib_secret in self.inbounds.values() {
+            if let Some(v) = &ib_secret.client_uuid {
+                values.push(v);
+            }
+            if let Some(v) = &ib_secret.password {
+                values.push(v);
+            }
+            if let Some(v) = &ib_secret.reality_private_key {
+                values.push(v);
+            }
+            if let Some(v) = &ib_secret.reality_short_id {
+                values.push(v);
+            }
+            if let Some(pair) = &ib_secret.vless_encryption {
+                values.push(&pair.decryption);
+                values.push(&pair.encryption);
+            }
         }
         values
     }

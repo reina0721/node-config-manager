@@ -1783,7 +1783,7 @@ async fn wave2_catalogue_hosts_seed_share_links_and_commit_e2e() {
         .map(|(_, v)| v.split(';').next().unwrap().to_owned())
         .unwrap();
 
-    // 1. GET /catalogue/overview (initially using implicit hosts)
+    // 1. GET /catalogue/overview (unified v7 model: defaults materialized as ordinary equal rows)
     let (st_ov, _, ov) = http_req(
         addr,
         "GET",
@@ -1793,10 +1793,12 @@ async fn wave2_catalogue_hosts_seed_share_links_and_commit_e2e() {
     )
     .await;
     assert_eq!(st_ov, 200);
-    assert_eq!(ov["using_implicit_hosts"], true);
-    assert_eq!(ov["builtin_inbounds"].as_array().unwrap().len(), 3);
-    assert_eq!(ov["implicit_hosts"].as_array().unwrap().len(), 6);
+    assert_eq!(ov["using_implicit_hosts"], false);
+    assert_eq!(ov["builtin_inbounds"].as_array().unwrap().len(), 0);
+    assert_eq!(ov["implicit_hosts"].as_array().unwrap().len(), 0);
     assert_eq!(ov["builtin_outbounds"].as_array().unwrap().len(), 4);
+    assert_eq!(ov["catalogue"]["inbounds"].as_object().unwrap().len(), 3);
+    assert_eq!(ov["catalogue"]["hosts"].as_object().unwrap().len(), 6);
     for key in ["inbounds", "hosts", "groups", "upstreams", "rules"] {
         assert!(
             ov["catalogue"][key].is_object(),
@@ -1826,7 +1828,7 @@ async fn wave2_catalogue_hosts_seed_share_links_and_commit_e2e() {
     assert!(!real_fps.contains(&"360"));
     assert_eq!(cap["uri_schemes"].as_array().unwrap().len(), 5);
 
-    // 3. POST /catalogue/hosts/seed-defaults (preview then commit)
+    // 3. POST /catalogue/hosts/seed-defaults (already materialized on setup; overwrite=true resets & commits)
     let (st_seed_prev, _, seed_prev) = http_req(
         addr,
         "POST",
@@ -1840,8 +1842,7 @@ async fn wave2_catalogue_hosts_seed_share_links_and_commit_e2e() {
     )
     .await;
     assert_eq!(st_seed_prev, 200);
-    assert_eq!(seed_prev["already_seeded"], false);
-    assert_eq!(seed_prev["created_ids"].as_array().unwrap().len(), 6);
+    assert_eq!(seed_prev["already_seeded"], true);
     assert!(seed_prev["job"].is_null());
 
     let (st_seed, _, seed_res) = http_req(
@@ -1853,7 +1854,7 @@ async fn wave2_catalogue_hosts_seed_share_links_and_commit_e2e() {
             ("Cookie", &cookie),
             ("X-CSRF-Token", &csrf),
         ],
-        Some(&json!({ "base_revision": rev1, "overwrite": false, "commit": true }).to_string()),
+        Some(&json!({ "base_revision": rev1, "overwrite": true, "commit": true }).to_string()),
     )
     .await;
     assert_eq!(st_seed, 200);

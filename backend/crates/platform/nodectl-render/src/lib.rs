@@ -9,6 +9,7 @@
 pub mod client_export;
 pub mod engine;
 pub mod external;
+pub mod inbound_compile;
 pub mod release_ops;
 pub mod share_uri;
 
@@ -20,8 +21,9 @@ pub use client_export::{
 pub use engine::{
     TEMPLATE_VERSION, canonical_artifact_mode, compute_merkle_tree_digest,
     compute_merkle_tree_digest_from_hashes, format_host_remark, protocol_supports_xray_host_export,
-    render_files, render_host_outbound, render_operations, render_profiles, render_template,
-    render_xray, trusted_transport_origin, xray_stats_enabled,
+    render_files, render_host_outbound, render_host_outbound_with_identity, render_operations,
+    render_profiles, render_template, render_xray, trusted_transport_origin,
+    unified_inbounds_enabled, xray_stats_enabled,
 };
 pub use release_ops::{
     ClientExportFormat, diff_release, export_clients, render_to_store, verify_release,

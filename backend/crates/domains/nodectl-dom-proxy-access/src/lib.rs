@@ -774,7 +774,7 @@ impl ProxyAccessRenderer {
         let Some(inbounds) = xray_json["inbounds"].as_array_mut() else {
             return Ok(());
         };
-        let is_v6 = template_version == "6";
+        let stats_enabled = nodectl_render::xray_stats_enabled(template_version);
         for inbound in inbounds {
             if inbound["protocol"].as_str() != Some("vless") {
                 continue;
@@ -782,7 +782,7 @@ impl ProxyAccessRenderer {
             if let Some(clients) = inbound["settings"]["clients"].as_array_mut() {
                 let template_flow = clients.first().and_then(|c| c.get("flow").cloned());
                 for (dev, acct) in &active_devices {
-                    let mut entry = if is_v6 {
+                    let mut entry = if stats_enabled {
                         json!({
                             "id": dev.transit_uuid.to_string(),
                             "email": format!("device:{}", dev.id),
@@ -1525,5 +1525,199 @@ mod tests {
             fp_after_expiry,
             dom.eligible_active_fingerprint_at(20_001).unwrap()
         );
+    }
+
+    #[test]
+    fn v7_render_injects_device_transit_uuid_into_all_vless_inbounds() {
+        use nodectl_contracts::{
+            Secrets, ValidatedConfig,
+            catalogue::{Catalogue, Inbound, Listener, Protocol, Security, Transport},
+            config::{
+                Clients, Node, Ports, Reality, Runtime, Tls, Transport as CfgTransport, Warp,
+                Website, Ws, Xhttp,
+            },
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let dom = ProxyAccessDomain::new(store.clone(), None);
+        dom.execute_action("enable", &json!({})).unwrap();
+        let acct = dom.create_account("alice", "password123", 2, None).unwrap();
+        let dev_id = dom.register_device(acct, "phone").unwrap();
+        let db = dom.load().unwrap();
+        let transit_uuid = db.devices.get(&dev_id).unwrap().transit_uuid.to_string();
+
+        let custom_vless_id = Uuid::new_v4();
+        let custom_trojan_id = Uuid::new_v4();
+        let mut cat = Catalogue::default();
+        cat.inbounds.insert(
+            custom_vless_id,
+            Inbound {
+                remark: "custom-vless".into(),
+                protocol: Protocol::Vless,
+                path: "/assets/custom/ws".into(),
+                port: 0,
+                enabled: true,
+                transport: Some(Transport::Ws),
+                security: Some(Security::Tls),
+                listener: Some(Listener::SharedHttps),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: Some("custom-vless-ws".into()),
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            },
+        );
+        cat.inbounds.insert(
+            custom_trojan_id,
+            Inbound {
+                remark: "custom-trojan".into(),
+                protocol: Protocol::Trojan,
+                path: String::new(),
+                port: 10443,
+                enabled: true,
+                transport: Some(Transport::Raw),
+                security: Some(Security::Tls),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: Some("custom-trojan".into()),
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            },
+        );
+
+        let mut fp = BTreeMap::new();
+        fp.insert("chrome".into(), 5);
+        let cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec![],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: fp,
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: Some(cat),
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+        };
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
+        };
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let contributors = vec![dom.render().unwrap()];
+        let rendered = nodectl_render::render_xray(&validated, &contributors, "7").unwrap();
+        let inbounds = rendered["inbounds"].as_array().unwrap();
+
+        let vless_inbounds: Vec<&Value> = inbounds
+            .iter()
+            .filter(|ib| ib["protocol"].as_str() == Some("vless"))
+            .collect();
+        // 3 materialized default VLESS inbounds + 1 custom VLESS inbound = 4
+        assert_eq!(vless_inbounds.len(), 4);
+        let expected_email = format!("device:{dev_id}");
+        for ib in vless_inbounds {
+            let clients = ib["settings"]["clients"].as_array().unwrap();
+            let dev_client = clients
+                .iter()
+                .find(|c| c["id"].as_str() == Some(transit_uuid.as_str()))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "VLESS inbound `{}` missing device transit_uuid",
+                        ib["tag"].as_str().unwrap_or("<unknown>")
+                    )
+                });
+            assert_eq!(dev_client["email"].as_str(), Some(expected_email.as_str()));
+            assert_eq!(dev_client["level"].as_u64(), Some(0));
+        }
     }
 }

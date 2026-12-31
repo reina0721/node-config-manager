@@ -56,6 +56,7 @@ impl DmitPreset {
         cfg.transport.xhttp.path = "/assets/modules/6b91d4e8a37fc205/stream/".into();
         cfg.transport.ws.path = "/api/events/c84f20a7d693be51/channel".into();
         cfg.transport.reality.path = "/assets/modules/a720d96c1e58fb34/stream/".into();
+        cfg.management = None;
         cfg.preset = None;
         cfg.policy = None;
         cfg
@@ -104,7 +105,7 @@ impl PresetProvider for DmitPreset {
         fingerprint_weights.insert("ios".into(), 2);
         fingerprint_weights.insert("qq".into(), 1);
 
-        Config {
+        let mut cfg = Config {
             schema_version: 1,
             node: Node {
                 domain: seed.domain.clone(),
@@ -177,7 +178,9 @@ impl PresetProvider for DmitPreset {
             shared_console: seed.enable_shared_console,
             preset: Some(PRESET_ID.into()),
             policy: Some(Self::safety_policy()),
-        }
+        };
+        nodectl_contracts::catalogue::materialize_legacy_v1_into_catalogue(&mut cfg);
+        cfg
     }
 }
 
@@ -231,6 +234,8 @@ impl PresetProvider for GenericPreset {
         cfg.clients.reality_weight = 20;
         cfg.preset = Some("generic".into());
         cfg.policy = Some(SafetyPolicy::standard());
+        cfg.management = None;
+        nodectl_contracts::catalogue::materialize_legacy_v1_into_catalogue(&mut cfg);
         cfg
     }
 }
@@ -249,6 +254,51 @@ mod tests {
             reality_short_id: "0123456789abcdef".into(),
             vless: None,
             upstreams: Default::default(),
+            inbounds: Default::default(),
+        }
+    }
+
+    #[test]
+    fn materialize_emits_materialized_builtins_with_3_inbounds_and_6_hosts() {
+        use nodectl_contracts::catalogue::seed_inbound_uuid;
+
+        let seed = PresetSeed {
+            domain: "speedtest.example.com".into(),
+            reality_domain: "files.example.com".into(),
+            ipv4: "203.0.113.10".into(),
+            ipv6: "2001:db8::10".into(),
+            enable_warp: false,
+            enable_cn_warp: false,
+            enable_web_services: false,
+            enable_distribution: true,
+            enable_shared_console: true,
+            enable_vless_encryption: false,
+        };
+        for cfg in [
+            DmitPreset::new().materialize(&seed),
+            GenericPreset.materialize(&seed),
+        ] {
+            let m = cfg
+                .management
+                .as_ref()
+                .expect("materialize must populate management catalogue");
+            assert!(m.materialized_builtins);
+            assert_eq!(m.inbounds.len(), 3);
+            assert!(m.inbounds.contains_key(&seed_inbound_uuid("xhttp")));
+            assert!(m.inbounds.contains_key(&seed_inbound_uuid("ws")));
+            assert!(m.inbounds.contains_key(&seed_inbound_uuid("reality")));
+            assert_eq!(m.hosts.len(), 6);
+            let expected_ids = [
+                seed_inbound_uuid("xhttp").to_string(),
+                seed_inbound_uuid("ws").to_string(),
+                seed_inbound_uuid("reality").to_string(),
+            ];
+            assert!(
+                m.hosts.values().all(|h| expected_ids.contains(&h.inbound)),
+                "materialized hosts must reference canonical inbound UUIDs"
+            );
+            ValidatedConfig::try_new(cfg, sample_secrets())
+                .expect("materialized preset must validate");
         }
     }
 

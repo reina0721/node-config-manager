@@ -19,13 +19,30 @@ const rawLocaleModules = import.meta.glob<{ default?: Record<string, unknown> }>
   '../../../domains/*/locales/*.json',
 ])
 
+const domainOverlayLocaleModules = import.meta.glob<{ default?: Record<string, unknown> }>([
+  '../locales/domains/*.json',
+])
+
 const localeLoadersByLocale: Record<ConsoleLocale, Array<() => Promise<Record<string, unknown>>>> = {
   'zh-Hans': [],
   en: [],
 }
 
-for (const [filePath, loader] of Object.entries(rawLocaleModules)) {
+for (const [filePath, loader] of Object.entries(rawLocaleModules).sort(([a], [b]) => a.localeCompare(b))) {
   const match = /\/locales\/([^/]+)\.json$/.exec(filePath)
+  const loc = match?.[1] as ConsoleLocale | undefined
+  if (loc && CONSOLE_LOCALES.includes(loc)) {
+    localeLoadersByLocale[loc].push(async () => {
+      const mod = await loader()
+      return (mod?.default ?? mod ?? {}) as Record<string, unknown>
+    })
+  }
+}
+
+for (const [filePath, loader] of Object.entries(domainOverlayLocaleModules).sort(([a], [b]) =>
+  a.localeCompare(b),
+)) {
+  const match = /\/locales\/domains\/[^/]+\.([^/.]+)\.json$/.exec(filePath)
   const loc = match?.[1] as ConsoleLocale | undefined
   if (loc && CONSOLE_LOCALES.includes(loc)) {
     localeLoadersByLocale[loc].push(async () => {

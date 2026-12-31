@@ -1,5 +1,5 @@
 use crate::{
-    config::{self, Config, Secrets},
+    config::{self, Config, EncryptionPair, Secrets},
     egress::{self, Credential, Rule, Upstream},
 };
 use base64::{
@@ -50,6 +50,8 @@ pub struct Catalogue {
     pub rules: BTreeMap<Uuid, Rule>,
     #[serde(default, skip_serializing_if = "SubSortMode::is_default")]
     pub sub_sort_mode: SubSortMode,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub materialized_builtins: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
@@ -139,6 +141,38 @@ pub enum BuiltinInboundKind {
     Xhttp,
     Ws,
     Reality,
+}
+
+impl BuiltinInboundKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Xhttp => "xhttp",
+            Self::Ws => "ws",
+            Self::Reality => "reality",
+        }
+    }
+}
+
+pub fn seed_inbound_uuid(slot: &str) -> Uuid {
+    let hex_digest =
+        nodectl_kernel::digest_bytes(format!("nodectl:seed-inbound:v1:{slot}").as_bytes());
+    let mut bytes = [0u8; 16];
+    let _ = hex::decode_to_slice(&hex_digest[..32], &mut bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+pub fn builtin_slot_for_uuid(id: Uuid) -> Option<BuiltinInboundKind> {
+    if id == seed_inbound_uuid("xhttp") {
+        Some(BuiltinInboundKind::Xhttp)
+    } else if id == seed_inbound_uuid("ws") {
+        Some(BuiltinInboundKind::Ws)
+    } else if id == seed_inbound_uuid("reality") {
+        Some(BuiltinInboundKind::Reality)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
@@ -517,6 +551,24 @@ pub struct Inbound {
     pub tun: Option<Tun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sniffing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uds_socket: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_server_names: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xver: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sniffing_override: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_extra: Option<String>,
 }
 
 impl Inbound {
@@ -879,8 +931,175 @@ pub enum CatalogueEdit {
     },
 }
 
+fn parse_xhttp_mode(s: &str) -> XhttpMode {
+    match s {
+        "auto" => XhttpMode::Auto,
+        "packet-up" => XhttpMode::PacketUp,
+        "stream-up" => XhttpMode::StreamUp,
+        _ => XhttpMode::StreamOne,
+    }
+}
+
+fn remap_legacy_inbound_ref(inbound: &str) -> String {
+    match inbound {
+        "xhttp" | "ws" | "reality" => seed_inbound_uuid(inbound).to_string(),
+        other => other.to_owned(),
+    }
+}
+
+/// Synthesize a unified `Catalogue` from legacy v1 `Config` fields when `materialized_builtins`
+/// is not yet set, or return the persisted `Catalogue` verbatim once materialized.
+pub fn adapt_legacy_v1_to_catalogue(c: &Config) -> Catalogue {
+    if let Some(m) = &c.management
+        && m.materialized_builtins
+    {
+        return m.clone();
+    }
+
+    let mut cat = c.management.clone().unwrap_or_default();
+    let encrypted = c.encrypted();
+    let default_flow = encrypted.then_some(VlessFlow::Vision);
+
+    let defaults = [
+        (
+            seed_inbound_uuid("xhttp"),
+            Inbound {
+                remark: "XHTTP (Shared 443)".to_owned(),
+                protocol: Protocol::Vless,
+                path: c.transport.xhttp.path.clone(),
+                port: 0,
+                enabled: true,
+                transport: Some(Transport::Xhttp),
+                security: Some(Security::Tls),
+                listener: Some(Listener::SharedHttps),
+                xhttp_mode: Some(parse_xhttp_mode(&c.transport.xhttp.mode)),
+                flow: default_flow,
+                vless_encryption: Some(encrypted),
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: Some("vless-xhttp".to_owned()),
+                uds_socket: Some(c.transport.xhttp.socket.clone()),
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            },
+        ),
+        (
+            seed_inbound_uuid("ws"),
+            Inbound {
+                remark: "WebSocket (Shared 443)".to_owned(),
+                protocol: Protocol::Vless,
+                path: c.transport.ws.path.clone(),
+                port: 0,
+                enabled: true,
+                transport: Some(Transport::Ws),
+                security: Some(Security::Tls),
+                listener: Some(Listener::SharedHttps),
+                xhttp_mode: None,
+                flow: default_flow,
+                vless_encryption: Some(encrypted),
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: Some("vless-ws".to_owned()),
+                uds_socket: Some(c.transport.ws.socket.clone()),
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            },
+        ),
+        (
+            seed_inbound_uuid("reality"),
+            Inbound {
+                remark: "XTLS REALITY".to_owned(),
+                protocol: Protocol::Vless,
+                path: c.transport.reality.path.clone(),
+                port: c.ports.reality,
+                enabled: true,
+                transport: Some(Transport::Xhttp),
+                security: Some(Security::Reality),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: Some(parse_xhttp_mode(&c.transport.reality.mode)),
+                flow: default_flow,
+                vless_encryption: Some(encrypted),
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: Some("vless-reality".to_owned()),
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            },
+        ),
+    ];
+
+    for (uid, ib) in defaults {
+        cat.inbounds.entry(uid).or_insert(ib);
+    }
+
+    if cat.hosts.is_empty() {
+        for (_, det_uuid, mut host) in materialize_default_hosts(c) {
+            host.inbound = remap_legacy_inbound_ref(&host.inbound);
+            cat.hosts.insert(det_uuid, host);
+        }
+    } else {
+        for host in cat.hosts.values_mut() {
+            host.inbound = remap_legacy_inbound_ref(&host.inbound);
+        }
+    }
+
+    cat
+}
+
+/// Persistently materialize legacy v1 built-in inbounds & hosts into `c.management`
+/// and mark `materialized_builtins = true` so subsequent edits or deletions stick.
+pub fn materialize_legacy_v1_into_catalogue(c: &mut Config) {
+    if c.management
+        .as_ref()
+        .is_some_and(|m| m.materialized_builtins)
+    {
+        return;
+    }
+    let mut cat = adapt_legacy_v1_to_catalogue(c);
+    for host in cat.hosts.values_mut() {
+        host.inbound = remap_legacy_inbound_ref(&host.inbound);
+    }
+    cat.materialized_builtins = true;
+    c.management = Some(cat);
+}
+
 impl Catalogue {
     pub fn has_target(&self, id: &str) -> bool {
+        if self.materialized_builtins {
+            let uid = match id {
+                "xhttp" | "ws" | "reality" => seed_inbound_uuid(id),
+                other => match Uuid::parse_str(other) {
+                    Ok(u) => u,
+                    Err(_) => return false,
+                },
+            };
+            return self.inbounds.contains_key(&uid);
+        }
         if matches!(id, "xhttp" | "ws" | "reality") {
             return true;
         }
@@ -890,76 +1109,47 @@ impl Catalogue {
     }
 
     pub fn resolve_inbound_target(c: &Config, target: &str) -> Option<InboundTargetSpec> {
-        match target {
-            "xhttp" => Some(InboundTargetSpec {
-                id: "xhttp".to_owned(),
-                builtin: true,
-                remark: "XHTTP (Shared 443)".to_owned(),
-                protocol: Protocol::Vless,
-                stack: SHARED_XHTTP,
-                port: c.ports.https,
-                path: c.transport.xhttp.path.clone(),
-                default_sni: c.node.domain.clone(),
-                xhttp_mode: Some(XhttpMode::StreamOne),
-                flow: c.encrypted().then_some(VlessFlow::Vision),
-                vless_encryption: c.encrypted(),
-                enabled: true,
-            }),
-            "ws" => Some(InboundTargetSpec {
-                id: "ws".to_owned(),
-                builtin: true,
-                remark: "WebSocket (Shared 443)".to_owned(),
-                protocol: Protocol::Vless,
-                stack: SHARED_WS,
-                port: c.ports.https,
-                path: c.transport.ws.path.clone(),
-                default_sni: c.node.domain.clone(),
-                xhttp_mode: None,
-                flow: c.encrypted().then_some(VlessFlow::Vision),
-                vless_encryption: c.encrypted(),
-                enabled: true,
-            }),
-            "reality" => Some(InboundTargetSpec {
-                id: "reality".to_owned(),
-                builtin: true,
-                remark: "XTLS REALITY".to_owned(),
-                protocol: Protocol::Vless,
-                stack: XHTTP_REALITY,
-                port: c.ports.reality,
-                path: c.transport.reality.path.clone(),
-                default_sni: c.node.reality_domain.clone(),
-                xhttp_mode: Some(XhttpMode::StreamOne),
-                flow: c.encrypted().then_some(VlessFlow::Vision),
-                vless_encryption: c.encrypted(),
-                enabled: true,
-            }),
-            other => {
-                let uid = Uuid::parse_str(other).ok()?;
-                let ib = c.management.as_ref()?.inbounds.get(&uid)?;
-                let stack = ib.checked_stack()?;
-                let default_sni = match stack.security {
-                    Security::Reality => c.node.reality_domain.clone(),
-                    Security::Tls => c.node.domain.clone(),
-                    Security::None => String::new(),
-                };
-                Some(InboundTargetSpec {
-                    id: uid.to_string(),
-                    builtin: false,
-                    remark: ib.remark.clone(),
-                    protocol: ib.protocol,
-                    stack,
-                    port: ib.port(c),
-                    path: ib.path.clone(),
-                    default_sni,
-                    xhttp_mode: ib.xhttp_mode.or_else(|| {
-                        (stack.transport == Transport::Xhttp).then_some(XhttpMode::Auto)
-                    }),
-                    flow: ib.flow,
-                    vless_encryption: ib.vless_encryption.unwrap_or(false),
-                    enabled: ib.enabled,
-                })
-            }
+        let uid = match target {
+            "xhttp" | "ws" | "reality" => seed_inbound_uuid(target),
+            other => Uuid::parse_str(other).ok()?,
+        };
+        let build_spec = |ib: &Inbound| -> Option<InboundTargetSpec> {
+            let stack = ib.checked_stack()?;
+            let default_sni = match stack.security {
+                Security::Reality => ib
+                    .reality_server_names
+                    .as_ref()
+                    .and_then(|v| v.first())
+                    .cloned()
+                    .unwrap_or_else(|| c.node.reality_domain.clone()),
+                Security::Tls => c.node.domain.clone(),
+                Security::None => String::new(),
+            };
+            Some(InboundTargetSpec {
+                id: uid.to_string(),
+                builtin: builtin_slot_for_uuid(uid).is_some(),
+                remark: ib.remark.clone(),
+                protocol: ib.protocol,
+                stack,
+                port: ib.port(c),
+                path: ib.path.clone(),
+                default_sni,
+                xhttp_mode: ib
+                    .xhttp_mode
+                    .or_else(|| (stack.transport == Transport::Xhttp).then_some(XhttpMode::Auto)),
+                flow: ib.flow,
+                vless_encryption: ib.vless_encryption.unwrap_or(false),
+                enabled: ib.enabled,
+            })
+        };
+
+        if let Some(m) = &c.management
+            && m.materialized_builtins
+        {
+            return m.inbounds.get(&uid).and_then(build_spec);
         }
+        let adapted = adapt_legacy_v1_to_catalogue(c);
+        adapted.inbounds.get(&uid).and_then(build_spec)
     }
 }
 
@@ -996,11 +1186,26 @@ impl CatalogueEdit {
             }
         }
 
+        if matches!(
+            self,
+            Self::Inbound { .. }
+                | Self::Host { .. }
+                | Self::Group { .. }
+                | Self::BuiltinInbound { .. }
+                | Self::ReorderHosts { .. }
+                | Self::SubSortMode { .. }
+        ) {
+            materialize_legacy_v1_into_catalogue(config);
+        }
+
         let management = config.management.get_or_insert_with(Catalogue::default);
         let mut secrets_changed = false;
         let (kind, uid, deleted) = match self {
             Self::Inbound { id, value } => {
                 let (uid, deleted) = update(&mut management.inbounds, id, value)?;
+                if deleted {
+                    secrets_changed |= secrets.inbounds.remove(&uid).is_some();
+                }
                 ("inbound".to_owned(), uid, deleted)
             }
             Self::Host { id, value } => {
@@ -1031,6 +1236,7 @@ impl CatalogueEdit {
                 ("rule".to_owned(), uid, deleted)
             }
             Self::BuiltinInbound { target, patch } => {
+                let slot_uid = seed_inbound_uuid(target.as_str());
                 if let Some(port) = patch.port {
                     match target {
                         BuiltinInboundKind::Xhttp | BuiltinInboundKind::Ws => {
@@ -1038,10 +1244,16 @@ impl CatalogueEdit {
                         }
                         BuiltinInboundKind::Reality => {
                             config.ports.reality = port;
+                            if let Some(ib) = management.inbounds.get_mut(&slot_uid) {
+                                ib.port = port;
+                            }
                         }
                     }
                 }
                 if let Some(path) = patch.path {
+                    if let Some(ib) = management.inbounds.get_mut(&slot_uid) {
+                        ib.path = path.clone();
+                    }
                     match target {
                         BuiltinInboundKind::Xhttp => config.transport.xhttp.path = path,
                         BuiltinInboundKind::Ws => config.transport.ws.path = path,
@@ -1052,9 +1264,15 @@ impl CatalogueEdit {
                     match target {
                         BuiltinInboundKind::Xhttp => {
                             config.transport.xhttp.mode = mode.as_str().to_owned();
+                            if let Some(ib) = management.inbounds.get_mut(&slot_uid) {
+                                ib.xhttp_mode = Some(mode);
+                            }
                         }
                         BuiltinInboundKind::Reality => {
                             config.transport.reality.mode = mode.as_str().to_owned();
+                            if let Some(ib) = management.inbounds.get_mut(&slot_uid) {
+                                ib.xhttp_mode = Some(mode);
+                            }
                         }
                         BuiltinInboundKind::Ws => {
                             return Err(DomainError::validation(
@@ -1089,17 +1307,21 @@ impl CatalogueEdit {
                         ));
                     }
                     let (new_priv, new_sid) = generate_reality_key_and_short_id();
-                    secrets.reality_private_key = new_priv;
-                    secrets.reality_short_id = new_sid;
+                    secrets.reality_private_key = new_priv.clone();
+                    secrets.reality_short_id = new_sid.clone();
+                    let entry = secrets.inbounds.entry(slot_uid).or_default();
+                    entry.reality_private_key = Some(new_priv);
+                    entry.reality_short_id = Some(new_sid);
                     secrets_changed = true;
                 }
                 if patch.rotate_client_uuid {
                     let fresh = Uuid::new_v4().to_string();
                     match target {
-                        BuiltinInboundKind::Xhttp => secrets.xhttp_uuid = fresh,
-                        BuiltinInboundKind::Ws => secrets.ws_uuid = fresh,
-                        BuiltinInboundKind::Reality => secrets.reality_uuid = fresh,
+                        BuiltinInboundKind::Xhttp => secrets.xhttp_uuid = fresh.clone(),
+                        BuiltinInboundKind::Ws => secrets.ws_uuid = fresh.clone(),
+                        BuiltinInboundKind::Reality => secrets.reality_uuid = fresh.clone(),
                     }
+                    secrets.inbounds.entry(slot_uid).or_default().client_uuid = Some(fresh);
                     secrets_changed = true;
                 }
                 ("builtin_inbound".to_owned(), Uuid::nil(), false)
@@ -1176,6 +1398,119 @@ pub fn derive_inbound_password(secrets: &Secrets, inbound_id: Uuid) -> String {
 pub fn derive_inbound_ss2022_key(secrets: &Secrets, inbound_id: Uuid) -> String {
     let digest = derive_inbound_secret_bytes(secrets, inbound_id, "client");
     BASE64_STANDARD.encode(&digest[..16])
+}
+
+/// Derive deterministic X25519 REALITY `(private_key, short_id)` for a custom REALITY inbound.
+pub fn derive_inbound_reality_keys(secrets: &Secrets, inbound_id: Uuid) -> (String, String) {
+    let mut priv_bytes = derive_inbound_secret_bytes(secrets, inbound_id, "reality-private-key");
+    if priv_bytes == [0u8; 32] {
+        priv_bytes[0] = 1;
+    }
+    let sid_bytes = derive_inbound_secret_bytes(secrets, inbound_id, "reality-short-id");
+    (
+        URL_SAFE_NO_PAD.encode(priv_bytes),
+        hex::encode(&sid_bytes[..8]),
+    )
+}
+
+/// Resolve the active client UUID for an inbound:
+/// 1. Explicit `secrets.inbounds[id].client_uuid`
+/// 2. Legacy `secrets.{xhttp_uuid,ws_uuid,reality_uuid}` for deterministic built-in slots
+/// 3. Deterministic `derive_inbound_uuid(secrets, id)`
+pub fn resolve_inbound_client_uuid(s: &Secrets, id: Uuid) -> String {
+    if let Some(v) = s
+        .inbounds
+        .get(&id)
+        .and_then(|ib| ib.client_uuid.as_deref())
+        .filter(|v| !v.is_empty())
+    {
+        return v.to_owned();
+    }
+    if let Some(slot) = builtin_slot_for_uuid(id) {
+        return match slot {
+            BuiltinInboundKind::Xhttp => s.xhttp_uuid.clone(),
+            BuiltinInboundKind::Ws => s.ws_uuid.clone(),
+            BuiltinInboundKind::Reality => s.reality_uuid.clone(),
+        };
+    }
+    derive_inbound_uuid(s, id).to_string()
+}
+
+/// Resolve the active password for Trojan / Hysteria2 / classic Shadowsocks / HTTP / Mixed inbounds.
+pub fn resolve_inbound_password(s: &Secrets, id: Uuid) -> String {
+    if let Some(v) = s
+        .inbounds
+        .get(&id)
+        .and_then(|ib| ib.password.as_deref())
+        .filter(|v| !v.is_empty())
+    {
+        return v.to_owned();
+    }
+    derive_inbound_password(s, id)
+}
+
+/// Resolve the active Shadowsocks-2022 PSK for an inbound.
+pub fn resolve_inbound_ss2022_key(s: &Secrets, id: Uuid) -> String {
+    if let Some(v) = s
+        .inbounds
+        .get(&id)
+        .and_then(|ib| ib.password.as_deref())
+        .filter(|v| !v.is_empty())
+    {
+        return v.to_owned();
+    }
+    derive_inbound_ss2022_key(s, id)
+}
+
+/// Resolve the active REALITY `(private_key, short_id)` for an inbound:
+/// 1. Explicit `secrets.inbounds[id].{reality_private_key, reality_short_id}`
+/// 2. Legacy `secrets.{reality_private_key, reality_short_id}` for deterministic built-in slots
+/// 3. Deterministic `derive_inbound_reality_keys(secrets, id)`
+pub fn resolve_inbound_reality_keys(s: &Secrets, id: Uuid) -> (String, String) {
+    let entry = s.inbounds.get(&id);
+    let is_builtin = builtin_slot_for_uuid(id).is_some();
+    let derived = derive_inbound_reality_keys(s, id);
+    let priv_key = entry
+        .and_then(|ib| ib.reality_private_key.as_deref())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if is_builtin {
+                s.reality_private_key.clone()
+            } else {
+                derived.0
+            }
+        });
+    let short_id = entry
+        .and_then(|ib| ib.reality_short_id.as_deref())
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if is_builtin {
+                s.reality_short_id.clone()
+            } else {
+                derived.1
+            }
+        });
+    (priv_key, short_id)
+}
+
+/// Resolve the active PQ VLESS encryption keypair for an inbound:
+/// 1. Explicit `secrets.inbounds[id].vless_encryption`
+/// 2. Legacy `secrets.vless.{xhttp,ws,reality}` for deterministic built-in slots
+pub fn resolve_inbound_vless_pair(s: &Secrets, id: Uuid) -> Option<EncryptionPair> {
+    if let Some(pair) = s
+        .inbounds
+        .get(&id)
+        .and_then(|ib| ib.vless_encryption.as_ref())
+    {
+        return Some(pair.clone());
+    }
+    let slot = builtin_slot_for_uuid(id)?;
+    s.vless
+        .as_ref()
+        .and_then(|v| v.pair(slot.as_str()))
+        .cloned()
 }
 
 pub fn seed_host_uuid(slot_key: &str) -> Uuid {
@@ -1440,7 +1775,11 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
         return Err(DomainError::validation("catalogue item limit exceeded"));
     }
     let reserved = &c.effective_policy().reserved_ports;
-    let mut tcp_ports = BTreeSet::from([c.ports.http, c.ports.https, c.ports.reality]);
+    let mut tcp_ports = if m.materialized_builtins {
+        BTreeSet::from([c.ports.http, c.ports.https])
+    } else {
+        BTreeSet::from([c.ports.http, c.ports.https, c.ports.reality])
+    };
     if let Some(web) = &c.web_services {
         tcp_ports.insert(web.librespeed_port);
         tcp_ports.insert(web.openlist_port);
@@ -1449,11 +1788,15 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
     if c.tls.http3 {
         udp_ports.insert(c.ports.https);
     }
-    let mut paths: Vec<String> = vec![
-        c.transport.xhttp.path.clone(),
-        c.transport.ws.path.clone(),
-        c.transport.reality.path.clone(),
-    ];
+    let mut paths: Vec<String> = if m.materialized_builtins {
+        Vec::new()
+    } else {
+        vec![
+            c.transport.xhttp.path.clone(),
+            c.transport.ws.path.clone(),
+            c.transport.reality.path.clone(),
+        ]
+    };
 
     for (&id, inbound) in &m.inbounds {
         if id.is_nil() || inbound.remark.trim().is_empty() || inbound.remark.len() > 120 {
@@ -1471,6 +1814,91 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
             return Err(DomainError::validation(
                 "fallback_parent is only valid on fallback listener",
             ));
+        }
+        if let Some(tag) = &inbound.tag
+            && (tag.is_empty()
+                || tag.len() > 64
+                || !tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+        {
+            return Err(DomainError::validation("invalid inbound tag"));
+        }
+        if let Some(sock) = &inbound.uds_socket
+            && (!config::abs_path(sock) || sock.len() >= 100)
+        {
+            return Err(DomainError::validation("invalid inbound uds_socket"));
+        }
+        if let Some(names) = &inbound.reality_server_names {
+            if stack.security != Security::Reality {
+                return Err(DomainError::validation(
+                    "reality_server_names is only valid on reality security",
+                ));
+            }
+            if names.is_empty()
+                || names.len() > 32
+                || !names
+                    .iter()
+                    .all(|n| config::domain(n) || n.parse::<IpAddr>().is_ok())
+            {
+                return Err(DomainError::validation("invalid reality_server_names"));
+            }
+        }
+        if let Some(target) = &inbound.reality_target {
+            if stack.security != Security::Reality {
+                return Err(DomainError::validation(
+                    "reality_target is only valid on reality security",
+                ));
+            }
+            if target.is_empty()
+                || target.len() > 256
+                || target
+                    .chars()
+                    .any(|ch| ch.is_ascii_whitespace() || ch.is_control())
+            {
+                return Err(DomainError::validation("invalid reality_target"));
+            }
+        }
+        if let Some(xver) = inbound.xver
+            && xver > 2
+        {
+            return Err(DomainError::validation("inbound xver must be 0, 1, or 2"));
+        }
+        if let Some(listen) = &inbound.listen
+            && listen.parse::<IpAddr>().is_err()
+        {
+            return Err(DomainError::validation(
+                "inbound listen must be a valid IP address",
+            ));
+        }
+        if let Some(overrides) = &inbound.sniffing_override {
+            const ALLOWED_SNIFF: &[&str] = &["http", "tls", "quic", "fakedns", "fakedns+others"];
+            if overrides.len() > 8
+                || !overrides
+                    .iter()
+                    .all(|s| ALLOWED_SNIFF.contains(&s.as_str()))
+            {
+                return Err(DomainError::validation("invalid inbound sniffing_override"));
+            }
+        }
+        if let Some(extra) = &inbound.stream_extra {
+            if extra.len() > 4096 {
+                return Err(DomainError::validation("stream_extra exceeds 4096 bytes"));
+            }
+            match serde_json::from_str::<Value>(extra) {
+                Ok(Value::Object(map)) => {
+                    if map.contains_key("network") || map.contains_key("security") {
+                        return Err(DomainError::validation(
+                            "stream_extra cannot overwrite network or security",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(DomainError::validation(
+                        "stream_extra must be a valid JSON object",
+                    ));
+                }
+            }
         }
         if let Some(tunnel) = &inbound.tunnel {
             tunnel.validate()?;
@@ -1976,6 +2404,15 @@ mod tests {
                     tunnel: None,
                     tun: None,
                     sniffing: None,
+                    tag: None,
+                    uds_socket: None,
+                    reality_server_names: None,
+                    reality_target: None,
+                    xver: None,
+                    listen: None,
+                    sniffing_override: None,
+                    route_only: None,
+                    stream_extra: None,
                 },
             )]),
             ..Default::default()
@@ -2070,6 +2507,15 @@ mod tests {
                     tunnel: None,
                     tun: None,
                     sniffing: None,
+                    tag: None,
+                    uds_socket: None,
+                    reality_server_names: None,
+                    reality_target: None,
+                    xver: None,
+                    listen: None,
+                    sniffing_override: None,
+                    route_only: None,
+                    stream_extra: None,
                 },
             )]),
             hosts: BTreeMap::from([(
@@ -2135,6 +2581,15 @@ mod tests {
                     tunnel: None,
                     tun: None,
                     sniffing: None,
+                    tag: None,
+                    uds_socket: None,
+                    reality_server_names: None,
+                    reality_target: None,
+                    xver: None,
+                    listen: None,
+                    sniffing_override: None,
+                    route_only: None,
+                    stream_extra: None,
                 },
             )]),
             ..Default::default()
@@ -2163,6 +2618,15 @@ mod tests {
                     tunnel: None,
                     tun: None,
                     sniffing: None,
+                    tag: None,
+                    uds_socket: None,
+                    reality_server_names: None,
+                    reality_target: None,
+                    xver: None,
+                    listen: None,
+                    sniffing_override: None,
+                    route_only: None,
+                    stream_extra: None,
                 },
             )]),
             ..Default::default()
@@ -2179,6 +2643,7 @@ mod tests {
             reality_short_id: "0123456789abcdef".into(),
             vless: None,
             upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
         }
     }
 
@@ -2193,7 +2658,7 @@ mod tests {
         let (kind, uid, deleted, secrets_changed) = CatalogueEdit::BuiltinInbound {
             target: BuiltinInboundKind::Reality,
             patch: BuiltinInboundPatch {
-                port: Some(9443),
+                port: Some(9444),
                 path: Some("/assets/modules/1122334455667788/stream/".into()),
                 xhttp_mode: Some(XhttpMode::StreamOne),
                 reality_domain: Some("cdn-origin.example.com".into()),
@@ -2213,7 +2678,11 @@ mod tests {
         assert!(uid.is_nil());
         assert!(!deleted);
         assert!(secrets_changed);
-        assert_eq!(cfg.ports.reality, 9443);
+        assert_eq!(cfg.ports.reality, 9444);
+        assert_eq!(
+            cfg.management.as_ref().unwrap().inbounds[&seed_inbound_uuid("reality")].port,
+            9444
+        );
         assert_eq!(
             cfg.transport.reality.path,
             "/assets/modules/1122334455667788/stream/"
@@ -2226,7 +2695,11 @@ mod tests {
         assert_ne!(secrets.reality_short_id, old_sid);
         assert_ne!(secrets.reality_uuid, old_uuid);
         assert_eq!(secrets.reality_short_id.len(), 16);
-        assert!(config::validate(&cfg, &secrets).is_ok());
+        assert_eq!(
+            resolve_inbound_client_uuid(&secrets, seed_inbound_uuid("reality")),
+            secrets.reality_uuid
+        );
+        config::validate(&cfg, &secrets).expect("builtin_inbound edit must remain valid");
 
         // Reject invalid weights sum != 100
         let err = CatalogueEdit::BuiltinInbound {
@@ -2379,5 +2852,76 @@ mod tests {
             .unwrap()
             .remark_template = Some("bad\nremark".into());
         assert!(validate_catalogue(&bad_tpl).is_err());
+    }
+
+    #[test]
+    fn seed_inbound_uuid_and_stream_extra_and_secret_resolvers_work() {
+        let xh = seed_inbound_uuid("xhttp");
+        let ws = seed_inbound_uuid("ws");
+        let re = seed_inbound_uuid("reality");
+        assert_eq!(builtin_slot_for_uuid(xh), Some(BuiltinInboundKind::Xhttp));
+        assert_eq!(builtin_slot_for_uuid(ws), Some(BuiltinInboundKind::Ws));
+        assert_eq!(builtin_slot_for_uuid(re), Some(BuiltinInboundKind::Reality));
+        assert_eq!(builtin_slot_for_uuid(Uuid::new_v4()), None);
+
+        let mut secrets = sample_secrets();
+        assert_eq!(
+            resolve_inbound_client_uuid(&secrets, xh),
+            secrets.xhttp_uuid
+        );
+        assert_eq!(resolve_inbound_client_uuid(&secrets, ws), secrets.ws_uuid);
+        assert_eq!(
+            resolve_inbound_reality_keys(&secrets, re),
+            (
+                secrets.reality_private_key.clone(),
+                secrets.reality_short_id.clone()
+            )
+        );
+        secrets.inbounds.insert(
+            xh,
+            crate::config::InboundSecret {
+                client_uuid: Some("99999999-9999-4999-8999-999999999999".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            resolve_inbound_client_uuid(&secrets, xh),
+            "99999999-9999-4999-8999-999999999999"
+        );
+        assert!(
+            secrets
+                .sensitive()
+                .contains(&"99999999-9999-4999-8999-999999999999")
+        );
+
+        // stream_extra rejects network/security overwrite and >4096 bytes
+        let mut cfg = sample_cfg();
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&xh)
+            .unwrap()
+            .stream_extra = Some(r#"{"network":"ws"}"#.into());
+        assert!(validate_catalogue(&cfg).is_err());
+
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&xh)
+            .unwrap()
+            .stream_extra = Some(r#"{"security":"none"}"#.into());
+        assert!(validate_catalogue(&cfg).is_err());
+
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&xh)
+            .unwrap()
+            .stream_extra = Some(r#"{"sockopt":{"tcpFastOpen":true}}"#.into());
+        validate_catalogue(&cfg).expect("valid stream_extra must pass");
     }
 }

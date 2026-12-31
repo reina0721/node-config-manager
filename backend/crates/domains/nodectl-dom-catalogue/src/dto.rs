@@ -105,13 +105,14 @@ where
     S: serde::Serializer,
 {
     use serde::ser::SerializeStruct;
-    let mut state = serializer.serialize_struct("Catalogue", 6)?;
+    let mut state = serializer.serialize_struct("Catalogue", 7)?;
     state.serialize_field("inbounds", &cat.inbounds)?;
     state.serialize_field("hosts", &cat.hosts)?;
     state.serialize_field("groups", &cat.groups)?;
     state.serialize_field("upstreams", &cat.upstreams)?;
     state.serialize_field("rules", &cat.rules)?;
     state.serialize_field("sub_sort_mode", &cat.sub_sort_mode)?;
+    state.serialize_field("materialized_builtins", &cat.materialized_builtins)?;
     state.end()
 }
 

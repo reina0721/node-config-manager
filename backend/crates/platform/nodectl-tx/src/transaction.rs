@@ -1365,6 +1365,7 @@ mod tests {
             reality_short_id: "0123456789abcdef".into(),
             vless: None,
             upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
         };
         ValidatedConfig::try_new(cfg, secrets).unwrap()
     }

@@ -92,6 +92,9 @@ impl RenderContributor for CatalogueDomain {
         ctx: &RenderContext<'_>,
         out: &mut NginxFragments,
     ) -> Result<(), DomainError> {
+        if nodectl_render::unified_inbounds_enabled(ctx.template_version) {
+            return Ok(());
+        }
         let Some(m) = &ctx.validated.config().management else {
             return Ok(());
         };
@@ -124,6 +127,9 @@ impl RenderContributor for CatalogueDomain {
         ctx: &RenderContext<'_>,
         xray_json: &mut Value,
     ) -> Result<(), DomainError> {
+        if nodectl_render::unified_inbounds_enabled(ctx.template_version) {
+            return Ok(());
+        }
         let Some(m) = &ctx.validated.config().management else {
             return Ok(());
         };
@@ -272,6 +278,15 @@ mod tests {
                 tunnel: None,
                 tun: None,
                 sniffing: None,
+                tag: None,
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
             },
         );
         cat.inbounds.insert(
@@ -293,6 +308,15 @@ mod tests {
                 tunnel: None,
                 tun: None,
                 sniffing: Some(false),
+                tag: None,
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
             },
         );
         let cfg = Config {
@@ -373,6 +397,7 @@ mod tests {
             reality_short_id: "0123456789abcdef".into(),
             vless: None,
             upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
         };
         ValidatedConfig::try_new(cfg, secrets).unwrap()
     }
@@ -415,6 +440,17 @@ mod tests {
         assert!(
             v6_no_sniff.get("sniffing").is_none(),
             "managed inbound with sniffing=Some(false) must omit sniffing"
+        );
+
+        let v7 = nodectl_render::render_xray(&validated, &contributors, "7").unwrap();
+        let v7_inbounds = v7["inbounds"].as_array().unwrap();
+        let v7_vless_count = v7_inbounds
+            .iter()
+            .filter(|ib| ib["tag"] == "managed-11111111111141118111111111111111")
+            .count();
+        assert_eq!(
+            v7_vless_count, 1,
+            "v7 unified compiler emits managed inbounds once; CatalogueDomain::contribute_xray must not duplicate them"
         );
     }
 }

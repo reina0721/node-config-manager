@@ -299,6 +299,7 @@ mod tests {
             reality_short_id: "0123456789abcdef".into(),
             vless: None,
             upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
         };
         let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
         let contributors: Vec<Arc<dyn RenderContributor>> = vec![Arc::new(CnWarpDomain::new())];

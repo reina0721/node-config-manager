@@ -10,7 +10,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use nodectl_contracts::{
-    catalogue::materialize_default_hosts,
+    catalogue::{Protocol, adapt_legacy_v1_to_catalogue},
     ports::{EnrolledClientView, EnrollmentPort, ProxyClientLookupPort},
 };
 use nodectl_http::{BlockingPool, error_response};
@@ -226,6 +226,16 @@ async fn render_subscription_response(
                 secrets.xhttp_uuid = transit.clone();
                 secrets.ws_uuid = transit.clone();
                 secrets.reality_uuid = transit.clone();
+                let cat = adapt_legacy_v1_to_catalogue(validated.config());
+                for (ib_id, ib) in &cat.inbounds {
+                    if matches!(
+                        ib.protocol,
+                        Protocol::Vless | Protocol::Xhttp | Protocol::Ws | Protocol::Reality
+                    ) {
+                        secrets.inbounds.entry(*ib_id).or_default().client_uuid =
+                            Some(transit.clone());
+                    }
+                }
                 identity = ShareClientIdentity::Device {
                     device_id: view.device_id.to_string(),
                     label: view.label.clone(),
@@ -260,67 +270,50 @@ async fn render_subscription_response(
                 }
                 "base64" | "v2ray" | "links" => {
                     let cfg = validated.config();
+                    let cat = adapt_legacy_v1_to_catalogue(cfg);
                     let mut uris = Vec::new();
-                    let managed_hosts: Option<
-                        Vec<(uuid::Uuid, nodectl_contracts::catalogue::Host)>,
-                    > = cfg
-                        .management
-                        .as_ref()
-                        .filter(|m| !m.hosts.is_empty())
-                        .map(|m| {
-                            let allowed_host_ids: Option<std::collections::BTreeSet<uuid::Uuid>> =
-                                if device_groups.is_empty() {
-                                    None
-                                } else {
-                                    let mut ids = std::collections::BTreeSet::new();
-                                    for gid in &device_groups {
-                                        if let Some(g) = m.groups.get(gid) {
-                                            for hid in &g.hosts {
-                                                ids.insert(*hid);
-                                            }
-                                        }
+                    let allowed_host_ids: Option<std::collections::BTreeSet<uuid::Uuid>> =
+                        if device_groups.is_empty() {
+                            None
+                        } else {
+                            let mut ids = std::collections::BTreeSet::new();
+                            for gid in &device_groups {
+                                if let Some(g) = cat.groups.get(gid) {
+                                    for hid in &g.hosts {
+                                        ids.insert(*hid);
                                     }
-                                    Some(ids)
-                                };
-                            let mut list: Vec<(uuid::Uuid, nodectl_contracts::catalogue::Host)> = m
-                                .hosts
-                                .iter()
-                                .filter(|(hid, h)| {
-                                    h.enabled
-                                        && !h.hidden
-                                        && allowed_host_ids
-                                            .as_ref()
-                                            .is_none_or(|allowed| allowed.contains(hid))
-                                })
-                                .map(|(hid, h)| (*hid, h.clone()))
-                                .collect();
-                            match m.sub_sort_mode {
-                                nodectl_contracts::catalogue::SubSortMode::HostOrder => {
-                                    list.sort_by(|(aid, a), (bid, b)| {
-                                        a.order.cmp(&b.order).then_with(|| aid.cmp(bid))
-                                    });
-                                }
-                                nodectl_contracts::catalogue::SubSortMode::InboundGrouped => {
-                                    list.sort_by(|(aid, a), (bid, b)| {
-                                        a.inbound
-                                            .cmp(&b.inbound)
-                                            .then_with(|| a.order.cmp(&b.order))
-                                            .then_with(|| aid.cmp(bid))
-                                    });
                                 }
                             }
-                            list
-                        });
-                    let hosts_to_export: Vec<nodectl_contracts::catalogue::Host> =
-                        match managed_hosts {
-                            Some(list) => list.into_iter().map(|(_, h)| h).collect(),
-                            None => materialize_default_hosts(cfg)
-                                .into_iter()
-                                .map(|(_, _, h)| h)
-                                .filter(|h| h.enabled && !h.hidden)
-                                .collect(),
+                            Some(ids)
                         };
-                    for host in hosts_to_export {
+                    let mut list: Vec<(uuid::Uuid, nodectl_contracts::catalogue::Host)> = cat
+                        .hosts
+                        .iter()
+                        .filter(|(hid, h)| {
+                            h.enabled
+                                && !h.hidden
+                                && allowed_host_ids
+                                    .as_ref()
+                                    .is_none_or(|allowed| allowed.contains(hid))
+                        })
+                        .map(|(hid, h)| (*hid, h.clone()))
+                        .collect();
+                    match cat.sub_sort_mode {
+                        nodectl_contracts::catalogue::SubSortMode::HostOrder => {
+                            list.sort_by(|(aid, a), (bid, b)| {
+                                a.order.cmp(&b.order).then_with(|| aid.cmp(bid))
+                            });
+                        }
+                        nodectl_contracts::catalogue::SubSortMode::InboundGrouped => {
+                            list.sort_by(|(aid, a), (bid, b)| {
+                                a.inbound
+                                    .cmp(&b.inbound)
+                                    .then_with(|| a.order.cmp(&b.order))
+                                    .then_with(|| aid.cmp(bid))
+                            });
+                        }
+                    }
+                    for (_, host) in list {
                         if let Ok(compiled) =
                             compile_host_share_links(cfg, &secrets, &host, &identity, false)
                         {
@@ -557,6 +550,7 @@ mod tests {
             reality_short_id: "0123456789abcdef".into(),
             vless: None,
             upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
         };
         let validated = nodectl_contracts::ValidatedConfig::try_new(cfg, secrets).unwrap();
         store.save_inputs(&validated).unwrap();

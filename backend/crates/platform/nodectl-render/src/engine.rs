@@ -9,14 +9,18 @@ pub use nodectl_sys_store::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
-pub const TEMPLATE_VERSION: &str = "6";
+pub const TEMPLATE_VERSION: &str = "7";
 
 pub fn trusted_transport_origin(template_version: &str) -> bool {
-    matches!(template_version, "5" | "6")
+    matches!(template_version, "5" | "6" | "7")
 }
 
 pub fn xray_stats_enabled(template_version: &str) -> bool {
-    template_version == "6"
+    matches!(template_version, "6" | "7")
+}
+
+pub fn unified_inbounds_enabled(template_version: &str) -> bool {
+    template_version == "7"
 }
 
 pub fn render_template(source: &str, vars: &BTreeMap<&str, String>) -> Result<String, DomainError> {
@@ -54,89 +58,95 @@ pub fn render_xray(
     let c = validated.config();
     let s = validated.secrets();
 
-    let mut xhttp = vless_inbound(
-        "vless-xhttp",
-        &s.xhttp_uuid,
-        json!({
-            "network": "xhttp",
-            "xhttpSettings": { "path": c.transport.xhttp.path, "mode": c.transport.xhttp.mode }
-        }),
-    );
-    xhttp["listen"] = json!(format!("{},0660", c.transport.xhttp.socket));
+    let inbounds = if unified_inbounds_enabled(template_version) {
+        crate::inbound_compile::compile_xray_inbounds(c, s, xray_stats_enabled(template_version))?
+    } else {
+        let mut xhttp = vless_inbound(
+            "vless-xhttp",
+            &s.xhttp_uuid,
+            json!({
+                "network": "xhttp",
+                "xhttpSettings": { "path": c.transport.xhttp.path, "mode": c.transport.xhttp.mode }
+            }),
+        );
+        xhttp["listen"] = json!(format!("{},0660", c.transport.xhttp.socket));
 
-    let mut ws = vless_inbound(
-        "vless-ws",
-        &s.ws_uuid,
-        json!({
-            "network": "ws",
-            "wsSettings": { "path": c.transport.ws.path }
-        }),
-    );
-    ws["listen"] = json!(format!("{},0660", c.transport.ws.socket));
+        let mut ws = vless_inbound(
+            "vless-ws",
+            &s.ws_uuid,
+            json!({
+                "network": "ws",
+                "wsSettings": { "path": c.transport.ws.path }
+            }),
+        );
+        ws["listen"] = json!(format!("{},0660", c.transport.ws.socket));
 
-    let mut reality = vless_inbound(
-        "vless-reality",
-        &s.reality_uuid,
-        json!({
-            "network": "xhttp",
-            "security": "reality",
-            "xhttpSettings": { "path": c.transport.reality.path, "mode": c.transport.reality.mode },
-            "realitySettings": {
-                "show": false,
-                "target": format!("127.0.0.1:{}", c.ports.https),
-                "xver": 0,
-                "serverNames": c.sans(),
-                "privateKey": s.reality_private_key,
-                "shortIds": [s.reality_short_id],
-                "minClientVer": ""
-            }
-        }),
-    );
-    reality["listen"] = json!("0.0.0.0");
-    reality["port"] = json!(c.ports.reality);
+        let mut reality = vless_inbound(
+            "vless-reality",
+            &s.reality_uuid,
+            json!({
+                "network": "xhttp",
+                "security": "reality",
+                "xhttpSettings": { "path": c.transport.reality.path, "mode": c.transport.reality.mode },
+                "realitySettings": {
+                    "show": false,
+                    "target": format!("127.0.0.1:{}", c.ports.https),
+                    "xver": 0,
+                    "serverNames": c.sans(),
+                    "privateKey": s.reality_private_key,
+                    "shortIds": [s.reality_short_id],
+                    "minClientVer": ""
+                }
+            }),
+        );
+        reality["listen"] = json!("0.0.0.0");
+        reality["port"] = json!(c.ports.reality);
 
-    let mut inbounds = vec![xhttp, ws, reality.clone()];
-    if !c.node.ipv6.is_empty() {
-        reality["tag"] = json!("vless-reality-ipv6");
-        reality["listen"] = json!("::");
-        reality["streamSettings"]["sockopt"] = json!({ "v6only": true });
-        inbounds.push(reality);
-    }
+        let mut legacy = vec![xhttp, ws, reality.clone()];
+        if !c.node.ipv6.is_empty() {
+            reality["tag"] = json!("vless-reality-ipv6");
+            reality["listen"] = json!("::");
+            reality["streamSettings"]["sockopt"] = json!({ "v6only": true });
+            legacy.push(reality);
+        }
 
-    if c.encrypted() {
-        let keys = s.vless.as_ref().ok_or_else(|| {
-            DomainError::validation("validated config missing VLESS encryption keys")
-        })?;
-        for inbound in &mut inbounds {
-            let kind = if inbound["tag"] == "vless-xhttp" {
-                "xhttp"
-            } else if inbound["tag"] == "vless-ws" {
-                "ws"
-            } else {
-                "reality"
-            };
-            if let Some(pair) = keys.pair(kind) {
-                inbound["settings"]["decryption"] = json!(pair.decryption);
-                inbound["settings"]["clients"][0]["flow"] = json!("xtls-rprx-vision");
+        if c.encrypted() {
+            let keys = s.vless.as_ref().ok_or_else(|| {
+                DomainError::validation("validated config missing VLESS encryption keys")
+            })?;
+            for inbound in &mut legacy {
+                let kind = if inbound["tag"] == "vless-xhttp" {
+                    "xhttp"
+                } else if inbound["tag"] == "vless-ws" {
+                    "ws"
+                } else {
+                    "reality"
+                };
+                if let Some(pair) = keys.pair(kind) {
+                    inbound["settings"]["decryption"] = json!(pair.decryption);
+                    inbound["settings"]["clients"][0]["flow"] = json!("xtls-rprx-vision");
+                }
             }
         }
-    }
 
-    if xray_stats_enabled(template_version) {
-        for inbound in &mut inbounds {
-            let tag = inbound["tag"].as_str().unwrap_or_default().to_owned();
-            if let Some(clients) = inbound["settings"]["clients"].as_array_mut()
-                && let Some(first) = clients.first_mut()
-            {
-                first["email"] = json!(format!("node-default:{tag}"));
-                first["level"] = json!(0);
+        if xray_stats_enabled(template_version) {
+            for inbound in &mut legacy {
+                let tag = inbound["tag"].as_str().unwrap_or_default().to_owned();
+                if let Some(clients) = inbound["settings"]["clients"].as_array_mut()
+                    && let Some(first) = clients.first_mut()
+                {
+                    first["email"] = json!(format!("node-default:{tag}"));
+                    first["level"] = json!(0);
+                }
+                inbound["sniffing"] = json!({
+                    "enabled": true,
+                    "destOverride": ["http", "tls", "quic"]
+                });
             }
-            inbound["sniffing"] = json!({
-                "enabled": true,
-                "destOverride": ["http", "tls", "quic"]
-            });
         }
-    }
+
+        legacy
+    };
 
     #[cfg(feature = "integration-test")]
     let direct = json!({
@@ -310,13 +320,31 @@ pub fn render_host_outbound(
     address: &str,
     tag: &str,
 ) -> Result<Value, DomainError> {
+    render_host_outbound_with_identity(c, s, host, address, tag, None)
+}
+
+/// Synthesize an Xray outbound JSON object for one explicit `(Host, address)` target
+/// with an optional `ShareClientIdentity` (supporting per-device `transit_uuid` across all VLESS inbounds).
+pub fn render_host_outbound_with_identity(
+    c: &Config,
+    s: &Secrets,
+    host: &nodectl_contracts::catalogue::Host,
+    address: &str,
+    tag: &str,
+    identity: Option<&crate::share_uri::ShareClientIdentity>,
+) -> Result<Value, DomainError> {
     use nodectl_contracts::catalogue::{
-        Catalogue, Protocol, Security, Transport, VlessFlow, XhttpMode, derive_inbound_password,
-        derive_inbound_ss2022_key, derive_inbound_uuid,
+        Catalogue, Protocol, Security, Transport, VlessFlow, XhttpMode,
+        resolve_inbound_client_uuid, resolve_inbound_password, resolve_inbound_reality_keys,
+        resolve_inbound_ss2022_key, resolve_inbound_vless_pair,
     };
 
     let target = Catalogue::resolve_inbound_target(c, &host.inbound)
         .ok_or_else(|| DomainError::validation("host references an unknown inbound"))?;
+    let target_uid = target
+        .id
+        .parse()
+        .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
     let eff_sec = host.resolve_security(&target)?;
     let eff_sni = if host.sni.is_empty() {
         target.default_sni.as_str()
@@ -387,11 +415,7 @@ pub fn render_host_outbound(
             stream["httpupgradeSettings"] = json!({ "path": eff_path, "host": eff_host_header });
         }
         Transport::Hysteria => {
-            let uid = target
-                .id
-                .parse()
-                .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
-            stream["hysteriaSettings"] = json!({ "auth": derive_inbound_password(s, uid) });
+            stream["hysteriaSettings"] = json!({ "auth": resolve_inbound_password(s, target_uid) });
         }
         _ => {}
     }
@@ -419,14 +443,15 @@ pub fn render_host_outbound(
         }
         stream["tlsSettings"] = tls_obj;
     } else if eff_sec == Security::Reality {
+        let (priv_key, default_sid) = resolve_inbound_reality_keys(s, target_uid);
         let pbk = match &host.reality_public_key {
             Some(v) => v.clone(),
-            None => s.public_key()?,
+            None => nodectl_contracts::config::public_key_from_private(&priv_key)?,
         };
         let sid = host
             .reality_short_id
             .as_deref()
-            .unwrap_or(s.reality_short_id.as_str());
+            .unwrap_or(default_sid.as_str());
         let mut real_obj = json!({
             "serverName": eff_sni,
             "fingerprint": eff_fp,
@@ -441,16 +466,11 @@ pub fn render_host_outbound(
 
     let (protocol_str, settings) = match target.protocol {
         Protocol::Vless | Protocol::Xhttp | Protocol::Ws | Protocol::Reality => {
-            let uuid = match target.id.as_str() {
-                "xhttp" => s.xhttp_uuid.clone(),
-                "ws" => s.ws_uuid.clone(),
-                "reality" => s.reality_uuid.clone(),
-                other => {
-                    let uid = other
-                        .parse()
-                        .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
-                    derive_inbound_uuid(s, uid).to_string()
+            let uuid = match identity {
+                Some(crate::share_uri::ShareClientIdentity::Device { transit_uuid, .. }) => {
+                    transit_uuid.clone()
                 }
+                _ => resolve_inbound_client_uuid(s, target_uid),
             };
             let mut st = json!({
                 "address": address,
@@ -458,10 +478,12 @@ pub fn render_host_outbound(
                 "id": uuid,
                 "encryption": "none"
             });
-            if target.builtin
-                && c.encrypted()
-                && let Some(pair) = s.vless.as_ref().and_then(|v| v.pair(&target.id))
-            {
+            let vless_pair = if target.vless_encryption {
+                resolve_inbound_vless_pair(s, target_uid)
+            } else {
+                None
+            };
+            if let Some(pair) = vless_pair {
                 st["encryption"] = json!(pair.encryption);
                 st["flow"] = json!("xtls-rprx-vision-udp443");
             } else if target.flow == Some(VlessFlow::Vision) {
@@ -469,64 +491,40 @@ pub fn render_host_outbound(
             }
             ("vless", st)
         }
-        Protocol::Vmess => {
-            let uid = target
-                .id
-                .parse()
-                .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
-            (
-                "vmess",
-                json!({
-                    "address": address,
-                    "port": host.port,
-                    "id": derive_inbound_uuid(s, uid).to_string()
-                }),
-            )
-        }
-        Protocol::Trojan => {
-            let uid = target
-                .id
-                .parse()
-                .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
-            (
-                "trojan",
-                json!({
-                    "address": address,
-                    "port": host.port,
-                    "password": derive_inbound_password(s, uid)
-                }),
-            )
-        }
-        Protocol::Shadowsocks => {
-            let uid = target
-                .id
-                .parse()
-                .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
-            (
-                "shadowsocks",
-                json!({
-                    "address": address,
-                    "port": host.port,
-                    "method": "chacha20-ietf-poly1305",
-                    "password": derive_inbound_password(s, uid)
-                }),
-            )
-        }
-        Protocol::Shadowsocks2022 => {
-            let uid = target
-                .id
-                .parse()
-                .map_err(|_| DomainError::validation("invalid custom inbound uuid"))?;
-            (
-                "shadowsocks",
-                json!({
-                    "address": address,
-                    "port": host.port,
-                    "method": "2022-blake3-aes-128-gcm",
-                    "password": derive_inbound_ss2022_key(s, uid)
-                }),
-            )
-        }
+        Protocol::Vmess => (
+            "vmess",
+            json!({
+                "address": address,
+                "port": host.port,
+                "id": resolve_inbound_client_uuid(s, target_uid)
+            }),
+        ),
+        Protocol::Trojan => (
+            "trojan",
+            json!({
+                "address": address,
+                "port": host.port,
+                "password": resolve_inbound_password(s, target_uid)
+            }),
+        ),
+        Protocol::Shadowsocks => (
+            "shadowsocks",
+            json!({
+                "address": address,
+                "port": host.port,
+                "method": "chacha20-ietf-poly1305",
+                "password": resolve_inbound_password(s, target_uid)
+            }),
+        ),
+        Protocol::Shadowsocks2022 => (
+            "shadowsocks",
+            json!({
+                "address": address,
+                "port": host.port,
+                "method": "2022-blake3-aes-128-gcm",
+                "password": resolve_inbound_ss2022_key(s, target_uid)
+            }),
+        ),
         Protocol::Hysteria2 => (
             "hysteria",
             json!({
@@ -750,6 +748,19 @@ pub fn render_operations(c: &Config, template_version: &str) -> Value {
             "/usr/local/bin/nodectl renew-hook".into(),
         ]
     };
+    let (tcp_listeners, udp_listeners, uds_sockets) = if unified_inbounds_enabled(template_version)
+    {
+        crate::inbound_compile::compile_effective_listeners_and_uds(c)
+    } else {
+        (
+            vec![p.http, p.https, p.reality],
+            if c.tls.http3 { vec![p.https] } else { vec![] },
+            vec![
+                c.transport.xhttp.socket.clone(),
+                c.transport.ws.socket.clone(),
+            ],
+        )
+    };
     json!({
         "schema_version": 1,
         "template_version": template_version,
@@ -775,10 +786,10 @@ pub fn render_operations(c: &Config, template_version: &str) -> Value {
             }
         },
         "listeners": {
-            "tcp": [p.http, p.https, p.reality],
-            "udp": if c.tls.http3 { vec![p.https] } else { vec![] }
+            "tcp": tcp_listeners,
+            "udp": udp_listeners
         },
-        "uds": [c.transport.xhttp.socket, c.transport.ws.socket],
+        "uds": uds_sockets,
         "reality_target": format!("127.0.0.1:{}", p.https),
         "addresses": c.ips(),
         "warp": {
@@ -834,25 +845,28 @@ pub fn render_files(
         contributor.contribute_nginx(&ctx, &mut fragments)?;
     }
 
-    let base_transports = render_template(
-        include_str!("../templates/nginx-transports.conf.tpl"),
-        &BTreeMap::from([
-            ("XHTTP_PATH", c.transport.xhttp.path.clone()),
-            ("WS_PATH", c.transport.ws.path.clone()),
-            ("XHTTP_SOCKET", c.transport.xhttp.socket.clone()),
-            ("WS_SOCKET", c.transport.ws.socket.clone()),
-            (
-                "TRUSTED_ORIGIN",
-                if trusted_transport_origin(template_version) {
-                    "proxy_set_header X-Forwarded-For $remote_addr;".into()
-                } else {
-                    String::new()
-                },
-            ),
-        ]),
-    )?;
-
-    let mut transport_blocks = vec![base_transports];
+    let mut transport_blocks = if unified_inbounds_enabled(template_version) {
+        crate::inbound_compile::compile_nginx_transports(c)
+    } else {
+        let base_transports = render_template(
+            include_str!("../templates/nginx-transports.conf.tpl"),
+            &BTreeMap::from([
+                ("XHTTP_PATH", c.transport.xhttp.path.clone()),
+                ("WS_PATH", c.transport.ws.path.clone()),
+                ("XHTTP_SOCKET", c.transport.xhttp.socket.clone()),
+                ("WS_SOCKET", c.transport.ws.socket.clone()),
+                (
+                    "TRUSTED_ORIGIN",
+                    if trusted_transport_origin(template_version) {
+                        "proxy_set_header X-Forwarded-For $remote_addr;".into()
+                    } else {
+                        String::new()
+                    },
+                ),
+            ]),
+        )?;
+        vec![base_transports]
+    };
     transport_blocks.extend(fragments.transport_routes);
 
     let mut share_limit = if c.distributes() {
@@ -1160,6 +1174,7 @@ mod tests {
             reality_short_id: "0123456789abcdef".into(),
             vless: None,
             upstreams: Default::default(),
+            inbounds: Default::default(),
         };
         let validated = ValidatedConfig::try_new(cfg.clone(), secrets.clone()).unwrap();
         let a = render_files(&validated, &[], TEMPLATE_VERSION).unwrap();
@@ -1202,12 +1217,16 @@ mod tests {
 
     #[test]
     fn template_v5_vs_v6_xray_stats_and_sniffing_parity() {
-        assert_eq!(TEMPLATE_VERSION, "6");
+        assert_eq!(TEMPLATE_VERSION, "7");
         assert!(trusted_transport_origin("5"));
         assert!(trusted_transport_origin("6"));
+        assert!(trusted_transport_origin("7"));
         assert!(!trusted_transport_origin("4"));
         assert!(!xray_stats_enabled("5"));
         assert!(xray_stats_enabled("6"));
+        assert!(xray_stats_enabled("7"));
+        assert!(!unified_inbounds_enabled("6"));
+        assert!(unified_inbounds_enabled("7"));
 
         let cfg = sample_generic_config();
         let secrets = Secrets {
@@ -1218,6 +1237,7 @@ mod tests {
             reality_short_id: "0123456789abcdef".into(),
             vless: None,
             upstreams: Default::default(),
+            inbounds: Default::default(),
         };
         let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
 
@@ -1264,6 +1284,7 @@ mod tests {
             reality_short_id: "0123456789abcdef".into(),
             vless: None,
             upstreams: Default::default(),
+            inbounds: Default::default(),
         };
         seed_default_hosts(&mut cfg, false);
         let xhttp_id = seed_host_uuid("xhttp:chrome");
@@ -1296,6 +1317,284 @@ mod tests {
         assert_eq!(
             arr[1]["outbound"]["streamSettings"]["tlsSettings"]["echConfigList"],
             "ech-test-list"
+        );
+    }
+
+    #[test]
+    fn v7_deleting_materialized_default_inbound_stays_deleted_and_omitted_from_xray_and_nginx() {
+        use nodectl_contracts::catalogue::{CatalogueEdit, seed_inbound_uuid};
+
+        let mut cfg = sample_generic_config();
+        let mut secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: Default::default(),
+            inbounds: Default::default(),
+        };
+
+        let ws_uid = seed_inbound_uuid("ws");
+        let (_, deleted_id, deleted, _) = CatalogueEdit::Inbound {
+            id: Some(ws_uid),
+            value: None,
+        }
+        .apply_returning_id(&mut cfg, &mut secrets)
+        .unwrap();
+        assert!(deleted);
+        assert_eq!(deleted_id, ws_uid);
+        assert!(cfg.management.as_ref().unwrap().materialized_builtins);
+        assert!(
+            !cfg.management
+                .as_ref()
+                .unwrap()
+                .inbounds
+                .contains_key(&ws_uid)
+        );
+
+        // Remove the host referencing the deleted WS inbound so validation succeeds
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .hosts
+            .retain(|_, h| h.inbound != ws_uid.to_string());
+
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+
+        // v7 omits the deleted WS inbound from xray.json, nginx.conf, and operations.json
+        let v7_files = render_files(&validated, &[], "7").unwrap();
+        let v7_xray: Value = serde_json::from_slice(&v7_files["xray.json"]).unwrap();
+        let v7_tags: Vec<&str> = v7_xray["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["tag"].as_str())
+            .collect();
+        assert!(v7_tags.contains(&"vless-xhttp"));
+        assert!(v7_tags.contains(&"vless-reality"));
+        assert!(v7_tags.contains(&"vless-reality-ipv6"));
+        assert!(
+            !v7_tags.contains(&"vless-ws"),
+            "deleted default WS inbound must never resurrect in v7 xray.json"
+        );
+
+        let v7_nginx = std::str::from_utf8(&v7_files["nginx.conf"]).unwrap();
+        assert!(v7_nginx.contains(&validated.config().transport.xhttp.path));
+        assert!(
+            !v7_nginx.contains(&validated.config().transport.ws.path),
+            "deleted default WS inbound must be omitted from v7 nginx.conf"
+        );
+
+        let v7_ops: Value = serde_json::from_slice(&v7_files["operations.json"]).unwrap();
+        let uds = v7_ops["uds"].as_array().unwrap();
+        assert_eq!(uds.len(), 1);
+        assert_eq!(uds[0], "/tmp/vless-xhttp.socket");
+
+        // v6 legacy path remains untouched for historical snapshot verification
+        let v6_xray = render_xray(&validated, &[], "6").unwrap();
+        let v6_tags: Vec<&str> = v6_xray["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|i| i["tag"].as_str())
+            .collect();
+        assert!(v6_tags.contains(&"vless-ws"));
+    }
+
+    #[test]
+    fn v7_custom_vless_inbounds_get_full_stream_settings_hardened_nginx_and_device_identity() {
+        use nodectl_contracts::catalogue::{
+            Inbound, Listener, Protocol, Security, Transport as CatTransport, VlessFlow,
+            materialize_legacy_v1_into_catalogue,
+        };
+
+        let mut cfg = sample_generic_config();
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: Default::default(),
+            inbounds: Default::default(),
+        };
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+
+        let custom_ws_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".parse().unwrap();
+        let custom_tls_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".parse().unwrap();
+        {
+            let m = cfg.management.as_mut().unwrap();
+            m.inbounds.insert(
+                custom_ws_id,
+                Inbound {
+                    remark: "custom-ws-uds".into(),
+                    protocol: Protocol::Vless,
+                    path: "/custom/edge/ws".into(),
+                    port: 0,
+                    enabled: true,
+                    transport: Some(CatTransport::Ws),
+                    security: Some(Security::Tls),
+                    listener: Some(Listener::SharedHttps),
+                    xhttp_mode: None,
+                    flow: None,
+                    vless_encryption: None,
+                    fallback_parent: None,
+                    expires: None,
+                    tunnel: None,
+                    tun: None,
+                    sniffing: Some(true),
+                    tag: Some("custom-ws".into()),
+                    uds_socket: None,
+                    reality_server_names: None,
+                    reality_target: None,
+                    xver: None,
+                    listen: None,
+                    sniffing_override: Some(vec!["http".into(), "tls".into()]),
+                    route_only: Some(true),
+                    stream_extra: Some(r#"{"sockopt":{"tcpFastOpen":true}}"#.into()),
+                },
+            );
+            m.inbounds.insert(
+                custom_tls_id,
+                Inbound {
+                    remark: "custom-grpc-tls".into(),
+                    protocol: Protocol::Vless,
+                    path: "/svc/grpc".into(),
+                    port: 10443,
+                    enabled: true,
+                    transport: Some(CatTransport::Grpc),
+                    security: Some(Security::Tls),
+                    listener: Some(Listener::Dedicated),
+                    xhttp_mode: None,
+                    flow: Some(VlessFlow::Vision),
+                    vless_encryption: None,
+                    fallback_parent: None,
+                    expires: None,
+                    tunnel: None,
+                    tun: None,
+                    sniffing: None,
+                    tag: Some("custom-grpc".into()),
+                    uds_socket: None,
+                    reality_server_names: None,
+                    reality_target: None,
+                    xver: None,
+                    listen: None,
+                    sniffing_override: None,
+                    route_only: None,
+                    stream_extra: None,
+                },
+            );
+        }
+
+        let validated = ValidatedConfig::try_new(cfg.clone(), secrets.clone()).unwrap();
+        let files = render_files(&validated, &[], "7").unwrap();
+        let xray: Value = serde_json::from_slice(&files["xray.json"]).unwrap();
+        let inbounds = xray["inbounds"].as_array().unwrap();
+
+        let ws_ib = inbounds.iter().find(|i| i["tag"] == "custom-ws").unwrap();
+        assert_eq!(ws_ib["streamSettings"]["network"], "ws");
+        assert_eq!(
+            ws_ib["streamSettings"]["wsSettings"]["path"],
+            "/custom/edge/ws"
+        );
+        assert_eq!(ws_ib["streamSettings"]["sockopt"]["tcpFastOpen"], true);
+        assert_eq!(ws_ib["sniffing"]["routeOnly"], true);
+        assert_eq!(ws_ib["sniffing"]["destOverride"], json!(["http", "tls"]));
+        assert_eq!(
+            ws_ib["listen"],
+            "/tmp/nodectl-ib-aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa.sock,0660"
+        );
+
+        let grpc_ib = inbounds.iter().find(|i| i["tag"] == "custom-grpc").unwrap();
+        assert_eq!(grpc_ib["streamSettings"]["network"], "grpc");
+        assert_eq!(
+            grpc_ib["streamSettings"]["grpcSettings"]["serviceName"],
+            "svc/grpc"
+        );
+        assert_eq!(grpc_ib["streamSettings"]["security"], "tls");
+        assert_eq!(
+            grpc_ib["streamSettings"]["tlsSettings"]["minVersion"],
+            "1.3"
+        );
+        assert_eq!(
+            grpc_ib["settings"]["clients"][0]["flow"],
+            "xtls-rprx-vision"
+        );
+        // Dual-stack IPv6 clone emitted automatically
+        let grpc_v6 = inbounds
+            .iter()
+            .find(|i| i["tag"] == "custom-grpc-ipv6")
+            .unwrap();
+        assert_eq!(grpc_v6["listen"], "::");
+        assert_eq!(grpc_v6["streamSettings"]["sockopt"]["v6only"], true);
+        assert_eq!(
+            grpc_v6["settings"]["clients"][0]["email"],
+            "node-default:custom-grpc-ipv6"
+        );
+
+        let nginx = std::str::from_utf8(&files["nginx.conf"]).unwrap();
+        assert!(nginx.contains("location = /custom/edge/ws {"));
+        assert!(nginx.contains("proxy_buffering off;"));
+        assert!(nginx.contains("proxy_read_timeout 1h;"));
+        assert!(
+            nginx.contains(
+                "proxy_pass http://unix:/tmp/nodectl-ib-aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa.sock:;"
+            ),
+            "WS UDS location must include trailing colon and hardened directives"
+        );
+
+        // ShareClientIdentity::Device works for custom VLESS inbound in render_host_outbound_with_identity
+        let custom_host = nodectl_contracts::catalogue::Host {
+            remark: "custom-ws-edge".into(),
+            description: String::new(),
+            node: "local".into(),
+            inbound: custom_ws_id.to_string(),
+            addresses: vec!["node.example.com".into()],
+            port: 443,
+            tags: vec![],
+            enabled: true,
+            sni: "node.example.com".into(),
+            alpn: vec!["http/1.1".into()],
+            host_header: "node.example.com".into(),
+            path: "/custom/edge/ws".into(),
+            fingerprint: "chrome".into(),
+            order: 10,
+            mihomo_ip_version: nodectl_contracts::catalogue::IpVersion::Dual,
+            mihomo_udp: true,
+            formats: Default::default(),
+            security: nodectl_contracts::catalogue::HostSecurity::Same,
+            weight: 1,
+            xhttp_mode: None,
+            reality_spider_x: None,
+            reality_public_key: None,
+            reality_short_id: None,
+            pinned_peer_cert_sha256: None,
+            mux_enabled: None,
+            hidden: false,
+            remark_template: None,
+            xhttp_extra: None,
+            ech_config_list: None,
+        };
+        let dev = crate::share_uri::ShareClientIdentity::Device {
+            device_id: "dev-1".into(),
+            label: "laptop".into(),
+            transit_uuid: "cccccccc-cccc-4ccc-8ccc-cccccccccccc".into(),
+        };
+        let outbound = render_host_outbound_with_identity(
+            &cfg,
+            &secrets,
+            &custom_host,
+            "node.example.com",
+            "custom-ws-edge",
+            Some(&dev),
+        )
+        .unwrap();
+        assert_eq!(
+            outbound["settings"]["id"],
+            "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
         );
     }
 }

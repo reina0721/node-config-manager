@@ -947,6 +947,7 @@ mod tests {
                 reality: pair(3),
             }),
             upstreams: Default::default(),
+            inbounds: Default::default(),
         };
         (cfg, secrets)
     }
@@ -1225,6 +1226,15 @@ mod tests {
                 tunnel: None,
                 tun: None,
                 sniffing: None,
+                tag: None,
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
             },
         );
         cat.inbounds.insert(
@@ -1246,6 +1256,15 @@ mod tests {
                 tunnel: None,
                 tun: None,
                 sniffing: None,
+                tag: None,
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
             },
         );
 

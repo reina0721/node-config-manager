@@ -2377,6 +2377,7 @@ mod tests {
             reality_short_id: "0123456789abcdef".into(),
             vless: None,
             upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
         };
         let validated = ValidatedConfig::try_new(initial_cfg.clone(), secrets.clone()).unwrap();
         store.save_inputs(&validated).unwrap();

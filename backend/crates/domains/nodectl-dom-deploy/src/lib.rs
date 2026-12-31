@@ -285,6 +285,7 @@ impl DeployDomain {
             reality_short_id: hex::encode(short_bytes),
             vless: None,
             upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
         };
 
         if config.encrypted() {
