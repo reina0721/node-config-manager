@@ -9,6 +9,7 @@
       "saving": "Applying...",
       "cancel": "Cancel",
       "close": "Close",
+      "copyFailed": "Failed to copy to clipboard",
       "edit": "Edit",
       "clone": "Clone",
       "delete": "Delete",

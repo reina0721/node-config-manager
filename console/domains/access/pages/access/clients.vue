@@ -1112,38 +1112,6 @@ async function onConfirmRevokeDevice() {
   align-items: center;
   gap: 6px;
 }
-.nc-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-block-size: 30px;
-  padding: 4px 12px;
-  border-radius: var(--dk-radius-pill);
-  border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--dk-surface-card);
-  color: var(--md-sys-color-on-surface-variant);
-  font: inherit;
-  font-size: var(--dk-text-xs);
-  font-weight: var(--dk-weight-medium);
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-.nc-status-pill:hover {
-  background: var(--dk-surface-subtle);
-  color: var(--md-sys-color-on-surface);
-}
-.nc-status-pill--active {
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-  border-color: color-mix(in srgb, var(--md-sys-color-primary) 40%, transparent);
-  font-weight: var(--dk-weight-semibold);
-}
-.nc-status-pill__count {
-  padding: 1px 6px;
-  border-radius: var(--dk-radius-pill);
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  font-size: var(--dk-text-2xs);
-}
 .nc-gateway-strip__info {
   display: flex;
   flex-wrap: wrap;

@@ -56,6 +56,9 @@ export type VlessFlow = ApiSchemas['VlessFlow']
 export type Tunnel = ApiSchemas['Tunnel']
 export type TunnelNetwork = ApiSchemas['TunnelNetwork']
 export type Tun = ApiSchemas['Tun']
+export type KeygenKind = ApiSchemas['KeygenKind']
+export type KeygenRequest = ApiSchemas['KeygenRequest']
+export type KeygenResponse = ApiSchemas['KeygenResponse']
 
 export function fetchAccessConfig(): Promise<ConfigResponse> {
   return useApiClient().get<ConfigResponse>('/config')
@@ -88,6 +91,10 @@ export function resetTrafficStats(req: TrafficStatsResetRequest): Promise<Traffi
 
 export function fetchCatalogueCapabilities(): Promise<CatalogueCapabilitiesResponse> {
   return useApiClient().get<CatalogueCapabilitiesResponse>('/catalogue/capabilities')
+}
+
+export function generateCatalogueKey(req: KeygenRequest): Promise<KeygenResponse> {
+  return useApiClient().post<KeygenResponse>('/catalogue/keygen', req)
 }
 
 export function seedDefaultHosts(req: SeedDefaultHostsRequest): Promise<SeedDefaultHostsResponse> {
