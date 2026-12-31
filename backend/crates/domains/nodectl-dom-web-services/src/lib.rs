@@ -9,8 +9,9 @@ pub mod dto;
 pub mod http;
 
 pub use dto::{
-    NginxCertificatesSummary, NginxOverviewResponse, NginxRenderedQuery, NginxRenderedResponse,
-    NginxSitesCommitRequest, NginxSitesCommitResponse, NginxTestRequest, NginxTestResponse,
+    NginxCertificatesSummary, NginxOverviewResponse, NginxReloadResponse, NginxRenderedQuery,
+    NginxRenderedResponse, NginxSitesCommitRequest, NginxSitesCommitResponse, NginxTestRequest,
+    NginxTestResponse,
 };
 pub use http::{WebServicesApiDoc, WebServicesHttpContributor};
 
@@ -499,11 +500,51 @@ mod tests {
             "/web/nginx/sites/commit",
             "/web/nginx/rendered",
             "/web/nginx/test",
+            "/web/nginx/reload",
         ] {
             assert!(
                 doc.paths.paths.contains_key(path),
                 "OpenAPI missing expected path {path}"
             );
         }
+    }
+
+    #[test]
+    fn reorder_sites_edit_reorders_compiled_nginx_server_blocks() {
+        use nodectl_contracts::edge::{
+            EdgeEdit, apply_edge_edits, materialize_legacy_v1_into_edge, seed_edge_site_uuid,
+        };
+
+        let (mut cfg, secrets) = sample_config(true);
+        materialize_legacy_v1_into_edge(&mut cfg);
+        let primary_id = seed_edge_site_uuid("primary");
+        let companion_id = seed_edge_site_uuid("companion-openlist");
+        let ip_default_id = seed_edge_site_uuid("ip-default");
+
+        apply_edge_edits(
+            &mut cfg,
+            &[EdgeEdit::ReorderSites {
+                order: vec![companion_id, primary_id, ip_default_id],
+            }],
+        )
+        .unwrap();
+
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let contributors: Vec<Arc<dyn RenderContributor>> =
+            vec![Arc::new(WebServicesDomain::new())];
+        let files = nodectl_render::render_files(&validated, &contributors, "8").unwrap();
+        let nginx = String::from_utf8(files["nginx.conf"].clone()).unwrap();
+
+        let companion_pos = nginx
+            .find("server_name files.example.com;")
+            .expect("companion server block");
+        let primary_pos = nginx
+            .find("server_name speedtest.example.com;")
+            .expect("primary server block");
+        assert!(
+            companion_pos < primary_pos,
+            "reordered companion site must appear before primary site"
+        );
+        assert_eq!(nginx.matches("quic reuseport").count(), 2);
     }
 }

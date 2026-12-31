@@ -24,6 +24,14 @@ use utoipa::OpenApi;
 
 const ALLOWED_BUILTIN_PROBE_HOSTS: &[&str] = &["1.1.1.1", "www.gstatic.com", "cp.cloudflare.com"];
 
+pub(crate) fn builtin_systemd_unit(tag: &str) -> Option<&'static str> {
+    match tag {
+        "warp" => Some("usque-warp"),
+        "cn-warp" => Some("usque-cn"),
+        _ => None,
+    }
+}
+
 fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -373,12 +381,8 @@ async fn handle_catalogue_egress_probe(
                             if cfg!(target_os = "linux")
                                 && !http.development
                                 && let Some(sd) = &http.systemd
+                                && let Some(unit) = builtin_systemd_unit(&tag_clone)
                             {
-                                let unit = if tag_clone == "warp" {
-                                    "usque-warp"
-                                } else {
-                                    "usque-cn-warp"
-                                };
                                 let active = sd
                                     .status(unit)
                                     .map(|st| st.active_state == "active")
@@ -536,6 +540,13 @@ mod tests {
         assert!(doc.paths.paths.contains_key("/routing/match"));
         assert!(doc.paths.paths.contains_key("/outbounds/test"));
         assert!(doc.paths.paths.contains_key("/catalogue/egress/probe"));
+    }
+
+    #[test]
+    fn builtin_probe_maps_cn_warp_to_usque_cn_unit() {
+        assert_eq!(builtin_systemd_unit("warp"), Some("usque-warp"));
+        assert_eq!(builtin_systemd_unit("cn-warp"), Some("usque-cn"));
+        assert_eq!(builtin_systemd_unit("direct"), None);
     }
 
     #[test]

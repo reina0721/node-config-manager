@@ -102,3 +102,15 @@ pub struct NginxTestResponse {
     pub stderr: String,
     pub conflicts: Vec<RouteConflict>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct NginxReloadResponse {
+    pub ok: bool,
+    pub skipped: bool,
+    pub preflight_ok: bool,
+    pub reloaded: bool,
+    pub duration_ms: u64,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<String>,
+}
