@@ -6,18 +6,39 @@ use base64::{
 use nodectl_contracts::{
     Config, Secrets,
     catalogue::{
-        Catalogue, Format, Host, HostSecurity, InboundTargetSpec, IpVersion, Listener, Protocol,
-        Security, SubSortMode, Transport, VlessFlow, XhttpMode, adapt_legacy_v1_to_catalogue,
-        derive_ss2022_user_key, resolve_inbound_client_uuid, resolve_inbound_password,
-        resolve_inbound_reality_keys, resolve_inbound_ss_method, resolve_inbound_ss2022_key,
-        resolve_inbound_vless_pair,
+        Catalogue, Format, Host, HostSecurity, InboundTargetSpec, IpVersion, Listener,
+        MkcpHeaderType, Protocol, Security, SubSortMode, Transport, VlessFlow, XhttpMode,
+        adapt_legacy_v1_to_catalogue, derive_ss2022_user_key, resolve_inbound_client_uuid,
+        resolve_inbound_password, resolve_inbound_reality_keys, resolve_inbound_ss_method,
+        resolve_inbound_ss2022_key, resolve_inbound_vless_pair,
     },
     ports::SubscriptionClientView,
 };
 use nodectl_kernel::{DomainError, ErrorCode};
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn mkcp_header_type_str(ht: MkcpHeaderType) -> Option<&'static str> {
+    match ht {
+        MkcpHeaderType::None => None,
+        MkcpHeaderType::Srtp => Some("srtp"),
+        MkcpHeaderType::Utp => Some("utp"),
+        MkcpHeaderType::WechatVideo => Some("wechat-video"),
+        MkcpHeaderType::Dtls => Some("dtls"),
+        MkcpHeaderType::Wireguard => Some("wireguard"),
+        MkcpHeaderType::Dns => Some("dns"),
+    }
+}
 
 /// RFC 3986 query value encoding: encodes everything except unreserved `A-Z a-z 0-9 - . _ ~`.
 const URI_COMPONENT_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -253,6 +274,11 @@ pub fn compile_share_uri(
 ) -> Result<CompiledShareLink, DomainError> {
     let target = Catalogue::resolve_inbound_target(c, &host.inbound)
         .ok_or_else(|| DomainError::validation("host references an unknown inbound"))?;
+    if !target.is_effective_enabled(now_unix_secs()) {
+        return Err(DomainError::validation(
+            "host references a disabled or expired inbound",
+        ));
+    }
     if matches!(identity, ShareClientIdentity::Device { .. })
         && !target_supports_device_scoped_share(&target)
     {
@@ -457,6 +483,19 @@ pub fn compile_share_uri(
                         ));
                     }
                 }
+                Transport::Mkcp => {
+                    if let Some(ts) = target.transport_settings.as_ref() {
+                        if let Some(ht) = ts.kcp_header_type.and_then(mkcp_header_type_str) {
+                            params.push(("headerType".into(), ht.into()));
+                        }
+                        if let Some(seed) = ts.kcp_seed.as_deref().filter(|v| !v.is_empty()) {
+                            params.push((
+                                "seed".into(),
+                                utf8_percent_encode(seed, URI_COMPONENT_SET).to_string(),
+                            ));
+                        }
+                    }
+                }
                 _ => {}
             }
 
@@ -473,6 +512,26 @@ pub fn compile_share_uri(
         Protocol::Vmess => {
             let uuid = resolve_vless_or_vmess_uuid(&target, s, identity)?;
             let net_type = transport_uri_type(target.stack.transport)?;
+            let kcp_header = if target.stack.transport == Transport::Mkcp {
+                target
+                    .transport_settings
+                    .as_ref()
+                    .and_then(|ts| ts.kcp_header_type)
+                    .and_then(mkcp_header_type_str)
+                    .unwrap_or("none")
+            } else {
+                "none"
+            };
+            let vmess_path = if target.stack.transport == Transport::Mkcp && eff_path.is_empty() {
+                target
+                    .transport_settings
+                    .as_ref()
+                    .and_then(|ts| ts.kcp_seed.as_deref())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or("")
+            } else {
+                eff_path
+            };
             let payload = VmessV2Payload {
                 v: "2",
                 ps: display_remark,
@@ -482,9 +541,9 @@ pub fn compile_share_uri(
                 aid: "0",
                 scy: "auto",
                 net: net_type,
-                header_type: "none",
+                header_type: kcp_header,
                 host: eff_host_header,
-                path: eff_path,
+                path: vmess_path,
                 tls: if eff_sec == Security::Tls { "tls" } else { "" },
                 sni: if eff_sec == Security::Tls {
                     eff_sni
@@ -622,6 +681,18 @@ pub fn compile_share_uri(
                     utf8_percent_encode(ech, URI_COMPONENT_SET).to_string(),
                 ));
             }
+            if let Some(pw) = target
+                .protocol_settings
+                .as_ref()
+                .and_then(|ps| ps.hy2_salamander_password.as_deref())
+                .filter(|v| !v.is_empty())
+            {
+                params.push(("obfs".into(), "salamander".into()));
+                params.push((
+                    "obfs-password".into(),
+                    utf8_percent_encode(pw, URI_COMPONENT_SET).to_string(),
+                ));
+            }
             let query = if params.is_empty() {
                 String::new()
             } else {
@@ -675,6 +746,11 @@ pub fn compile_host_share_links(
 ) -> Result<Vec<CompiledShareLink>, DomainError> {
     let target = Catalogue::resolve_inbound_target(c, &host.inbound)
         .ok_or_else(|| DomainError::validation("host references an unknown inbound"))?;
+    if !target.is_effective_enabled(now_unix_secs()) {
+        return Err(DomainError::validation(
+            "host references a disabled or expired inbound",
+        ));
+    }
     let username = match identity {
         ShareClientIdentity::NodeDefault => None,
         ShareClientIdentity::Device { label, .. } => Some(label.as_str()),
@@ -818,13 +894,18 @@ pub fn collect_hosts_with_direct_fallback(c: &Config) -> Vec<(Option<String>, Ho
         }
     }
 
+    let now_unix = now_unix_secs();
     let mut out: Vec<(Option<String>, Host)> = explicit
         .into_iter()
+        .filter(|(_, h)| {
+            Catalogue::resolve_inbound_target(c, &h.inbound)
+                .is_some_and(|t| t.is_effective_enabled(now_unix))
+        })
         .map(|(id, h)| (Some(id), h.clone()))
         .collect();
 
     for (ib_id, ib) in &cat.inbounds {
-        if !ib.enabled {
+        if !ib.is_effective_enabled(now_unix) {
             continue;
         }
         let id_str = ib_id.to_string();
@@ -832,7 +913,7 @@ pub fn collect_hosts_with_direct_fallback(c: &Config) -> Vec<(Option<String>, Ho
             continue;
         }
         if let Some(target) = Catalogue::resolve_inbound_target(c, &id_str)
-            && target.enabled
+            && target.is_effective_enabled(now_unix)
             && let Some(direct) = synthesize_direct_host(c, &target)
         {
             out.push((None, direct));
@@ -851,6 +932,7 @@ pub fn collect_client_hosts(
 ) -> Vec<(Option<String>, Host)> {
     let cat = adapt_legacy_v1_to_catalogue(c);
     let all_hosts = collect_hosts_with_direct_fallback(c);
+    let now_unix = now_unix_secs();
 
     let scoped = !client.inbounds.is_empty() || !client.groups.is_empty();
     let mut allowed_host_ids: BTreeSet<String> = BTreeSet::new();
@@ -879,7 +961,7 @@ pub fn collect_client_hosts(
             let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
                 return false;
             };
-            if !target.enabled {
+            if !target.is_effective_enabled(now_unix) {
                 return false;
             }
             if !scoped {
@@ -903,12 +985,13 @@ pub fn compile_client_share_links(
 ) -> Result<Vec<CompiledShareLink>, DomainError> {
     let identity = ShareClientIdentity::from_subscription_client(client);
     let hosts = collect_client_hosts(c, client);
+    let now_unix = now_unix_secs();
     let mut out = Vec::new();
     for (_, host) in hosts {
         let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
             continue;
         };
-        if !target.enabled || !target_supports_share_uri(&target) {
+        if !target.is_effective_enabled(now_unix) || !target_supports_share_uri(&target) {
             continue;
         }
         let compiled = compile_host_share_links(c, s, &host, &identity, include_qr)?;
@@ -1555,5 +1638,191 @@ mod tests {
         assert_eq!(all_links.len(), 5);
         let tr_link = all_links.iter().find(|l| l.scheme == "trojan").unwrap();
         assert!(tr_link.uri.starts_with("trojan://alice-secret-password@"));
+    }
+
+    #[test]
+    fn share_uri_emits_mkcp_params_hy2_salamander_and_enforces_expires() {
+        use nodectl_contracts::catalogue::{InboundProtocolSettings, InboundTransportSettings};
+
+        let (mut cfg, secrets) = golden_config_and_secrets();
+        let uid_vless_kcp = "11111111-1111-4111-8111-111111111101".parse().unwrap();
+        let uid_vmess_kcp = "11111111-1111-4111-8111-111111111102".parse().unwrap();
+        let uid_hy2 = "11111111-1111-4111-8111-111111111103".parse().unwrap();
+        let uid_expired = "11111111-1111-4111-8111-111111111104".parse().unwrap();
+
+        let mk_ib = |remark: &str, protocol, transport, security, port| Inbound {
+            remark: remark.into(),
+            protocol,
+            path: String::new(),
+            port,
+            enabled: true,
+            transport: Some(transport),
+            security: Some(security),
+            listener: Some(Listener::Dedicated),
+            xhttp_mode: None,
+            flow: None,
+            vless_encryption: None,
+            fallback_parent: None,
+            expires: None,
+            tunnel: None,
+            tun: None,
+            sniffing: None,
+            tag: None,
+            uds_socket: None,
+            reality_server_names: None,
+            reality_target: None,
+            xver: None,
+            listen: None,
+            sniffing_override: None,
+            route_only: None,
+            stream_extra: None,
+            sniffing_metadata_only: None,
+            sniffing_domains_excluded: Vec::new(),
+            sniffing_ips_excluded: Vec::new(),
+            protocol_settings: None,
+            transport_settings: None,
+            security_settings: None,
+        };
+
+        let mut cat = Catalogue {
+            materialized_builtins: true,
+            ..Default::default()
+        };
+        let mut vl_kcp = mk_ib(
+            "vl-kcp",
+            Protocol::Vless,
+            Transport::Mkcp,
+            Security::None,
+            20001,
+        );
+        vl_kcp.transport_settings = Some(InboundTransportSettings {
+            kcp_header_type: Some(MkcpHeaderType::WechatVideo),
+            kcp_seed: Some("kcp-seed-1".into()),
+            ..Default::default()
+        });
+        let mut vm_kcp = mk_ib(
+            "vm-kcp",
+            Protocol::Vmess,
+            Transport::Mkcp,
+            Security::None,
+            20002,
+        );
+        vm_kcp.transport_settings = Some(InboundTransportSettings {
+            kcp_header_type: Some(MkcpHeaderType::Srtp),
+            kcp_seed: Some("vmess-seed".into()),
+            ..Default::default()
+        });
+        let mut hy2 = mk_ib(
+            "hy2-sal",
+            Protocol::Hysteria2,
+            Transport::Hysteria,
+            Security::Tls,
+            20003,
+        );
+        hy2.protocol_settings = Some(InboundProtocolSettings {
+            hy2_salamander_password: Some("sal-pw".into()),
+            ..Default::default()
+        });
+        let mut expired = mk_ib(
+            "exp-tr",
+            Protocol::Trojan,
+            Transport::Raw,
+            Security::Tls,
+            20004,
+        );
+        expired.expires = Some(1);
+
+        cat.inbounds.insert(uid_vless_kcp, vl_kcp);
+        cat.inbounds.insert(uid_vmess_kcp, vm_kcp);
+        cat.inbounds.insert(uid_hy2, hy2);
+        cat.inbounds.insert(uid_expired, expired);
+        cfg.management = Some(cat);
+
+        // collect_hosts_with_direct_fallback omits expired inbound
+        let collected = collect_hosts_with_direct_fallback(&cfg);
+        assert_eq!(collected.len(), 3);
+        assert!(
+            collected
+                .iter()
+                .all(|(_, h)| h.inbound != uid_expired.to_string())
+        );
+
+        // VLESS mKCP URI
+        let vl_host = &collected
+            .iter()
+            .find(|(_, h)| h.inbound == uid_vless_kcp.to_string())
+            .unwrap()
+            .1;
+        let vl_link = compile_share_uri(
+            &cfg,
+            &secrets,
+            vl_host,
+            "speedtest.example.com",
+            "vl-kcp",
+            &ShareClientIdentity::NodeDefault,
+            false,
+        )
+        .unwrap();
+        assert!(vl_link.uri.contains("type=kcp"));
+        assert!(vl_link.uri.contains("headerType=wechat-video"));
+        assert!(vl_link.uri.contains("seed=kcp-seed-1"));
+
+        // VMess mKCP URI
+        let vm_host = &collected
+            .iter()
+            .find(|(_, h)| h.inbound == uid_vmess_kcp.to_string())
+            .unwrap()
+            .1;
+        let vm_link = compile_share_uri(
+            &cfg,
+            &secrets,
+            vm_host,
+            "speedtest.example.com",
+            "vm-kcp",
+            &ShareClientIdentity::NodeDefault,
+            false,
+        )
+        .unwrap();
+        let vm_b64 = vm_link.uri.strip_prefix("vmess://").unwrap();
+        let vm_json: serde_json::Value =
+            serde_json::from_slice(&BASE64_STANDARD.decode(vm_b64).unwrap()).unwrap();
+        assert_eq!(vm_json["net"], "kcp");
+        assert_eq!(vm_json["type"], "srtp");
+        assert_eq!(vm_json["path"], "vmess-seed");
+
+        // Hysteria2 Salamander URI
+        let hy2_host = &collected
+            .iter()
+            .find(|(_, h)| h.inbound == uid_hy2.to_string())
+            .unwrap()
+            .1;
+        let hy2_link = compile_share_uri(
+            &cfg,
+            &secrets,
+            hy2_host,
+            "speedtest.example.com",
+            "hy2-sal",
+            &ShareClientIdentity::NodeDefault,
+            false,
+        )
+        .unwrap();
+        assert!(hy2_link.uri.contains("obfs=salamander"));
+        assert!(hy2_link.uri.contains("obfs-password=sal-pw"));
+
+        // Expired inbound rejected directly by compile_share_uri
+        let mut exp_host = hy2_host.clone();
+        exp_host.inbound = uid_expired.to_string();
+        assert!(
+            compile_share_uri(
+                &cfg,
+                &secrets,
+                &exp_host,
+                "speedtest.example.com",
+                "exp",
+                &ShareClientIdentity::NodeDefault,
+                false,
+            )
+            .is_err()
+        );
     }
 }

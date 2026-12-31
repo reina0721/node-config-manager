@@ -30,6 +30,26 @@ use std::sync::Arc;
 use utoipa::OpenApi;
 use uuid::Uuid;
 
+fn resolve_public_base_url(store: &nodectl_sys_store::ReleaseStore) -> String {
+    store
+        .load_raw_inputs()
+        .ok()
+        .and_then(|(c, _)| {
+            let has_override = c
+                .distribution
+                .as_ref()
+                .and_then(|d| d.public_base_url.as_deref())
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty());
+            if has_override || !c.node.domain.trim().is_empty() {
+                Some(c.public_subscription_base_url())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default()
+}
+
 /// Build zero-header `/nodes/sub/{sub_id}` subscription URLs for a Direct (or token-bearing) account.
 pub(crate) fn build_direct_sub_links(
     id: Uuid,
@@ -37,12 +57,15 @@ pub(crate) fn build_direct_sub_links(
     label: String,
     auth_mode: ProxyAuthMode,
     sub_id: &str,
-    cfg_domain: &str,
+    base_or_domain: &str,
 ) -> DeviceLinksData {
-    let sub_base = if cfg_domain.trim().is_empty() {
+    let trimmed = base_or_domain.trim().trim_end_matches('/');
+    let sub_base = if trimmed.is_empty() {
         format!("/nodes/sub/{sub_id}")
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        format!("{trimmed}/nodes/sub/{sub_id}")
     } else {
-        format!("https://{cfg_domain}/nodes/sub/{sub_id}")
+        format!("https://{trimmed}/nodes/sub/{sub_id}")
     };
     let qr_svg = render_qr_svg(&sub_base).ok();
     DeviceLinksData {
@@ -138,12 +161,12 @@ async fn handle_proxy_access_export(
         .blocking
         .run(move || {
             let db = domain.load()?;
-            let cfg_domain = store
-                .load_raw_inputs()
-                .ok()
-                .map(|(c, _)| c.node.domain)
-                .unwrap_or_default();
-            let url = format!("https://{cfg_domain}/nodes/");
+            let base = resolve_public_base_url(&store);
+            let url = if base.is_empty() {
+                "/nodes/".to_owned()
+            } else {
+                format!("{base}/nodes/")
+            };
             let qr_svg = render_qr_svg(&url).ok();
             let accounts = db
                 .accounts
@@ -201,11 +224,7 @@ async fn handle_proxy_access_client_links(
         .blocking
         .run(move || {
             let db = domain.load()?;
-            let cfg_domain = store
-                .load_raw_inputs()
-                .ok()
-                .map(|(c, _)| c.node.domain)
-                .unwrap_or_default();
+            let cfg_base = resolve_public_base_url(&store);
 
             if let Some(acct) = db.accounts.get(&id) {
                 return Ok(DeviceLinksResponse {
@@ -215,7 +234,7 @@ async fn handle_proxy_access_client_links(
                         acct.username.clone(),
                         acct.auth_mode,
                         &acct.sub_id,
-                        &cfg_domain,
+                        &cfg_base,
                     ),
                 });
             }
@@ -236,12 +255,16 @@ async fn handle_proxy_access_client_links(
                         device.label.clone(),
                         acct.auth_mode,
                         &acct.sub_id,
-                        &cfg_domain,
+                        &cfg_base,
                     ),
                 });
             }
 
-            let base = format!("https://{cfg_domain}/nodes/");
+            let base = if cfg_base.is_empty() {
+                "/nodes/".to_owned()
+            } else {
+                format!("{cfg_base}/nodes/")
+            };
             let url = format!("{base}?device={id}");
             let qr_svg = render_qr_svg(&url).ok();
             Ok(DeviceLinksResponse {

@@ -41,7 +41,7 @@ async fn handle_share_status(
             let enabled_in_config = cfg.as_ref().is_some_and(|c| c.distributes());
             let endpoint_url = cfg
                 .as_ref()
-                .map(|c| format!("https://{}/nodes/", c.node.domain))
+                .map(|c| format!("{}/nodes/", c.public_subscription_base_url()))
                 .unwrap_or_default();
             Ok(ShareStatusResponse {
                 data: ShareStatusData {
@@ -78,12 +78,11 @@ async fn handle_share_rotate(
         .blocking
         .run(move || {
             let token = ShareDomain::rotate_token(&store)?;
-            let domain = store
+            let endpoint_url = store
                 .load_raw_inputs()
                 .ok()
-                .map(|(c, _)| c.node.domain)
-                .unwrap_or_default();
-            let endpoint_url = format!("https://{domain}/nodes/");
+                .map(|(c, _)| format!("{}/nodes/", c.public_subscription_base_url()))
+                .unwrap_or_else(|| "https:///nodes/".to_owned());
             let qr_svg = render_qr_svg(&endpoint_url).ok();
             // best-effort: token already atomically rotated on disk.
             let _ = audit.append("admin", "share_rotate", true, None);

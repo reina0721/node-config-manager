@@ -1,23 +1,48 @@
 use crate::{
     engine::{
         format_host_remark, protocol_supports_xray_host_export, render_host_outbound,
-        render_profiles,
+        render_profiles, wg_public_key_from_private,
     },
-    share_uri::{collect_client_hosts, synthesize_direct_host},
+    share_uri::{collect_client_hosts, format_uri_authority, synthesize_direct_host},
 };
 use nodectl_contracts::{
     Config, Secrets,
     catalogue::{
         Catalogue, Format, Host, Protocol, Security, SubSortMode, Transport,
-        adapt_legacy_v1_to_catalogue, derive_ss2022_user_key, resolve_inbound_ss_method,
-        resolve_inbound_ss2022_key,
+        adapt_legacy_v1_to_catalogue, derive_inbound_secret_bytes, derive_ss2022_user_key,
+        resolve_inbound_ss_method, resolve_inbound_ss2022_key, resolve_inbound_wg_private_key,
     },
     ports::SubscriptionClientView,
 };
 use nodectl_kernel::{DomainError, ErrorCode};
 use qrcode::{QrCode, render::svg};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn extract_salamander_password(stream: &Value) -> Option<&str> {
+    stream["finalmask"]["udp"]
+        .as_array()?
+        .iter()
+        .find_map(|entry| {
+            (entry["type"] == "salamander")
+                .then(|| entry["settings"]["password"].as_str())
+                .flatten()
+                .filter(|pw| !pw.is_empty())
+        })
+}
+
+fn parse_mbps_u32(raw: &str) -> Option<u32> {
+    raw.split_whitespace().next()?.parse::<u32>().ok()
+}
 
 /// Extract VLESS outbound endpoint & user fields supporting both Xray v26.12+ flat `settings`
 /// and legacy nested `settings.vnext[0].users[0]` snapshots.
@@ -188,11 +213,30 @@ fn mihomo_managed_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
             "alpn": ["h3"],
             "udp-relay-mode": "native"
         }),
-        "hysteria" | "hysteria2" => json!({
-            "type": "hysteria2",
-            "password": stream["hysteriaSettings"]["auth"],
-            "sni": stream["tlsSettings"]["serverName"]
-        }),
+        "hysteria" | "hysteria2" => {
+            let mut hy = json!({
+                "type": "hysteria2",
+                "password": stream["hysteriaSettings"]["auth"],
+                "sni": stream["tlsSettings"]["serverName"]
+            });
+            if let Some(pw) = extract_salamander_password(stream) {
+                hy["obfs"] = json!("salamander");
+                hy["obfs-password"] = json!(pw);
+            }
+            if let Some(up) = stream["finalmask"]["quicParams"]["brutalUp"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+            {
+                hy["up"] = json!(up);
+            }
+            if let Some(down) = stream["finalmask"]["quicParams"]["brutalDown"]
+                .as_str()
+                .filter(|v| !v.is_empty())
+            {
+                hy["down"] = json!(down);
+            }
+            hy
+        }
         _ => json!({ "type": protocol }),
     };
     node["name"] = json!(name);
@@ -241,6 +285,7 @@ fn expand_explicit_mihomo_hosts(
         }
     }
 
+    let now_unix = now_unix_secs();
     let mut out = Vec::new();
     for (host_id, host) in enabled {
         if !host.formats.contains(&Format::Mihomo) {
@@ -249,9 +294,10 @@ fn expand_explicit_mihomo_hosts(
         let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
             continue;
         };
-        if !target.enabled
+        if !target.is_effective_enabled(now_unix)
             || !protocol_supports_xray_host_export(target.protocol)
             || target.stack.transport == Transport::Mkcp
+            || target.protocol == Protocol::Wireguard
         {
             continue;
         }
@@ -289,7 +335,7 @@ fn expand_explicit_mihomo_hosts(
 
     // Direct Host fallback for standalone enabled inbounds with zero attached hosts.
     for (ib_id, ib) in &m.inbounds {
-        if !ib.enabled {
+        if !ib.is_effective_enabled(now_unix) {
             continue;
         }
         let id_str = ib_id.to_string();
@@ -299,9 +345,10 @@ fn expand_explicit_mihomo_hosts(
         let Some(target) = Catalogue::resolve_inbound_target(c, &id_str) else {
             continue;
         };
-        if !target.enabled
+        if !target.is_effective_enabled(now_unix)
             || !protocol_supports_xray_host_export(target.protocol)
             || target.stack.transport == Transport::Mkcp
+            || target.protocol == Protocol::Wireguard
         {
             continue;
         }
@@ -971,6 +1018,7 @@ fn expand_client_outbounds(
     let mut seen_names = BTreeSet::new();
     let mut out = Vec::new();
 
+    let now_unix = now_unix_secs();
     for (host_id, host) in hosts {
         if require_mihomo_format && !host.formats.contains(&Format::Mihomo) {
             continue;
@@ -978,9 +1026,11 @@ fn expand_client_outbounds(
         let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
             continue;
         };
-        if !target.enabled
+        if !target.is_effective_enabled(now_unix)
             || !protocol_supports_xray_host_export(target.protocol)
-            || (require_mihomo_format && target.stack.transport == Transport::Mkcp)
+            || (require_mihomo_format
+                && (target.stack.transport == Transport::Mkcp
+                    || target.protocol == Protocol::Wireguard))
         {
             continue;
         }
@@ -1303,13 +1353,34 @@ pub fn singbox_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
             "method": settings["method"],
             "password": settings["password"]
         }),
-        "hysteria" | "hysteria2" => json!({
-            "type": "hysteria2",
-            "tag": name,
-            "server": settings["address"],
-            "server_port": settings["port"],
-            "password": stream["hysteriaSettings"]["auth"]
-        }),
+        "hysteria" | "hysteria2" => {
+            let mut hy = json!({
+                "type": "hysteria2",
+                "tag": name,
+                "server": settings["address"],
+                "server_port": settings["port"],
+                "password": stream["hysteriaSettings"]["auth"]
+            });
+            if let Some(pw) = extract_salamander_password(stream) {
+                hy["obfs"] = json!({
+                    "type": "salamander",
+                    "password": pw
+                });
+            }
+            if let Some(up) = stream["finalmask"]["quicParams"]["brutalUp"]
+                .as_str()
+                .and_then(parse_mbps_u32)
+            {
+                hy["up_mbps"] = json!(up);
+            }
+            if let Some(down) = stream["finalmask"]["quicParams"]["brutalDown"]
+                .as_str()
+                .and_then(parse_mbps_u32)
+            {
+                hy["down_mbps"] = json!(down);
+            }
+            hy
+        }
         other => json!({
             "type": other,
             "tag": name,
@@ -1329,6 +1400,112 @@ pub fn singbox_node(name: &str, o: &Value, host: Option<&Host>) -> Value {
         node["transport"] = tr;
     }
     node
+}
+
+/// Render a complete sing-box JSON subscription configuration for node-default clients.
+pub fn singbox_config_doc(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
+    let profiles = render_profiles(c, s)?;
+    let mut tags = Vec::new();
+    let mut proxy_outbounds = Vec::new();
+    if let Some(arr) = profiles["profiles"].as_array() {
+        for item in arr {
+            let outbound = &item["outbound"];
+            if outbound["protocol"] == "wireguard" || outbound["streamSettings"]["network"] == "kcp"
+            {
+                continue;
+            }
+            let name = item["name"].as_str().unwrap_or("node").to_owned();
+            tags.push(name.clone());
+            proxy_outbounds.push(singbox_node(&name, outbound, None));
+        }
+    }
+
+    let mut selector_choices = Vec::with_capacity(tags.len() + 1);
+    if !tags.is_empty() {
+        selector_choices.push("auto".to_owned());
+    }
+    selector_choices.extend(tags.iter().cloned());
+
+    let mut outbounds = vec![json!({
+        "type": "selector",
+        "tag": "proxy",
+        "outbounds": selector_choices
+    })];
+    if !tags.is_empty() {
+        outbounds.push(json!({
+            "type": "urltest",
+            "tag": "auto",
+            "outbounds": tags,
+            "url": "https://www.gstatic.com/generate_204",
+            "interval": "5m"
+        }));
+    }
+    outbounds.extend(proxy_outbounds);
+    outbounds.push(json!({
+        "type": "direct",
+        "tag": "direct"
+    }));
+
+    Ok(json!({
+        "log": { "level": "warn" },
+        "outbounds": outbounds,
+        "route": { "final": "proxy" }
+    }))
+}
+
+/// Render a standard WireGuard `.conf` client profile for a WireGuard `(host, address)` target.
+pub fn render_wireguard_client_conf(
+    c: &Config,
+    s: &Secrets,
+    host: &Host,
+    address: &str,
+) -> Result<String, DomainError> {
+    use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
+
+    let target = Catalogue::resolve_inbound_target(c, &host.inbound)
+        .ok_or_else(|| DomainError::validation("host references an unknown inbound"))?;
+    if target.protocol != Protocol::Wireguard {
+        return Err(DomainError::validation(
+            "wireguard client config export requires a wireguard inbound",
+        ));
+    }
+    let target_uid = target
+        .id
+        .parse()
+        .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
+    let server_priv = resolve_inbound_wg_private_key(s, target_uid);
+    let server_pub = wg_public_key_from_private(&server_priv)?;
+    let client_priv = BASE64_STANDARD.encode(derive_inbound_secret_bytes(
+        s,
+        target_uid,
+        "wireguard-client-key",
+    ));
+    let ps = target.protocol_settings.as_ref();
+    let addr_line = ps
+        .filter(|p| !p.wg_addresses.is_empty())
+        .map(|p| p.wg_addresses.join(", "))
+        .unwrap_or_else(|| "10.0.0.2/32".to_owned());
+    let dns = ps
+        .and_then(|p| p.wg_remote_dns.as_deref())
+        .filter(|v| !v.is_empty())
+        .unwrap_or("1.1.1.1");
+    let mtu = ps.and_then(|p| p.wg_mtu).unwrap_or(1420);
+    let endpoint = format_uri_authority(address, host.port);
+
+    let mut conf = format!(
+        "[Interface]\nPrivateKey = {client_priv}\nAddress = {addr_line}\nDNS = {dns}\nMTU = {mtu}\n\n[Peer]\nPublicKey = {server_pub}\n"
+    );
+    if let Some(psk) = ps
+        .and_then(|p| p.wg_peers.first())
+        .and_then(|peer| peer.pre_shared_key.as_deref())
+        .filter(|v| !v.is_empty())
+    {
+        conf.push_str(&format!("PresharedKey = {psk}\n"));
+    }
+    conf.push_str(&format!(
+        "Endpoint = {endpoint}\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"
+    ));
+    Ok(conf)
 }
 
 /// Render a complete sing-box JSON subscription configuration for a `SubscriptionClientView`.
@@ -1750,13 +1927,13 @@ mod tests {
         cat.inbounds.insert(
             wg_ib_id,
             Inbound {
-                remark: "wg".into(),
-                protocol: Protocol::Wireguard,
+                remark: "tuic".into(),
+                protocol: Protocol::Tuic,
                 path: String::new(),
                 port: 51820,
                 enabled: true,
-                transport: Some(CatTransport::Wireguard),
-                security: Some(Security::None),
+                transport: Some(CatTransport::Tuic),
+                security: Some(Security::Tls),
                 listener: Some(Listener::Dedicated),
                 xhttp_mode: None,
                 flow: None,
@@ -2239,5 +2416,227 @@ mod tests {
                 .ends_with(&format!(":{expected_user_key}")),
             "Protocol::Shadowsocks with 2022-blake3-* must derive SIP022 server_psk:user_psk"
         );
+    }
+
+    #[test]
+    fn wave_f_exporters_wireguard_mkcp_hy2_salamander_singbox_and_no_allow_insecure() {
+        use nodectl_contracts::{
+            catalogue::{
+                Catalogue, HostSecurity, HysteriaCongestion, Inbound, InboundProtocolSettings,
+                InboundTransportSettings, IpVersion, Listener, MkcpHeaderType, Protocol, Security,
+                Transport as CatTransport, materialize_legacy_v1_into_catalogue,
+            },
+            config::InboundSecret,
+        };
+
+        let (mut cfg, mut secrets) = sample_config(false);
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+
+        // No deprecated allowInsecure in legacy or host outbounds
+        let xhttp_out = crate::engine::render_outbound(&cfg, &secrets, "xhttp", "chrome").unwrap();
+        assert!(
+            xhttp_out["streamSettings"]["tlsSettings"]
+                .get("allowInsecure")
+                .is_none()
+        );
+
+        let wg_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1".parse().unwrap();
+        let hy2_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2".parse().unwrap();
+        let kcp_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3".parse().unwrap();
+        let exp_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4".parse().unwrap();
+
+        let mk_ib = |remark: &str, protocol, transport, security, port| Inbound {
+            remark: remark.into(),
+            protocol,
+            path: String::new(),
+            port,
+            enabled: true,
+            transport: Some(transport),
+            security: Some(security),
+            listener: Some(Listener::Dedicated),
+            xhttp_mode: None,
+            flow: None,
+            vless_encryption: None,
+            fallback_parent: None,
+            expires: None,
+            tunnel: None,
+            tun: None,
+            sniffing: None,
+            tag: Some(remark.into()),
+            uds_socket: None,
+            reality_server_names: None,
+            reality_target: None,
+            xver: None,
+            listen: None,
+            sniffing_override: None,
+            route_only: None,
+            stream_extra: None,
+            sniffing_metadata_only: None,
+            sniffing_domains_excluded: Vec::new(),
+            sniffing_ips_excluded: Vec::new(),
+            protocol_settings: None,
+            transport_settings: None,
+            security_settings: None,
+        };
+
+        let mut wg_ib = mk_ib(
+            "wg-standalone",
+            Protocol::Wireguard,
+            CatTransport::Wireguard,
+            Security::None,
+            51820,
+        );
+        wg_ib.protocol_settings = Some(InboundProtocolSettings {
+            wg_mtu: Some(1380),
+            wg_addresses: vec!["10.77.0.2/32".into()],
+            wg_reserved: Some([9, 8, 7]),
+            wg_remote_dns: Some("9.9.9.9".into()),
+            ..Default::default()
+        });
+        secrets.inbounds.insert(
+            wg_id,
+            InboundSecret {
+                wg_private_key: Some("BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=".into()),
+                ..Default::default()
+            },
+        );
+
+        let mut hy2_ib = mk_ib(
+            "hy2-obfs",
+            Protocol::Hysteria2,
+            CatTransport::Hysteria,
+            Security::Tls,
+            10444,
+        );
+        hy2_ib.protocol_settings = Some(InboundProtocolSettings {
+            hy2_salamander_password: Some("sal-secret".into()),
+            hy2_congestion: Some(HysteriaCongestion::Brutal),
+            hy2_brutal_up_mbps: Some(50),
+            hy2_brutal_down_mbps: Some(150),
+            ..Default::default()
+        });
+
+        let mut kcp_ib = mk_ib(
+            "kcp-vless",
+            Protocol::Vless,
+            CatTransport::Mkcp,
+            Security::None,
+            10445,
+        );
+        kcp_ib.transport_settings = Some(InboundTransportSettings {
+            kcp_mtu: Some(1350),
+            kcp_header_type: Some(MkcpHeaderType::Srtp),
+            kcp_seed: Some("seed-123".into()),
+            ..Default::default()
+        });
+
+        let mut exp_ib = mk_ib(
+            "expired-trojan",
+            Protocol::Trojan,
+            CatTransport::Raw,
+            Security::Tls,
+            10446,
+        );
+        exp_ib.expires = Some(1);
+
+        let m = cfg.management.as_mut().unwrap();
+        m.inbounds.insert(wg_id, wg_ib);
+        m.inbounds.insert(hy2_id, hy2_ib);
+        m.inbounds.insert(kcp_id, kcp_ib);
+        m.inbounds.insert(exp_id, exp_ib);
+
+        // render_profiles includes Direct Host fallback for standalone wg/hy2/kcp and omits expired
+        let profiles = render_profiles(&cfg, &secrets).unwrap();
+        let arr = profiles["profiles"].as_array().unwrap();
+        assert!(arr.iter().all(|p| p["name"] != "expired-trojan"));
+
+        let wg_prof = arr.iter().find(|p| p["name"] == "wg-standalone").unwrap();
+        assert_eq!(wg_prof["outbound"]["protocol"], "wireguard");
+        assert_eq!(wg_prof["outbound"]["settings"]["mtu"], 1380);
+        assert_eq!(
+            wg_prof["outbound"]["settings"]["reserved"],
+            json!([9, 8, 7])
+        );
+
+        let hy2_prof = arr.iter().find(|p| p["name"] == "hy2-obfs").unwrap();
+        assert_eq!(
+            hy2_prof["outbound"]["streamSettings"]["finalmask"]["udp"][0]["type"],
+            "salamander"
+        );
+        assert!(
+            hy2_prof["outbound"]["streamSettings"]["tlsSettings"]
+                .get("allowInsecure")
+                .is_none()
+        );
+
+        let kcp_prof = arr.iter().find(|p| p["name"] == "kcp-vless").unwrap();
+        assert_eq!(
+            kcp_prof["outbound"]["streamSettings"]["kcpSettings"]["mtu"],
+            1350
+        );
+        assert_eq!(
+            kcp_prof["outbound"]["streamSettings"]["finalmask"]["udp"][0]["type"],
+            "mkcp-legacy"
+        );
+
+        // Mihomo & sing-box emit Hysteria2 obfs + up/down
+        let mihomo = mihomo_nodes(&cfg, &secrets).unwrap();
+        let mh_hy2 = mihomo.iter().find(|n| n["name"] == "hy2-obfs").unwrap();
+        assert_eq!(mh_hy2["obfs"], "salamander");
+        assert_eq!(mh_hy2["obfs-password"], "sal-secret");
+        assert_eq!(mh_hy2["up"], "50 mbps");
+        assert_eq!(mh_hy2["down"], "150 mbps");
+
+        let sb = singbox_config_doc(&cfg, &secrets).unwrap();
+        let sb_hy2 = sb["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["tag"] == "hy2-obfs")
+            .unwrap();
+        assert_eq!(sb_hy2["obfs"]["type"], "salamander");
+        assert_eq!(sb_hy2["obfs"]["password"], "sal-secret");
+        assert_eq!(sb_hy2["up_mbps"], 50);
+        assert_eq!(sb_hy2["down_mbps"], 150);
+
+        // WireGuard .conf helper
+        let wg_host = Host {
+            remark: "wg".into(),
+            description: String::new(),
+            node: "local".into(),
+            inbound: wg_id.to_string(),
+            addresses: vec!["203.0.113.10".into()],
+            port: 51820,
+            tags: vec![],
+            enabled: true,
+            sni: String::new(),
+            alpn: vec![],
+            host_header: String::new(),
+            path: String::new(),
+            fingerprint: String::new(),
+            order: 1,
+            mihomo_ip_version: IpVersion::Dual,
+            mihomo_udp: true,
+            formats: Default::default(),
+            security: HostSecurity::Same,
+            weight: 1,
+            xhttp_mode: None,
+            reality_spider_x: None,
+            reality_public_key: None,
+            reality_short_id: None,
+            pinned_peer_cert_sha256: None,
+            mux_enabled: None,
+            hidden: false,
+            remark_template: None,
+            xhttp_extra: None,
+            ech_config_list: None,
+        };
+        let conf = render_wireguard_client_conf(&cfg, &secrets, &wg_host, "203.0.113.10").unwrap();
+        assert!(conf.contains("[Interface]"));
+        assert!(conf.contains("Address = 10.77.0.2/32"));
+        assert!(conf.contains("DNS = 9.9.9.9"));
+        assert!(conf.contains("MTU = 1380"));
+        assert!(conf.contains("Endpoint = 203.0.113.10:51820"));
+        let _ = Catalogue::default();
     }
 }

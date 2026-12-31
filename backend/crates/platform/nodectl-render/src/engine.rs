@@ -344,7 +344,6 @@ pub fn render_outbound(
         stream["tlsSettings"] = json!({
             "serverName": sni,
             "fingerprint": fingerprint,
-            "allowInsecure": false,
             "alpn": if network == "ws" { vec!["http/1.1"] } else { vec!["h2", "http/1.1"] },
             "minVersion": "1.3"
         });
@@ -396,7 +395,26 @@ pub fn protocol_supports_xray_host_export(
             | Protocol::Shadowsocks
             | Protocol::Shadowsocks2022
             | Protocol::Hysteria2
+            | Protocol::Wireguard
     )
+}
+
+pub(crate) fn wg_public_key_from_private(private_key: &str) -> Result<String, DomainError> {
+    use base64::{
+        Engine,
+        engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD},
+    };
+    let trimmed = private_key.trim();
+    let decoded = BASE64_STANDARD
+        .decode(trimmed)
+        .or_else(|_| URL_SAFE_NO_PAD.decode(trimmed))
+        .map_err(|_| DomainError::validation("invalid WireGuard private key encoding"))?;
+    let url_safe = URL_SAFE_NO_PAD.encode(&decoded);
+    let pub_url_safe = nodectl_contracts::config::public_key_from_private(&url_safe)?;
+    let pub_bytes = URL_SAFE_NO_PAD.decode(&pub_url_safe).map_err(|_| {
+        DomainError::new(ErrorCode::Internal, "decode derived WireGuard public key")
+    })?;
+    Ok(BASE64_STANDARD.encode(pub_bytes))
 }
 
 /// Synthesize an Xray outbound JSON object for one explicit `(Host, address)` target.
@@ -421,9 +439,10 @@ pub fn render_host_outbound_with_identity(
     identity: Option<&crate::share_uri::ShareClientIdentity>,
 ) -> Result<Value, DomainError> {
     use nodectl_contracts::catalogue::{
-        Catalogue, Protocol, Security, Transport, VlessFlow, XhttpMode,
-        resolve_inbound_client_uuid, resolve_inbound_password, resolve_inbound_reality_keys,
-        resolve_inbound_ss_method, resolve_inbound_ss2022_key, resolve_inbound_vless_pair,
+        Catalogue, HysteriaCongestion, MkcpHeaderType, Protocol, Security, Transport, VlessFlow,
+        XhttpMode, derive_inbound_secret_bytes, resolve_inbound_client_uuid,
+        resolve_inbound_password, resolve_inbound_reality_keys, resolve_inbound_ss_method,
+        resolve_inbound_ss2022_key, resolve_inbound_vless_pair, resolve_inbound_wg_private_key,
     };
 
     let target = Catalogue::resolve_inbound_target(c, &host.inbound)
@@ -432,6 +451,50 @@ pub fn render_host_outbound_with_identity(
         .id
         .parse()
         .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
+
+    if target.protocol == Protocol::Wireguard {
+        use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
+        let server_priv = resolve_inbound_wg_private_key(s, target_uid);
+        let server_pub = wg_public_key_from_private(&server_priv)?;
+        let client_priv = BASE64_STANDARD.encode(derive_inbound_secret_bytes(
+            s,
+            target_uid,
+            "wireguard-client-key",
+        ));
+        let ps = target.protocol_settings.as_ref();
+        let addresses = ps
+            .filter(|p| !p.wg_addresses.is_empty())
+            .map(|p| p.wg_addresses.clone())
+            .unwrap_or_else(|| vec!["10.0.0.2/32".to_owned()]);
+        let endpoint = crate::share_uri::format_uri_authority(address, host.port);
+        let mut peer = json!({
+            "publicKey": server_pub,
+            "endpoint": endpoint,
+            "allowedIPs": ["0.0.0.0/0", "::/0"]
+        });
+        if let Some(psk) = ps
+            .and_then(|p| p.wg_peers.first())
+            .and_then(|peer| peer.pre_shared_key.as_deref())
+            .filter(|v| !v.is_empty())
+        {
+            peer["preSharedKey"] = json!(psk);
+        }
+        let mut settings = json!({
+            "secretKey": client_priv,
+            "address": addresses,
+            "peers": [peer],
+            "mtu": ps.and_then(|p| p.wg_mtu).unwrap_or(1420)
+        });
+        if let Some(reserved) = ps.and_then(|p| p.wg_reserved) {
+            settings["reserved"] = json!(reserved);
+        }
+        return Ok(json!({
+            "tag": tag,
+            "protocol": "wireguard",
+            "settings": settings
+        }));
+    }
+
     let eff_sec = host.resolve_security(&target)?;
     let eff_sni = if host.sni.is_empty() {
         target.default_sni.as_str()
@@ -501,8 +564,98 @@ pub fn render_host_outbound_with_identity(
         Transport::Httpupgrade => {
             stream["httpupgradeSettings"] = json!({ "path": eff_path, "host": eff_host_header });
         }
+        Transport::Mkcp => {
+            let mut kcp_obj = serde_json::Map::new();
+            if let Some(ts) = target.transport_settings.as_ref() {
+                if let Some(v) = ts.kcp_mtu {
+                    kcp_obj.insert("mtu".into(), json!(v));
+                }
+                if let Some(v) = ts.kcp_tti {
+                    kcp_obj.insert("tti".into(), json!(v));
+                }
+                if let Some(v) = ts.kcp_uplink_capacity {
+                    kcp_obj.insert("uplinkCapacity".into(), json!(v));
+                }
+                if let Some(v) = ts.kcp_downlink_capacity {
+                    kcp_obj.insert("downlinkCapacity".into(), json!(v));
+                }
+                if let Some(v) = ts.kcp_cwnd_multiplier {
+                    kcp_obj.insert("cwndMultiplier".into(), json!(v));
+                }
+                if let Some(v) = ts.kcp_max_sending_window {
+                    kcp_obj.insert("maxSendingWindow".into(), json!(v));
+                }
+                let hdr_str = ts.kcp_header_type.and_then(|ht| match ht {
+                    MkcpHeaderType::None => None,
+                    MkcpHeaderType::Srtp => Some("srtp"),
+                    MkcpHeaderType::Utp => Some("utp"),
+                    MkcpHeaderType::WechatVideo => Some("wechat-video"),
+                    MkcpHeaderType::Dtls => Some("dtls"),
+                    MkcpHeaderType::Wireguard => Some("wireguard"),
+                    MkcpHeaderType::Dns => Some("dns"),
+                });
+                let seed_str = ts.kcp_seed.as_deref().filter(|v| !v.is_empty());
+                if hdr_str.is_some() || seed_str.is_some() {
+                    let mut fm_settings = serde_json::Map::new();
+                    if let Some(h) = hdr_str {
+                        fm_settings.insert("header".into(), json!({ "type": h }));
+                    }
+                    if let Some(seed) = seed_str {
+                        fm_settings.insert("seed".into(), json!(seed));
+                    }
+                    stream["finalmask"] = json!({
+                        "udp": [{
+                            "type": "mkcp-legacy",
+                            "settings": Value::Object(fm_settings)
+                        }]
+                    });
+                }
+            }
+            stream["kcpSettings"] = Value::Object(kcp_obj);
+        }
         Transport::Hysteria => {
             stream["hysteriaSettings"] = json!({ "auth": resolve_inbound_password(s, target_uid) });
+            if let Some(ps) = target.protocol_settings.as_ref() {
+                let mut fm = serde_json::Map::new();
+                if ps.hy2_congestion.is_some()
+                    || ps.hy2_brutal_up_mbps.is_some()
+                    || ps.hy2_brutal_down_mbps.is_some()
+                {
+                    let mut qp = serde_json::Map::new();
+                    if let Some(cc) = ps.hy2_congestion {
+                        let cc_str = match cc {
+                            HysteriaCongestion::Bbr => "bbr",
+                            HysteriaCongestion::Brutal => "brutal",
+                            HysteriaCongestion::ForceBrutal => "force-brutal",
+                            HysteriaCongestion::Reno => "reno",
+                        };
+                        qp.insert("congestion".into(), json!(cc_str));
+                    }
+                    if let Some(up) = ps.hy2_brutal_up_mbps {
+                        qp.insert("brutalUp".into(), json!(format!("{up} mbps")));
+                    }
+                    if let Some(down) = ps.hy2_brutal_down_mbps {
+                        qp.insert("brutalDown".into(), json!(format!("{down} mbps")));
+                    }
+                    fm.insert("quicParams".into(), Value::Object(qp));
+                }
+                if let Some(pw) = ps
+                    .hy2_salamander_password
+                    .as_deref()
+                    .filter(|v| !v.is_empty())
+                {
+                    fm.insert(
+                        "udp".into(),
+                        json!([{
+                            "type": "salamander",
+                            "settings": { "password": pw }
+                        }]),
+                    );
+                }
+                if !fm.is_empty() {
+                    stream["finalmask"] = Value::Object(fm);
+                }
+            }
         }
         _ => {}
     }
@@ -518,7 +671,6 @@ pub fn render_host_outbound_with_identity(
         let mut tls_obj = json!({
             "serverName": eff_sni,
             "fingerprint": eff_fp,
-            "allowInsecure": false,
             "alpn": alpn,
             "minVersion": "1.3"
         });
@@ -689,7 +841,23 @@ pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
         .filter(|m| m.materialized_builtins || !m.hosts.is_empty())
     {
         use nodectl_contracts::catalogue::{Catalogue, Format, SubSortMode};
-        use std::collections::BTreeSet;
+        use std::{
+            collections::BTreeSet,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        let now_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+
+        let mut attached_inbounds = BTreeSet::new();
+        for h in m.hosts.values() {
+            if let Some(target) = Catalogue::resolve_inbound_target(c, &h.inbound) {
+                attached_inbounds.insert(target.id);
+            } else {
+                attached_inbounds.insert(h.inbound.clone());
+            }
+        }
 
         let mut enabled: Vec<_> = m
             .hosts
@@ -712,7 +880,9 @@ pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
             let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
                 continue;
             };
-            if !target.enabled || !protocol_supports_xray_host_export(target.protocol) {
+            if !target.is_effective_enabled(now_unix)
+                || !protocol_supports_xray_host_export(target.protocol)
+            {
                 continue;
             }
             let multi = host.addresses.len() > 1;
@@ -744,6 +914,61 @@ pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
                 }));
             }
         }
+
+        // Direct Host fallback for standalone enabled inbounds with zero attached hosts
+        // (only when at least one explicit host exists, preserving empty materialized catalogues).
+        if !m.hosts.is_empty() {
+            for (ib_id, ib) in &m.inbounds {
+                if !ib.is_effective_enabled(now_unix) {
+                    continue;
+                }
+                let id_str = ib_id.to_string();
+                if attached_inbounds.contains(&id_str) {
+                    continue;
+                }
+                let Some(target) = Catalogue::resolve_inbound_target(c, &id_str) else {
+                    continue;
+                };
+                if !target.is_effective_enabled(now_unix)
+                    || !protocol_supports_xray_host_export(target.protocol)
+                {
+                    continue;
+                }
+                let Some(direct_host) = crate::share_uri::synthesize_direct_host(c, &target) else {
+                    continue;
+                };
+                if let Some(addr) = direct_host.addresses.first() {
+                    let base = format_host_remark(
+                        c,
+                        &direct_host,
+                        &target,
+                        addr,
+                        &direct_host.remark,
+                        None,
+                    );
+                    let display_name = if seen_names.insert(base.clone()) {
+                        base
+                    } else {
+                        let disambig = format!("{base}-{}", &ib_id.simple().to_string()[..6]);
+                        seen_names.insert(disambig.clone());
+                        disambig
+                    };
+                    let fp = if direct_host.fingerprint.is_empty() {
+                        "chrome"
+                    } else {
+                        direct_host.fingerprint.as_str()
+                    };
+                    list.push(json!({
+                        "name": display_name,
+                        "transport": direct_host.inbound,
+                        "fingerprint": fp,
+                        "weight": direct_host.weight,
+                        "outbound": render_host_outbound(c, s, &direct_host, addr, &display_name)?
+                    }));
+                }
+            }
+        }
+
         return Ok(json!({
             "schema_version": 2,
             "node": c.node.domain,

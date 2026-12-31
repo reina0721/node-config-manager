@@ -678,11 +678,15 @@ fn build_share_links(
         .map(|(id, h)| (Some(id), h.clone()))
         .collect();
 
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+
     // Synthesize Direct Host fallback for enabled inbounds with zero attached Host records
     // so standalone inbounds always produce share links and QR codes.
     if explicit_host_filter.is_empty() {
         for (ib_id, ib) in &cat.inbounds {
-            if !ib.enabled {
+            if !ib.is_effective_enabled(now_unix) {
                 continue;
             }
             let id_str = ib_id.to_string();
@@ -690,7 +694,7 @@ fn build_share_links(
                 continue;
             }
             if let Some(target) = Catalogue::resolve_inbound_target(cfg, &id_str)
-                && target.enabled
+                && target.is_effective_enabled(now_unix)
                 && let Some(direct) = synthesize_direct_host(cfg, &target)
             {
                 raw_hosts.push((None, direct));
@@ -732,7 +736,7 @@ fn build_share_links(
                     return false;
                 }
             }
-            if !target.enabled {
+            if !target.is_effective_enabled(now_unix) {
                 return false;
             }
             if explicit_host_filter.is_empty() {
@@ -778,7 +782,7 @@ fn build_share_links(
     let bundle_base64 = BASE64_STANDARD.encode(uris.join("\n").as_bytes());
     let subscription_url = cfg
         .distributes()
-        .then(|| format!("https://{}/nodes/", cfg.node.domain));
+        .then(|| format!("{}/nodes/", cfg.public_subscription_base_url()));
 
     Ok(ShareLinksResponse {
         client_label,
@@ -1391,7 +1395,7 @@ async fn handle_clients_export(
             let validated = store.load_validated_inputs()?;
             let c = validated.config();
             let s = validated.secrets();
-            let sub_url = format!("https://{}/nodes/", c.node.domain);
+            let sub_url = format!("{}/nodes/", c.public_subscription_base_url());
             let qr_svg = render_qr_svg(&sub_url).ok();
             let data = match format.as_str() {
                 "xray" => {
