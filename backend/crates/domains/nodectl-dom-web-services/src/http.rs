@@ -579,7 +579,8 @@ async fn handle_nginx_test(
         .run(move || {
             let started = Instant::now();
             let (mut cfg, secrets) = http.store.load_raw_inputs()?;
-            let source = if let Some(draft) = req.draft_edge {
+            let source = if let Some(mut draft) = req.draft_edge {
+                draft.materialized_edge = true;
                 cfg.edge = Some(draft);
                 "draft".to_owned()
             } else {
@@ -633,10 +634,10 @@ async fn handle_nginx_test(
                 DomainError::new(ErrorCode::Internal, "create nginx test temp dir").with_source(e)
             })?;
             let tmp_path = tmp_dir.join(format!("nginx-test-{}.conf", Uuid::new_v4()));
+            let _cleanup = TempFileGuard(tmp_path.clone());
             std::fs::write(&tmp_path, nginx_bytes).map_err(|e| {
                 DomainError::new(ErrorCode::Internal, "write temp nginx config").with_source(e)
             })?;
-            let _cleanup = TempFileGuard(tmp_path.clone());
 
             let Some(provisioner) = &http.provisioner else {
                 return Err(DomainError::new(

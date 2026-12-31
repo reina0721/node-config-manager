@@ -50,6 +50,10 @@ fn is_disallowed_ssrf_ip(ip: IpAddr) -> bool {
                 // ULA fc00::/7 or link-local fe80::/10
                 || (v6.segments()[0] & 0xfe00) == 0xfc00
                 || (v6.segments()[0] & 0xffc0) == 0xfe80
+                // IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1 or ::ffff:169.254.169.254)
+                || v6
+                    .to_ipv4_mapped()
+                    .is_some_and(|v4| is_disallowed_ssrf_ip(IpAddr::V4(v4)))
         }
     }
 }

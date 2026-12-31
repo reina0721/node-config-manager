@@ -923,7 +923,7 @@ pub fn compute_effective_443_routes(c: &Config) -> Effective443RouteMap {
                     if c.distribution.is_some()
                         && matches!(
                             site.site_kind,
-                            EdgeSiteKind::Primary | EdgeSiteKind::Companion
+                            EdgeSiteKind::Primary | EdgeSiteKind::Companion | EdgeSiteKind::IpDefault
                         )
                         && config::overlap(&loc.path, "/nodes/")
                     {
@@ -1225,14 +1225,22 @@ pub fn validate_edge(c: &Config, policy: &SafetyPolicy) -> Result<(), DomainErro
                 EdgeBackend::LoopbackProxy {
                     upstream_port,
                     read_timeout_secs,
+                    profile,
                     ..
                 } => {
+                    if *profile == LoopbackProxyProfile::Openlist
+                        && loc.match_kind == EdgeMatchKind::Exact
+                    {
+                        return Err(DomainError::validation(
+                            "loopback_proxy openlist profile cannot use exact match_kind",
+                        ));
+                    }
                     if *upstream_port < 1024 {
                         return Err(DomainError::validation(
                             "loopback_proxy upstream_port must be >= 1024",
                         ));
                     }
-                    if policy.reserved_ports.contains(upstream_port) {
+                    if *upstream_port == 10085 || policy.reserved_ports.contains(upstream_port) {
                         return Err(DomainError::policy(
                             ErrorCode::ReservedPort,
                             format!("loopback_proxy port {upstream_port} is reserved"),
