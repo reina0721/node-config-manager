@@ -1579,7 +1579,7 @@ mod tests {
             },
         );
 
-        // CIDR matching in match_route
+        // Protocol-only bt_rule_id (order 1) must NOT shadow generic L4/CIDR rule (order 2)
         let m_v4 = EgressDomain::match_route(
             &cfg,
             &RoutingMatchRequest {
@@ -1590,7 +1590,7 @@ mod tests {
                 network: Network::Tcp,
             },
         );
-        assert_eq!(m_v4.matched_rule, Some(bt_rule_id));
+        assert_eq!(m_v4.matched_rule, Some(cidr_rule_id));
 
         // Disable bt_rule_id to verify CIDR rule directly
         cfg.management
