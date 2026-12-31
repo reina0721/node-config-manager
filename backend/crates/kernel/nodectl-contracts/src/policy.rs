@@ -58,7 +58,9 @@ impl SafetyPolicy {
         let is_xray = field == "xray" || field.starts_with("xray.");
         let is_dist_meta = matches!(
             field,
-            "distribution.profile_title"
+            "distribution"
+                | "distribution.enabled"
+                | "distribution.profile_title"
                 | "distribution.update_interval_hours"
                 | "distribution.default_format"
                 | "distribution.public_base_url"

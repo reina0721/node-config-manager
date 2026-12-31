@@ -847,11 +847,31 @@ async fn handle_panel(
         .run(move || {
             let configured = generation(&http.store).is_ok();
             let username = account_username(&http.store);
-            let sub_enabled = http
-                .store
-                .load_raw_inputs()
-                .ok()
-                .is_some_and(|(c, _)| c.distributes());
+            let raw_cfg = http.store.load_raw_inputs().ok().map(|(c, _)| c);
+            let sub_enabled = raw_cfg.as_ref().is_some_and(|c| c.distributes());
+            let subscription_access = match &raw_cfg {
+                Some(c) => {
+                    let dist = c.distribution.as_ref();
+                    json!({
+                        "enabled": c.distributes(),
+                        "endpoint": "/nodes/",
+                        "default_format": dist.and_then(|d| d.default_format).unwrap_or_default(),
+                        "update_interval_hours": dist.and_then(|d| d.update_interval_hours),
+                        "public_base_url": c.public_subscription_base_url(),
+                        "auth_portal_domain": c.auth_domain(),
+                        "shared_console": c.shared_console,
+                    })
+                }
+                None => json!({
+                    "enabled": false,
+                    "endpoint": "/nodes/",
+                    "default_format": "auto",
+                    "update_interval_hours": null,
+                    "public_base_url": null,
+                    "auth_portal_domain": null,
+                    "shared_console": false,
+                }),
+            };
             let browser_access = http
                 .module_snapshots
                 .iter()
@@ -871,7 +891,7 @@ async fn handle_panel(
                 session_lifetime: auth_policy.session_lifetime_secs,
                 session_idle_timeout: auth_policy.session_idle_secs,
                 subscription_enabled: sub_enabled,
-                subscription_access: json!({}),
+                subscription_access,
                 browser_access,
                 browser_ttl: 86_400,
                 username,

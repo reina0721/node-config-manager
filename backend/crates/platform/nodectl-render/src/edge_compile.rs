@@ -827,13 +827,12 @@ mod tests {
                 tag: Some("dns-in".into()),
                 servers: vec![XrayDnsServer {
                     address: "https://1.1.1.1/dns-query".into(),
-                    port: None,
-                    domains: vec![],
-                    expect_ips: vec![],
-                    skip_fallback: false,
+                    ..Default::default()
                 }],
                 hosts: BTreeMap::from([("example.internal".into(), "127.0.0.1".into())]),
+                ..Default::default()
             }),
+            ..Default::default()
         });
 
         let val = ValidatedConfig::try_new(cfg, secrets).unwrap();

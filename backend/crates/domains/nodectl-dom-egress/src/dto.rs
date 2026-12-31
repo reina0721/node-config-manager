@@ -12,6 +12,12 @@ pub struct RoutingMatchRequest {
     pub ip: String,
     pub port: u16,
     pub network: Network,
+    #[serde(default)]
+    pub source_ip: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_port: Option<u16>,
+    #[serde(default)]
+    pub user: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]

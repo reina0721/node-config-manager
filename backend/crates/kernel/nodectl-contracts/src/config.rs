@@ -147,7 +147,106 @@ impl XrayDnsQueryStrategy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum XrayMaskAddress {
+    Quarter,
+    Half,
+    Full,
+}
+
+impl XrayMaskAddress {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quarter => "quarter",
+            Self::Half => "half",
+            Self::Full => "full",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct XrayLogConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loglevel: Option<XrayLogLevel>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dns_log: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_address: Option<XrayMaskAddress>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct XrayPolicyConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handshake: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conn_idle: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uplink_only: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downlink_only: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buffer_size: Option<u32>,
+    #[serde(default = "default_true_bool")]
+    pub stats_inbound_uplink: bool,
+    #[serde(default = "default_true_bool")]
+    pub stats_inbound_downlink: bool,
+    #[serde(default = "default_true_bool")]
+    pub stats_outbound_uplink: bool,
+    #[serde(default = "default_true_bool")]
+    pub stats_outbound_downlink: bool,
+}
+
+impl Default for XrayPolicyConfig {
+    fn default() -> Self {
+        Self {
+            handshake: None,
+            conn_idle: None,
+            uplink_only: None,
+            downlink_only: None,
+            buffer_size: None,
+            stats_inbound_uplink: true,
+            stats_inbound_downlink: true,
+            stats_outbound_uplink: true,
+            stats_outbound_downlink: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct XrayFakeDnsPool {
+    pub ip_pool: String,
+    pub pool_size: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct XrayFakeDnsConfig {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pools: Vec<XrayFakeDnsPool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct XrayObservatoryConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_interval: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable_concurrency: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct XrayDnsServer {
     /// IP (`1.1.1.1`), DoH (`https://1.1.1.1/dns-query`), DoT (`tls://1.1.1.1`), or `"localhost"`.
@@ -160,6 +259,12 @@ pub struct XrayDnsServer {
     pub expect_ips: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_fallback: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub final_query: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unexpected_ips: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
@@ -180,6 +285,16 @@ pub struct XrayDnsConfig {
     pub servers: Vec<XrayDnsServer>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub hosts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub enable_parallel_query: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_system_hosts: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub serve_stale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serve_expired_ttl: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
@@ -195,6 +310,14 @@ pub struct XrayRuntimeConfig {
     pub stats_enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns: Option<XrayDnsConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<XrayLogConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<XrayPolicyConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fakedns: Option<XrayFakeDnsConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observatory: Option<XrayObservatoryConfig>,
 }
 
 impl Default for XrayRuntimeConfig {
@@ -205,6 +328,10 @@ impl Default for XrayRuntimeConfig {
             domain_matcher: XrayDomainMatcher::default(),
             stats_enabled: true,
             dns: None,
+            log: None,
+            policy: None,
+            fakedns: None,
+            observatory: None,
         }
     }
 }
@@ -213,6 +340,69 @@ pub fn validate_xray_runtime(c: &Config) -> Result<(), DomainError> {
     let Some(xray) = &c.xray else {
         return Ok(());
     };
+    if let Some(log) = &xray.log {
+        let log_prefix = format!("{}/", c.runtime.log_root.trim_end_matches('/'));
+        for (field, val) in [("access", &log.access), ("error", &log.error)] {
+            if let Some(p) = val
+                && !p.is_empty()
+                && p != "none"
+                && !(abs_path(p) && p.starts_with(&log_prefix) && p.ends_with(".log"))
+            {
+                return Err(DomainError::validation(format!(
+                    "xray.log.{field} must be empty, \"none\", or a .log file strictly under runtime.log_root"
+                )));
+            }
+        }
+    }
+    if let Some(fakedns) = &xray.fakedns {
+        if fakedns.pools.len() > 8 {
+            return Err(DomainError::validation(
+                "xray.fakedns.pools exceeds maximum of 8",
+            ));
+        }
+        for pool in &fakedns.pools {
+            let trimmed = pool.ip_pool.trim();
+            if !trimmed.contains('/') || crate::egress::read_cidr(trimmed).is_none() {
+                return Err(DomainError::validation(
+                    "xray.fakedns pool ip_pool must be a valid CIDR",
+                ));
+            }
+            if pool.pool_size == 0 {
+                return Err(DomainError::validation(
+                    "xray.fakedns pool_size must be nonzero",
+                ));
+            }
+        }
+    }
+    if let Some(obs) = &xray.observatory {
+        if let Some(url) = &obs.probe_url {
+            let trimmed = url.trim();
+            if !trimmed.is_empty()
+                && (!(trimmed.starts_with("https://") || trimmed.starts_with("http://"))
+                    || trimmed.len() > 256
+                    || trimmed
+                        .chars()
+                        .any(|ch| ch.is_whitespace() || ch.is_control()))
+            {
+                return Err(DomainError::validation(
+                    "invalid xray.observatory.probe_url",
+                ));
+            }
+        }
+        if let Some(iv) = &obs.probe_interval {
+            let trimmed = iv.trim();
+            if !trimmed.is_empty()
+                && (trimmed.len() > 32
+                    || trimmed
+                        .chars()
+                        .any(|ch| ch.is_whitespace() || ch.is_control()))
+            {
+                return Err(DomainError::validation(
+                    "invalid xray.observatory.probe_interval",
+                ));
+            }
+        }
+    }
     if let Some(dns) = &xray.dns {
         if dns.servers.len() > 32 {
             return Err(DomainError::validation(
@@ -232,6 +422,12 @@ pub fn validate_xray_runtime(c: &Config) -> Result<(), DomainError> {
                     .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)))
         {
             return Err(DomainError::validation("invalid xray.dns.tag"));
+        }
+        if let Some(client_ip) = &dns.client_ip {
+            let trimmed = client_ip.trim();
+            if !trimmed.is_empty() && trimmed.parse::<IpAddr>().is_err() {
+                return Err(DomainError::validation("invalid xray.dns.client_ip"));
+            }
         }
         for srv in &dns.servers {
             let addr = srv.address.trim();
