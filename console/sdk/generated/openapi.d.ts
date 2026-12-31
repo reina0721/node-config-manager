@@ -1933,6 +1933,10 @@ export interface components {
             action: string;
             fields?: string[];
         };
+        CredentialsRotateResponse: {
+            job?: string | null;
+            rotated: string[];
+        };
         DeviceLinksData: {
             /** Format: uuid */
             account_id: string;
@@ -2030,7 +2034,21 @@ export interface components {
             results: components["schemas"]["DiagnosticProbeResult"][];
         };
         Distribution: {
+            /** @default null */
+            default_format: null | components["schemas"]["SubDefaultFormat"];
+            /** @default false */
             enabled: boolean;
+            /** @default null */
+            profile_title: string | null;
+            /** @default null */
+            public_base_url: string | null;
+            /** @default null */
+            support_url: string | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            update_interval_hours: number | null;
         };
         DnsDomainZoneCheck: {
             accessible: boolean;
@@ -2310,7 +2328,7 @@ export interface components {
             kind: "upstream";
         };
         /** @enum {string} */
-        EgressProtocol: "socks5" | "socks5-tls" | "https-connect" | "vless" | "vmess" | "trojan" | "shadowsocks" | "shadowsocks-2022" | "hysteria2" | "round-robin";
+        EgressProtocol: "socks5" | "socks5-tls" | "https-connect" | "vless" | "vmess" | "trojan" | "shadowsocks" | "shadowsocks-2022" | "hysteria2" | "round-robin" | "least-ping";
         EncryptionPair: {
             decryption: string;
             encryption: string;
@@ -2789,10 +2807,14 @@ export interface components {
             reachable: boolean;
             resolved_ip?: string | null;
         };
+        /** @enum {string} */
+        OutboundSecurity: "none" | "tls" | "reality";
         OutboundTestRequest: {
             /** Format: uuid */
             id: string;
         };
+        /** @enum {string} */
+        OutboundTransport: "raw" | "ws" | "grpc" | "xhttp" | "httpupgrade";
         OverviewResponse: {
             checks: components["schemas"]["HealthCheck"][];
             deployed_release?: string | null;
@@ -3007,6 +3029,7 @@ export interface components {
             port_max?: number | null;
             /** Format: int32 */
             port_min?: number | null;
+            protocols?: string[];
         };
         Runtime: {
             log_root: string;
@@ -3246,6 +3269,8 @@ export interface components {
             data: components["schemas"]["ShareStatusData"];
         };
         /** @enum {string} */
+        SubDefaultFormat: "auto" | "mihomo-weighted" | "mihomo" | "singbox" | "base64" | "xray";
+        /** @enum {string} */
         SubSortMode: "host-order" | "inbound-grouped";
         /** @enum {string} */
         SudoMode: "sensitive" | "strict" | "off";
@@ -3426,8 +3451,33 @@ export interface components {
             port: number;
             protocol: components["schemas"]["EgressProtocol"];
             server_name: string;
+            stream?: null | components["schemas"]["UpstreamStreamSettings"];
             /** Format: uuid */
             via?: string | null;
+        };
+        UpstreamStreamSettings: {
+            /** @default false */
+            allow_insecure: boolean;
+            /** @default null */
+            alpn: string[] | null;
+            /** @default null */
+            fingerprint: string | null;
+            /** @default null */
+            flow: null | components["schemas"]["VlessFlow"];
+            /** @default null */
+            host: string | null;
+            /** @default null */
+            path: string | null;
+            /** @default null */
+            reality_public_key: string | null;
+            /** @default null */
+            reality_short_id: string | null;
+            /** @default null */
+            security: null | components["schemas"]["OutboundSecurity"];
+            /** @default null */
+            transport: null | components["schemas"]["OutboundTransport"];
+            /** @default null */
+            xhttp_mode: null | components["schemas"]["XhttpMode"];
         };
         VersionsData: {
             components: {
@@ -4436,10 +4486,26 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["GenericPayloadResponse"];
+                    "application/json": components["schemas"]["CredentialsRotateResponse"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
                 };
             };
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiErrorResponse"];
+                };
+            };
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
