@@ -2117,6 +2117,7 @@ export interface components {
              */
             max_body_mib?: number | null;
             profile?: components["schemas"]["LoopbackProxyProfile"];
+            protocol?: components["schemas"]["LoopbackProxyProtocol"];
             /**
              * Format: int32
              * @description Clamped to `5..=3600` seconds.
@@ -2205,9 +2206,13 @@ export interface components {
         };
         EdgeLocation: {
             backend: components["schemas"]["EdgeBackend"];
+            custom_headers?: components["schemas"]["EdgeResponseHeader"][];
             enabled: boolean;
+            gzip_override?: boolean | null;
             /** Format: uuid */
             id: string;
+            ip_allow?: string[];
+            ip_deny?: string[];
             match_kind: components["schemas"]["EdgeMatchKind"];
             /** @description Normalized absolute URL path starting with `/` (e.g. `/`, `/app/`, `/api/health`). */
             path: string;
@@ -2216,6 +2221,10 @@ export interface components {
         EdgeLogPolicy: "standard" | "safe" | "off";
         /** @enum {string} */
         EdgeMatchKind: "exact" | "prefix-priority" | "prefix";
+        EdgeResponseHeader: {
+            name: string;
+            value: string;
+        };
         EdgeSite: {
             /** @description When `true`, mounts all enabled `Listener::SharedHttps` Xray UDS transport locations on this server block. */
             attach_shared_inbounds: boolean;
@@ -2613,6 +2622,8 @@ export interface components {
         };
         /** @enum {string} */
         LoopbackProxyProfile: "standard" | "librespeed" | "openlist";
+        /** @enum {string} */
+        LoopbackProxyProtocol: "http" | "https" | "grpc";
         /** @enum {string} */
         Network: "tcp" | "udp";
         NetworkData: {
