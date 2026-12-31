@@ -20,7 +20,6 @@ import {
   type DkTableColumn,
 } from '~/ui'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import {
   fetchNetwork,
   fetchTrafficStats,
@@ -31,6 +30,7 @@ import {
   type Upstream,
 } from '../../api/trafficApi.ts'
 import UpstreamEditorDrawer from '../../components/UpstreamEditorDrawer.vue'
+import WarpConfigDrawer, { type WarpDrawerMode } from '../../components/WarpConfigDrawer.vue'
 import {
   upstreamOutboundTag,
   useTrafficCatalogue,
@@ -45,7 +45,6 @@ type UpstreamRow = {
 }
 
 const { t } = useConsoleI18n()
-const router = useRouter()
 const toast = useToast()
 const { currentPeer } = useFleetContext()
 
@@ -379,10 +378,17 @@ function builtinDesc(tag: string, fallback: string): string {
   return fallback
 }
 
-function builtinConfigRoute(tag: string): string | null {
-  if (tag === 'warp') return '/config/node?section=warp'
-  if (tag === 'cn-warp') return '/config/node?section=cn_warp'
-  return null
+// Inline WARP / CN-WARP drawer state
+const warpDrawerOpen = ref(false)
+const warpDrawerMode = ref<WarpDrawerMode>('warp')
+
+function isWarpConfigurable(tag: string): tag is WarpDrawerMode {
+  return tag === 'warp' || tag === 'cn-warp'
+}
+
+function openWarpDrawer(mode: WarpDrawerMode) {
+  warpDrawerMode.value = mode
+  warpDrawerOpen.value = true
 }
 
 const listeningPortsSummary = computed(() => {
@@ -473,11 +479,11 @@ const listeningPortsSummary = computed(() => {
                   {{ t('traffic.egress.testAction') }}
                 </DkButton>
                 <DkButton
-                  v-if="builtinConfigRoute(item.tag)"
+                  v-if="isWarpConfigurable(item.tag)"
                   variant="text"
                   size="sm"
                   icon="sliders"
-                  @click="router.push(builtinConfigRoute(item.tag)!)"
+                  @click="openWarpDrawer(item.tag)"
                 >
                   {{ item.tag === 'warp' ? t('traffic.egress.configureWarpAction') : t('traffic.egress.configureCnWarpAction') }}
                 </DkButton>
@@ -638,6 +644,12 @@ const listeningPortsSummary = computed(() => {
       :busy="committing"
       :on-dry-run="runDryRun"
       :on-commit="commitEdits"
+    />
+
+    <WarpConfigDrawer
+      v-model:open="warpDrawerOpen"
+      :mode="warpDrawerMode"
+      @saved="refreshAll"
     />
 
     <DkConfirmDangerDialog

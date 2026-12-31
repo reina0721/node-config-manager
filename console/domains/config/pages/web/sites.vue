@@ -36,8 +36,10 @@ import {
   commitNginxSites,
   fetchNginxOverview,
   fetchNginxRendered,
+  reloadNginxConfig,
   testNginxConfig,
   type EdgeCertRef,
+  type EdgeConfig,
   type EdgeEdit,
   type EdgeMatchKind,
   type EdgeSite,
@@ -132,7 +134,7 @@ async function runCommitEdits(edits: EdgeEdit[]): Promise<boolean> {
   }
 }
 
-// Tab 1: Sites table & editor drawer (1280px/1440px-safe budget <= 776px -> zero horizontal overflow)
+// Tab 1: Sites table & editor drawer (1280px/1440px-safe budget <= 828px -> zero horizontal overflow)
 const siteColumns = computed<DkTableColumn<EdgeSite>[]>(() => [
   { key: 'name', label: t('config.nginx.sites.colName'), minWidth: '124px' },
   { key: 'hostnames', label: t('config.nginx.sites.colHostnames'), minWidth: '140px' },
@@ -141,7 +143,7 @@ const siteColumns = computed<DkTableColumn<EdgeSite>[]>(() => [
   { key: 'locations', label: t('config.nginx.sites.colLocations'), width: '84px' },
   { key: 'shared', label: t('config.nginx.sites.colShared'), width: '84px' },
   { key: 'enabled', label: t('config.nginx.sites.colEnabled'), width: '64px' },
-  { key: 'actions', label: t('config.nginx.sites.colActions'), width: '84px', align: 'right' },
+  { key: 'actions', label: t('config.nginx.sites.colActions'), width: '136px', align: 'right' },
 ])
 
 const drawerOpen = ref(false)
@@ -163,8 +165,67 @@ async function handleSiteDryRun(site: EdgeSite): Promise<NginxSitesCommitRespons
   return runDryRunEdits([{ kind: 'upsert-site', site }])
 }
 
+async function handleSiteTestDraft(site: EdgeSite): Promise<NginxTestResponse | null> {
+  const currentEdge = overview.value?.edge
+  if (!currentEdge) return null
+  const existingIdx = currentEdge.sites.findIndex(s => s.id === site.id)
+  const nextSites = existingIdx >= 0
+    ? currentEdge.sites.map((s, idx) => (idx === existingIdx ? site : s))
+    : [...currentEdge.sites, site]
+  const draftEdge: EdgeConfig = {
+    ...currentEdge,
+    sites: nextSites,
+  }
+  try {
+    const res = await testNginxConfig({ draft_edge: draftEdge })
+    if (res.ok) {
+      toast.success(res.skipped ? t('config.nginx.preview.testSkippedToast') : t('config.nginx.preview.testPassToast'))
+    } else {
+      toast.error(t('config.nginx.preview.testFailToast'), res.summary || undefined)
+    }
+    return res
+  } catch (err) {
+    reportApiErrorToast(err)
+    return null
+  }
+}
+
 async function handleSiteSave(site: EdgeSite): Promise<boolean> {
   return runCommitEdits([{ kind: 'upsert-site', site }])
+}
+
+function siteIndex(siteId: string): number {
+  return sites.value.findIndex(s => s.id === siteId)
+}
+
+async function moveSiteOrder(siteId: string, delta: -1 | 1) {
+  const idx = siteIndex(siteId)
+  const target = idx + delta
+  if (idx < 0 || target < 0 || target >= sites.value.length) return
+  const order = sites.value.map(s => s.id)
+  const moving = order[idx]!
+  order[idx] = order[target]!
+  order[target] = moving
+  await runCommitEdits([{ kind: 'reorder-sites', order }])
+}
+
+const reloadingNginx = ref(false)
+
+async function runNginxReload() {
+  reloadingNginx.value = true
+  try {
+    const res = await reloadNginxConfig()
+    if (res.ok) {
+      toast.success(res.skipped ? t('config.nginx.reloadSkippedToast') : t('config.nginx.reloadSuccessToast'))
+      await queryClient.invalidateQueries({ queryKey: ['nodectl', 'nginx-overview'] })
+    } else {
+      toast.error(t('config.nginx.reloadFailToast'), res.error_detail || res.summary || undefined)
+    }
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    reloadingNginx.value = false
+  }
 }
 
 async function toggleSiteEnabled(site: EdgeSite, nextEnabled: boolean) {
@@ -389,6 +450,16 @@ function refreshAll() {
       <DkButton
         variant="tonal"
         size="sm"
+        icon="rotate-cw"
+        :loading="reloadingNginx"
+        :disabled="committing"
+        @click="runNginxReload"
+      >
+        {{ t('config.nginx.reloadAction') }}
+      </DkButton>
+      <DkButton
+        variant="tonal"
+        size="sm"
         icon="refresh-cw"
         :loading="overviewQuery.isFetching.value"
         @click="refreshAll"
@@ -536,6 +607,20 @@ function refreshAll() {
 
               <template #cell-actions="{ row }">
                 <div class="nc-row-actions">
+                  <DkIconButton
+                    icon="arrow-up"
+                    size="sm"
+                    :disabled="committing || siteIndex(row.id) <= 0"
+                    :label="t('config.nginx.sites.moveUpAction')"
+                    @click="moveSiteOrder(row.id, -1)"
+                  />
+                  <DkIconButton
+                    icon="arrow-down"
+                    size="sm"
+                    :disabled="committing || siteIndex(row.id) < 0 || siteIndex(row.id) >= sites.length - 1"
+                    :label="t('config.nginx.sites.moveDownAction')"
+                    @click="moveSiteOrder(row.id, 1)"
+                  />
                   <DkIconButton
                     icon="pencil"
                     size="sm"
@@ -755,6 +840,7 @@ function refreshAll() {
       :default-domain="overview?.domain ?? ''"
       :http3-enabled="Boolean(overview?.http3)"
       :on-dry-run="handleSiteDryRun"
+      :on-test-draft="handleSiteTestDraft"
       :on-save="handleSiteSave"
     />
 

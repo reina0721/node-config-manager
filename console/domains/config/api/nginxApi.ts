@@ -18,6 +18,7 @@ export type EffectiveRouteSource = ApiSchemas['EffectiveRouteSource']
 export type LoopbackProxyProfile = ApiSchemas['LoopbackProxyProfile']
 export type NginxCertificatesSummary = ApiSchemas['NginxCertificatesSummary']
 export type NginxOverviewResponse = ApiSchemas['NginxOverviewResponse']
+export type NginxReloadResponse = ApiSchemas['NginxReloadResponse']
 export type NginxRenderedResponse = ApiSchemas['NginxRenderedResponse']
 export type NginxSitesCommitRequest = ApiSchemas['NginxSitesCommitRequest']
 export type NginxSitesCommitResponse = ApiSchemas['NginxSitesCommitResponse']
@@ -56,6 +57,10 @@ export function fetchNginxRendered(siteId?: string | null): Promise<NginxRendere
 
 export function testNginxConfig(req: NginxTestRequest = {}): Promise<NginxTestResponse> {
   return useApiClient().post<NginxTestResponse>('/web/nginx/test', req)
+}
+
+export function reloadNginxConfig(): Promise<NginxReloadResponse> {
+  return useApiClient().post<NginxReloadResponse>('/web/nginx/reload', {})
 }
 
 export function fetchDnsStatus(): Promise<DnsStatusResponse> {

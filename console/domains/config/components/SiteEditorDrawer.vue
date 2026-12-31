@@ -4,6 +4,7 @@ import {
   DkBadge,
   DkBanner,
   DkButton,
+  DkCodeBlock,
   DkDrawer,
   DkField,
   DkIconButton,
@@ -27,6 +28,7 @@ import type {
   EdgeSiteKind,
   LoopbackProxyProfile,
   NginxSitesCommitResponse,
+  NginxTestResponse,
 } from '../api/nginxApi.ts'
 
 interface LocationDraft {
@@ -68,6 +70,7 @@ const props = defineProps<{
   defaultDomain: string
   http3Enabled: boolean
   onDryRun: (site: EdgeSite) => Promise<NginxSitesCommitResponse | null>
+  onTestDraft?: (site: EdgeSite) => Promise<NginxTestResponse | null>
   onSave: (site: EdgeSite) => Promise<boolean>
 }>()
 
@@ -189,10 +192,13 @@ const expandedLocId = ref<string | null>(null)
 const validationError = ref<string | null>(null)
 const dryRunResult = ref<NginxSitesCommitResponse | null>(null)
 const dryRunning = ref(false)
+const draftTestResult = ref<NginxTestResponse | null>(null)
+const testingDraft = ref(false)
 
 function hydrateFromProps() {
   validationError.value = null
   dryRunResult.value = null
+  draftTestResult.value = null
   if (props.site) {
     siteId.value = props.site.id
     enabled.value = props.site.enabled
@@ -465,6 +471,18 @@ async function handleDryRun() {
     dryRunResult.value = await props.onDryRun(payload)
   } finally {
     dryRunning.value = false
+  }
+}
+
+async function handleTestDraft() {
+  if (!props.onTestDraft) return
+  const payload = buildSitePayload()
+  if (!payload) return
+  testingDraft.value = true
+  try {
+    draftTestResult.value = await props.onTestDraft(payload)
+  } finally {
+    testingDraft.value = false
   }
 }
 
@@ -807,18 +825,45 @@ function backendSummary(loc: LocationDraft): string {
         :title="t('config.nginx.drawer.dryRunTitle', { count: dryRunResult.changes.length })"
         :description="dryRunResult.impact_actions.join(' · ') || t('config.nginx.drawer.dryRunNoImpact')"
       />
+
+      <DkBanner
+        v-if="draftTestResult"
+        :tone="draftTestResult.ok ? (draftTestResult.skipped ? 'info' : 'success') : 'danger'"
+        :title="
+          draftTestResult.ok
+            ? (draftTestResult.skipped ? t('config.nginx.preview.testSkippedTitle') : t('config.nginx.preview.testPassTitle'))
+            : t('config.nginx.preview.testFailTitle')
+        "
+        :description="t('config.nginx.preview.testMeta', { summary: draftTestResult.summary, code: draftTestResult.exit_code, ms: draftTestResult.duration_ms })"
+      />
+
+      <DkCodeBlock
+        v-if="draftTestResult && (draftTestResult.stderr || draftTestResult.stdout)"
+        :code="[draftTestResult.stderr, draftTestResult.stdout].filter(Boolean).join('\n')"
+        max-height="160px"
+      />
     </div>
 
     <template #footer>
       <div class="nc-drawer-footer">
-        <DkButton variant="text" :disabled="busy || dryRunning" @click="emit('update:open', false)">
+        <DkButton variant="text" :disabled="busy || dryRunning || testingDraft" @click="emit('update:open', false)">
           {{ t('config.common.cancel') }}
         </DkButton>
         <div class="nc-drawer-footer__right">
-          <DkButton variant="tonal" icon="search" :loading="dryRunning" :disabled="busy" @click="handleDryRun">
+          <DkButton
+            v-if="onTestDraft"
+            variant="tonal"
+            icon="check-circle"
+            :loading="testingDraft"
+            :disabled="busy || dryRunning"
+            @click="handleTestDraft"
+          >
+            {{ t('config.nginx.drawer.testDraftAction') }}
+          </DkButton>
+          <DkButton variant="tonal" icon="search" :loading="dryRunning" :disabled="busy || testingDraft" @click="handleDryRun">
             {{ t('config.nginx.drawer.dryRunAction') }}
           </DkButton>
-          <DkButton variant="filled" icon="check" :loading="busy" :disabled="dryRunning" @click="handleSave">
+          <DkButton variant="filled" icon="check" :loading="busy" :disabled="dryRunning || testingDraft" @click="handleSave">
             {{ t('config.nginx.drawer.saveAction') }}
           </DkButton>
         </div>
