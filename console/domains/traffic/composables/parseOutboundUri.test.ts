@@ -160,6 +160,14 @@ describe('parseOutboundUri', () => {
     })
   })
 
+  it('rejects wireguard:// reserved when byte count is not 3 or contains out-of-range values', () => {
+    const res = parseOutboundUri(
+      'wireguard://PRIVKEY@wg.example.com:51820?publickey=PUBKEY&address=172.16.0.2/32&reserved=1,2,999,3',
+    )
+    expect(res).not.toBeNull()
+    expect(res?.wireguard?.reserved).toBeNull()
+  })
+
   it('returns null for unsupported or malformed URIs', () => {
     expect(parseOutboundUri('')).toBeNull()
     expect(parseOutboundUri('ftp://example.com')).toBeNull()

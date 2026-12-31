@@ -454,6 +454,9 @@ watch(
         hydrateStreamFields(init.stream)
         hydrateMultiplexFields(init.multiplex)
         hydrateWireguardFields(init.wireguard)
+        if (isVisionFlow.value && muxEnabled.value) {
+          muxConcurrency.value = '-1'
+        }
       }
     } else {
       mode.value = 'single'
@@ -613,9 +616,7 @@ function handleQuickImport() {
   streamRealityMldsa65Verify.value = parsed.stream.reality_mldsa65_verify
   streamPinnedCertSha256.value = parsed.stream.pinned_peer_cert_sha256
   streamVerifyCertByName.value = parsed.stream.verify_peer_cert_by_name
-  if (parsed.stream.allow_insecure) {
-    hadLegacyAllowInsecure.value = true
-  }
+  hadLegacyAllowInsecure.value = Boolean(parsed.stream.allow_insecure)
   if (parsed.protocol !== 'wireguard' && hasNonDefaultStream(parsed.stream)) {
     streamSectionOpen.value = true
   }

@@ -150,14 +150,18 @@ const configQuery = useScopedQuery({
 })
 
 const catalogueQuery = useScopedQuery({
-  queryKey: ['nodectl', 'catalogue-overview'],
+  queryKey: ['nodectl', 'catalogue', 'overview'],
   queryFn: fetchCatalogueOverviewForSystem,
 })
 
+let disposed = false
 const offLock = auth.onStepUpLocked(() => {
   void xrayQuery.refetch()
 })
-onBeforeUnmount(() => offLock())
+onBeforeUnmount(() => {
+  disposed = true
+  offLock()
+})
 
 const logRoot = computed(() => configQuery.data.value?.config.runtime.log_root || '/var/log')
 
@@ -401,6 +405,7 @@ function buildXrayConfig(): XrayRuntimeConfig {
 
   const hasDnsPayload =
     dnsEnabled.value
+    || dnsQueryStrategy.value !== 'UseIP'
     || servers.length > 0
     || Object.keys(hosts).length > 0
     || dnsDisableCache.value
@@ -508,12 +513,15 @@ async function saveXrayConfig() {
       xray: nextXray,
     }
     const preview = await previewXrayConfig({ config: candidate })
+    if (disposed) return
     const task = await applyXrayConfig({
       plan: preview.plan,
       confirm: preview.plan,
     })
+    if (disposed) return
     toast.success(tXray('saveSubmitted'))
     const status = await jobTracker.pollJob(task.job, 1000, 120)
+    if (disposed) return
     if (status.ok === false) {
       toast.error(tXray('saveFailed'), status.message || status.error || undefined)
     } else {
@@ -522,13 +530,17 @@ async function saveXrayConfig() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['nodectl', 'config'] }),
         queryClient.invalidateQueries({ queryKey: ['nodectl', 'xray'] }),
-        queryClient.invalidateQueries({ queryKey: ['nodectl', 'catalogue-overview'] }),
+        queryClient.invalidateQueries({ queryKey: ['nodectl', 'catalogue', 'overview'] }),
       ])
     }
   } catch (err) {
-    reportApiErrorToast(err)
+    if (!disposed) {
+      reportApiErrorToast(err)
+    }
   } finally {
-    saving.value = false
+    if (!disposed) {
+      saving.value = false
+    }
   }
 }
 
@@ -540,6 +552,7 @@ async function runXrayConfigTest() {
   testingXray.value = true
   try {
     const res = await runDiagnosticAction({ action: 'xray_config_test' })
+    if (disposed) return
     diagResult.value = res
     if (res.ok) {
       toast.success(tXray('testPassToast'))
@@ -547,9 +560,13 @@ async function runXrayConfigTest() {
       toast.error(tXray('testFailToast'), res.summary || undefined)
     }
   } catch (err) {
-    reportApiErrorToast(err)
+    if (!disposed) {
+      reportApiErrorToast(err)
+    }
   } finally {
-    testingXray.value = false
+    if (!disposed) {
+      testingXray.value = false
+    }
   }
 }
 

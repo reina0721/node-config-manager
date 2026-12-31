@@ -468,12 +468,13 @@ function parseWireguard(raw: string): ParsedOutboundUri | null {
   const reservedRaw = getParamCI(params, 'reserved')
   let reserved: number[] | null = null
   if (reservedRaw) {
-    const parts = reservedRaw
-      .split(',')
-      .map(s => Number.parseInt(s.trim(), 10))
-      .filter(n => Number.isFinite(n) && n >= 0 && n <= 255)
-    if (parts.length === 3) {
-      reserved = parts
+    const rawParts = reservedRaw.split(',').map(s => s.trim())
+    const parsedParts = rawParts.map(s => (/^\d+$/.test(s) ? Number.parseInt(s, 10) : Number.NaN))
+    if (
+      rawParts.length === 3
+      && parsedParts.every(n => Number.isFinite(n) && n >= 0 && n <= 255)
+    ) {
+      reserved = parsedParts
     }
   }
 

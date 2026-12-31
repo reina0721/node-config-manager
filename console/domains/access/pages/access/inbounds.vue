@@ -726,35 +726,8 @@ function securityLabel(sec: Security): string {
 }
 
 const RESERVED_DEDICATED_PORTS = new Set([22, 80, 443, 9080, 9443])
-
-function slugifyId(raw: string): string {
-  const cleaned = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9-_]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36)
-  return cleaned || 'inbound'
-}
-
-function allocateUniqueInboundId(base: string, usedIds: Set<string>): string {
-  const slug = slugifyId(base)
-  if (!usedIds.has(slug)) {
-    usedIds.add(slug)
-    return slug
-  }
-  let idx = 2
-  while (idx < 10_000) {
-    const candidate = `${slug}-${idx}`
-    if (!usedIds.has(candidate)) {
-      usedIds.add(candidate)
-      return candidate
-    }
-    idx += 1
-  }
-  const fallback = `${slug}-${Date.now().toString(36)}`
-  usedIds.add(fallback)
-  return fallback
-}
+const MAX_IMPORT_INBOUNDS = 128
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function exportInboundsJson(entries: ReadonlyArray<{ id: string; inbound: Inbound }>) {
   if (entries.length === 0) return
@@ -805,7 +778,7 @@ function onImportFileSelected(event: Event) {
 }
 
 interface ParsedInboundImportPlan {
-  entries: Array<{ id: string; inbound: Inbound }>
+  entries: Array<{ id: string | null; inbound: Inbound }>
   adjustedPortCount: number
   error: string | null
 }
@@ -832,15 +805,21 @@ const parsedImportPlan = computed<ParsedInboundImportPlan>(() => {
   if (!Array.isArray(list) || list.length === 0) {
     return { entries: [], adjustedPortCount: 0, error: t('access.inbounds.importEmptyError') }
   }
+  if (list.length > MAX_IMPORT_INBOUNDS) {
+    return {
+      entries: [],
+      adjustedPortCount: 0,
+      error: t('access.inbounds.importBatchLimitError', { max: MAX_IMPORT_INBOUNDS }),
+    }
+  }
 
   const existingInbounds = overview.value?.catalogue.inbounds ?? {}
-  const usedIds = new Set<string>(Object.keys(existingInbounds))
   const usedPorts = new Set<number>(RESERVED_DEDICATED_PORTS)
   for (const ib of Object.values(existingInbounds)) {
     if (ib.port > 0) usedPorts.add(ib.port)
   }
 
-  const entries: Array<{ id: string; inbound: Inbound }> = []
+  const entries: Array<{ id: string | null; inbound: Inbound }> = []
   let adjustedPortCount = 0
 
   for (let i = 0; i < list.length; i += 1) {
@@ -849,7 +828,7 @@ const parsedImportPlan = computed<ParsedInboundImportPlan>(() => {
       return { entries: [], adjustedPortCount: 0, error: t('access.inbounds.importItemInvalid', { index: i + 1 }) }
     }
     const record = rawItem as Record<string, unknown>
-    let rawId = typeof record.id === 'string' ? record.id.trim() : ''
+    const rawId = typeof record.id === 'string' ? record.id.trim() : ''
     let inboundObj: Record<string, unknown>
     if (record.inbound && typeof record.inbound === 'object' && !Array.isArray(record.inbound)) {
       inboundObj = { ...(record.inbound as Record<string, unknown>) }
@@ -865,15 +844,21 @@ const parsedImportPlan = computed<ParsedInboundImportPlan>(() => {
     }
 
     const inbound = inboundObj as unknown as Inbound
-    let targetId: string
 
     if (importMode.value === 'overwrite_by_id') {
-      targetId = rawId || allocateUniqueInboundId(remark, usedIds)
-      usedIds.add(targetId)
+      let targetId: string | null = null
+      if (rawId) {
+        if (!UUID_RE.test(rawId)) {
+          return {
+            entries: [],
+            adjustedPortCount: 0,
+            error: t('access.inbounds.importInvalidId', { index: i + 1, id: rawId }),
+          }
+        }
+        targetId = rawId
+      }
       entries.push({ id: targetId, inbound })
     } else {
-      const baseName = rawId ? `${rawId}-import` : remark
-      targetId = allocateUniqueInboundId(baseName, usedIds)
       const cloned: Inbound = {
         ...inbound,
         tag: null,
@@ -894,7 +879,7 @@ const parsedImportPlan = computed<ParsedInboundImportPlan>(() => {
         }
         usedPorts.add(cloned.port)
       }
-      entries.push({ id: targetId, inbound: cloned })
+      entries.push({ id: null, inbound: cloned })
     }
   }
 
