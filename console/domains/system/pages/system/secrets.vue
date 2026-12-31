@@ -17,6 +17,7 @@ import {
   type DkTableColumn,
 } from '~/ui'
 import { computed, onBeforeUnmount, ref } from 'vue'
+import SystemWorkspaceTabs from '../../components/SystemWorkspaceTabs.vue'
 import { fetchCredentials, rotateCredentials, type CredentialsInventoryItem } from '../../api/systemApi.ts'
 
 const { t } = useConsoleI18n()
@@ -106,6 +107,8 @@ async function confirmRotate() {
         {{ t('system.secrets.unlockAction') }}
       </DkButton>
     </template>
+
+    <SystemWorkspaceTabs active="secrets" />
 
     <HighSecSessionBanner />
 

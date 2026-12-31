@@ -1,30 +1,55 @@
 <script setup lang="ts">
-import { useScopedQuery } from '~/platform/data'
+import { reportApiErrorToast, useJobTracker, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import { DkExtensionSlot } from '~/platform/shell'
 import {
   DkAsyncBoundary,
   DkBadge,
+  DkBanner,
   DkButton,
+  DkConfirmDangerDialog,
   DkElevatedCard,
   DkEmptyState,
   DkGrid,
   DkIcon,
   DkKeyValue,
   DkMeter,
+  DkSegmentedControl,
   DkSettingGroup,
   DkSparkline,
   DkStatCard,
   DkTonalRow,
+  DkTrafficPill,
   DkWorkPage,
+  formatBytesCompact,
+  useToast,
   type DkSparklineTone,
 } from '~/ui'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { fetchOverview, fetchOverviewTelemetry } from '../api/overviewApi.ts'
+import {
+  fetchNodeSetupStatus,
+  fetchOverview,
+  fetchOverviewTelemetry,
+  fetchTrafficStats,
+  resetTrafficStats,
+  restartService,
+  triggerRecovery,
+  type OverviewResponse,
+  type TelemetryRange,
+} from '../api/overviewApi.ts'
 
 const { t, formatBytes } = useConsoleI18n()
 const router = useRouter()
+const toast = useToast()
+const jobTracker = useJobTracker()
+
+const telemetryRange = ref<TelemetryRange>('10m')
+const telemetryRangeOptions = computed(() => [
+  { value: '10m', label: t('overview.telemetry.range10m') },
+  { value: '24h', label: t('overview.telemetry.range24h') },
+  { value: '7d', label: t('overview.telemetry.range7d') },
+])
 
 const query = useScopedQuery({
   queryKey: ['nodectl', 'overview'],
@@ -33,18 +58,87 @@ const query = useScopedQuery({
 })
 
 const telemetryQuery = useScopedQuery({
-  queryKey: ['nodectl', 'overview-telemetry'],
-  queryFn: fetchOverviewTelemetry,
+  queryKey: () => ['nodectl', 'overview-telemetry', telemetryRange.value],
+  queryFn: () => fetchOverviewTelemetry(telemetryRange.value),
   refetchInterval: 5000,
   staleTime: 4000,
 })
 
+const trafficStatsQuery = useScopedQuery({
+  queryKey: ['nodectl', 'overview-traffic-stats'],
+  queryFn: fetchTrafficStats,
+  refetchInterval: 10_000,
+})
+
+const setupStatusQuery = useScopedQuery({
+  queryKey: ['nodectl', 'overview-setup-status'],
+  queryFn: fetchNodeSetupStatus,
+  localOnly: true,
+  refetchInterval: 30_000,
+})
+
 const data = computed(() => query.data.value)
+const trafficStats = computed(() => trafficStatsQuery.data.value)
 const samples = computed(() => telemetryQuery.data.value?.samples ?? [])
 const latestSample = computed(() =>
   samples.value.length > 0 ? samples.value[samples.value.length - 1] : null,
 )
 const sampleIntervalSecs = computed(() => telemetryQuery.data.value?.interval_secs ?? 5)
+
+const recoveryRequired = computed(() => {
+  if (setupStatusQuery.data.value?.phase === 'recovery_required') return true
+  const raw = data.value as (OverviewResponse & { recovery_required?: boolean; node_phase?: string }) | undefined
+  return Boolean(raw?.recovery_required) || raw?.node_phase === 'recovery_required'
+})
+
+const recovering = ref(false)
+async function onRecoverTransaction() {
+  recovering.value = true
+  try {
+    await triggerRecovery()
+    toast.success(t('overview.recovery.success'))
+    await Promise.all([query.refetch(), setupStatusQuery.refetch()])
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    recovering.value = false
+  }
+}
+
+const resetStatsDialogOpen = ref(false)
+const resettingStats = ref(false)
+async function confirmResetTrafficStats() {
+  resettingStats.value = true
+  try {
+    await resetTrafficStats({ scope: 'all' })
+    resetStatsDialogOpen.value = false
+    toast.success(t('overview.traffic.resetSuccess'))
+    await trafficStatsQuery.refetch()
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    resettingStats.value = false
+  }
+}
+
+const restartTarget = ref<string | null>(null)
+const restartingService = ref(false)
+async function confirmRestartService() {
+  if (!restartTarget.value) return
+  const name = restartTarget.value
+  restartingService.value = true
+  try {
+    const task = await restartService(name)
+    restartTarget.value = null
+    void jobTracker.pollJob(task.job)
+    toast.success(t('overview.services.restartSubmitted', { name }))
+    await query.refetch()
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    restartingService.value = false
+  }
+}
 
 function seriesStats(values: readonly number[]): { avg: number; peak: number } {
   if (values.length === 0) return { avg: 0, peak: 0 }
@@ -136,6 +230,12 @@ const udpNow = computed(() => latestSample.value?.udp_conns ?? 0)
 const tcpStats = computed(() => seriesStats(tcpSeries.value))
 const udpStats = computed(() => seriesStats(udpSeries.value))
 
+const totalTrafficFormatted = computed(() => {
+  const s = trafficStats.value
+  if (!s) return '0 B'
+  return formatBytesCompact(s.total_up_bytes + s.total_down_bytes)
+})
+
 const memSummary = computed(() => {
   const s = data.value?.telemetry
   if (!s) return '—'
@@ -161,6 +261,8 @@ const uptimeFormatted = computed(() => {
 function refreshAll() {
   void query.refetch()
   void telemetryQuery.refetch()
+  void trafficStatsQuery.refetch()
+  void setupStatusQuery.refetch()
 }
 
 function serviceStateLabel(state: string): string {
@@ -224,10 +326,16 @@ function checkComponentLabel(component: string): string {
 <template>
   <DkWorkPage :title="t('overview.page.title')" :description="t('overview.page.description')">
     <template #actions>
+      <DkSegmentedControl
+        :model-value="telemetryRange"
+        :options="telemetryRangeOptions"
+        :label="t('overview.telemetry.rangeLabel')"
+        @update:model-value="val => { telemetryRange = val as TelemetryRange }"
+      />
       <DkButton
         variant="tonal"
         icon="refresh-cw"
-        :loading="query.isFetching.value || telemetryQuery.isFetching.value"
+        :loading="query.isFetching.value || telemetryQuery.isFetching.value || trafficStatsQuery.isFetching.value"
         @click="refreshAll"
       >
         {{ t('overview.page.refresh') }}
@@ -236,6 +344,25 @@ function checkComponentLabel(component: string): string {
         {{ t('overview.quick.exportAction') }}
       </DkButton>
     </template>
+
+    <DkBanner
+      v-if="recoveryRequired"
+      tone="danger"
+      :title="t('overview.recovery.title')"
+      :description="t('overview.recovery.desc')"
+    >
+      <template #actions>
+        <DkButton
+          variant="filled"
+          size="sm"
+          icon="rotate-ccw"
+          :loading="recovering"
+          @click="onRecoverTransaction"
+        >
+          {{ t('overview.recovery.action') }}
+        </DkButton>
+      </template>
+    </DkBanner>
 
     <DkAsyncBoundary
       :loading="query.isFetching.value"
@@ -252,8 +379,9 @@ function checkComponentLabel(component: string): string {
           :tone="data?.healthy ? 'success' : 'warning'"
         />
         <DkStatCard
-          :label="t('overview.kpi.preset')"
-          :value="data?.preset || 'generic'"
+          :label="t('overview.kpi.onlineDevices')"
+          :value="String(trafficStats?.online_devices ?? 0)"
+          :tone="(trafficStats?.online_devices ?? 0) > 0 ? 'primary' : 'default'"
         />
         <DkStatCard
           :label="t('overview.detail.version')"
@@ -264,6 +392,40 @@ function checkComponentLabel(component: string): string {
           :value="uptimeFormatted"
         />
       </DkGrid>
+
+      <DkSettingGroup
+        v-if="trafficStats"
+        icon="activity"
+        :title="t('overview.traffic.title')"
+        :description="t('overview.traffic.desc')"
+      >
+        <template #badge>
+          <DkBadge :tone="trafficStats.online_devices > 0 ? 'success' : 'neutral'" size="sm">
+            {{ t('overview.traffic.onlineBadge', { count: String(trafficStats.online_devices) }) }}
+          </DkBadge>
+        </template>
+        <template #actions>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="rotate-ccw"
+            :loading="resettingStats"
+            @click="resetStatsDialogOpen = true"
+          >
+            {{ t('overview.traffic.resetAction') }}
+          </DkButton>
+        </template>
+        <div class="nc-traffic-bar">
+          <DkTrafficPill
+            :up-bytes="trafficStats.total_up_bytes"
+            :down-bytes="trafficStats.total_down_bytes"
+            :online="trafficStats.online_devices > 0"
+          />
+          <span class="nc-traffic-total dk-tabular">
+            {{ t('overview.traffic.totalTransferred', { total: totalTrafficFormatted }) }}
+          </span>
+        </div>
+      </DkSettingGroup>
 
       <DkGrid :cols="4" gap="md">
         <DkElevatedCard padding="md" class="nc-gauge-card">
@@ -416,9 +578,9 @@ function checkComponentLabel(component: string): string {
             :columns="2"
             :items="[
               { key: 'version', label: t('overview.detail.version'), value: data?.version || '—', mono: true },
+              { key: 'preset', label: t('overview.kpi.preset'), value: data?.preset || 'generic', mono: true },
               { key: 'release', label: t('overview.detail.release'), value: data?.deployed_release?.slice(0, 16) || t('overview.kpi.undeployed'), mono: true },
               { key: 'network', label: t('overview.detail.network'), value: netSummary, tabular: true },
-              { key: 'uptime', label: t('overview.detail.uptime'), value: uptimeFormatted, tabular: true },
             ]"
           />
         </DkSettingGroup>
@@ -436,9 +598,19 @@ function checkComponentLabel(component: string): string {
               :label="svc.name"
               :description="serviceSubDescription(svc.active_state, svc.sub_state)"
             >
-              <DkBadge :tone="svc.active ? 'success' : svc.active_state === 'failed' ? 'danger' : 'warning'" size="sm">
-                {{ serviceStateLabel(svc.active_state) }}
-              </DkBadge>
+              <div class="nc-svc-actions">
+                <DkBadge :tone="svc.active ? 'success' : svc.active_state === 'failed' ? 'danger' : 'warning'" size="sm">
+                  {{ serviceStateLabel(svc.active_state) }}
+                </DkBadge>
+                <DkButton
+                  variant="tonal"
+                  size="sm"
+                  icon="rotate-cw"
+                  @click="restartTarget = svc.name"
+                >
+                  {{ t('overview.services.restartAction') }}
+                </DkButton>
+              </div>
             </DkTonalRow>
           </div>
           <DkEmptyState
@@ -495,6 +667,32 @@ function checkComponentLabel(component: string): string {
 
       <DkExtensionSlot point-id="overview.health.probes@1" layout="stack" />
     </DkAsyncBoundary>
+
+    <DkConfirmDangerDialog
+      :open="resetStatsDialogOpen"
+      :title="t('overview.traffic.resetDialogTitle')"
+      :description="t('overview.traffic.resetDialogDesc')"
+      confirm-keyword="reset"
+      :require-reason="false"
+      :confirm-label="t('overview.traffic.resetAction')"
+      :cancel-label="t('overview.services.cancel')"
+      :loading="resettingStats"
+      @update:open="v => { resetStatsDialogOpen = v }"
+      @confirm="confirmResetTrafficStats"
+    />
+
+    <DkConfirmDangerDialog
+      :open="Boolean(restartTarget)"
+      :title="t('overview.services.restartDialogTitle')"
+      :description="t('overview.services.restartDialogDesc', { name: restartTarget ?? '' })"
+      :confirm-keyword="restartTarget ?? 'restart'"
+      :require-reason="false"
+      :confirm-label="t('overview.services.restartAction')"
+      :cancel-label="t('overview.services.cancel')"
+      :loading="restartingService"
+      @update:open="v => { if (!v) restartTarget = null }"
+      @confirm="confirmRestartService"
+    />
   </DkWorkPage>
 </template>
 
@@ -503,6 +701,18 @@ function checkComponentLabel(component: string): string {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
   gap: 16px;
+}
+.nc-traffic-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.nc-traffic-total {
+  font-size: var(--dk-text-sm);
+  font-weight: var(--dk-weight-medium);
+  color: var(--md-sys-color-on-surface-variant);
 }
 .nc-gauge-card {
   display: flex;
@@ -568,6 +778,11 @@ function checkComponentLabel(component: string): string {
 .nc-svc-list {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+}
+.nc-svc-actions {
+  display: flex;
+  align-items: center;
   gap: 8px;
 }
 .nc-quick-card {

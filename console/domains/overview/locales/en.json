@@ -1,68 +1,94 @@
 {
   "overview": {
     "nav": {
-      "title": "Node Overview",
-      "subtitle": "Live telemetry, active release, and preset"
+      "title": "Overview",
+      "subtitle": "Node status, live traffic, and services"
     },
     "page": {
       "title": "Node Overview",
-      "description": "Host live telemetry, active deployment preset, atomic release pointer, and systemd unit health.",
+      "description": "Node status, live proxy traffic, resource usage, and running services.",
       "refresh": "Refresh",
-      "manageServices": "Manage"
+      "manageServices": "All Services"
+    },
+    "recovery": {
+      "title": "Interrupted Deployment Detected",
+      "desc": "A previous configuration change or update did not finish cleanly. Run automatic recovery to restore the last healthy state.",
+      "action": "Recover Interrupted Transaction",
+      "success": "Recovery completed successfully"
     },
     "kpi": {
-      "status": "Deployment Status",
-      "healthy": "Healthy",
+      "status": "Node Status",
+      "healthy": "Running",
       "undeployed": "Not Deployed",
-      "preset": "Active Preset",
+      "preset": "Profile",
+      "onlineDevices": "Online Devices",
       "cpu": "CPU Usage",
       "memory": "Memory"
     },
+    "traffic": {
+      "title": "Proxy Traffic",
+      "desc": "Cumulative upload and download volume across active proxy inbounds",
+      "totalTransferred": "Total: {total}",
+      "onlineBadge": "{count} online",
+      "resetAction": "Reset Stats",
+      "resetDialogTitle": "Reset Proxy Traffic Counters",
+      "resetDialogDesc": "Reset all cumulative upload and download traffic counters to zero. Connected clients will not be disconnected.",
+      "resetSuccess": "Proxy traffic counters reset"
+    },
     "detail": {
-      "telemetryTitle": "Host Telemetry",
-      "telemetryDesc": "Real-time CPU, memory, disk, and network counters · Uptime {uptime}",
-      "version": "Engine Version",
-      "release": "Current Release",
+      "telemetryTitle": "System Resources",
+      "telemetryDesc": "Real-time CPU, memory, disk, and network usage · Uptime {uptime}",
+      "version": "Version",
+      "release": "Active Release",
       "disk": "Disk Usage",
-      "network": "Network I/O",
-      "uptime": "Host Uptime"
+      "network": "Network Speed",
+      "uptime": "Uptime"
     },
     "telemetry": {
+      "rangeLabel": "Time Range",
+      "range10m": "10m",
+      "range24h": "24h",
+      "range7d": "7d",
       "swap": "Swap Usage",
       "avgPeak": "Avg {avg} · Peak {peak}",
       "peakShort": "Peak {peak}",
-      "networkTitle": "Live Network Speed (RX / TX)",
+      "networkTitle": "Network Throughput (RX / TX)",
       "sampleWindow": "Last {count} samples · {interval}s interval",
       "rxPeak": "Peak RX: {value}",
       "txPeak": "Peak TX: {value}",
-      "socketsTitle": "Open Sockets (TCP / UDP)",
-      "socketsDesc": "Real-time host TCP and UDP socket count trends",
+      "socketsTitle": "Active Connections (TCP / UDP)",
+      "socketsDesc": "Live TCP and UDP connection counts",
       "tcpPeak": "Peak TCP: {value}",
       "udpPeak": "Peak UDP: {value}"
     },
     "services": {
-      "cardTitle": "Managed Systemd Units",
-      "cardDesc": "Live state of core proxy and web services",
-      "stateActive": "Active",
-      "stateInactive": "Inactive",
+      "cardTitle": "Core Services",
+      "cardDesc": "Live status and quick restart controls for proxy and web services",
+      "stateActive": "Running",
+      "stateInactive": "Stopped",
       "stateFailed": "Failed",
       "stateActivating": "Starting",
-      "emptyTitle": "No managed services running",
-      "emptyDesc": "Once deployed on Linux, nginx, xray, and usque systemd units will report live status here."
+      "restartAction": "Restart",
+      "restartDialogTitle": "Restart Service",
+      "restartDialogDesc": "Restart {name} now? Active connections through this service will briefly reconnect.",
+      "restartSubmitted": "Restarting {name}...",
+      "cancel": "Cancel",
+      "emptyTitle": "No services running",
+      "emptyDesc": "Once deployed on Linux, nginx, xray, and usque services will report live status here."
     },
     "checks": {
-      "title": "Host Health Checks",
-      "desc": "Live verification of release pointers, TLS certificates, and runtime components",
+      "title": "Health Checks",
+      "desc": "Live status of configuration, TLS certificates, and runtime components",
       "compConfig": "Node Configuration",
       "compTls": "TLS Certificate",
       "compShare": "Share Distribution (/nodes/)",
       "compEgress": "Egress Tunnel (WARP)",
-      "compCnWarp": "CN WARP Policy Route",
+      "compCnWarp": "CN WARP Routing",
       "compWebServices": "Companion Web Services",
       "compProxyAccess": "Proxy Inbounds & Access",
       "compFleet": "Multi-Node Fleet",
-      "compDeploy": "Release Deployment",
-      "compCatalogue": "Component Catalogue",
+      "compDeploy": "Active Release",
+      "compCatalogue": "Component Versions",
       "compService": "Service · {name}",
       "pass": "OK",
       "warn": "Action Needed"
@@ -75,10 +101,10 @@
       "dnsTlsDesc": "Verify Cloudflare API Token, sync DNS records, and issue TLS certs",
       "dnsTlsAction": "Manage TLS",
       "exportTitle": "Export Client Profiles",
-      "exportDesc": "Copy or download Clash / Mihomo v1.19.36 and Xray configs",
+      "exportDesc": "Copy or download Clash / Mihomo and Xray client configurations",
       "exportAction": "Export Profiles",
       "servicesTitle": "Services & Snapshots",
-      "servicesDesc": "Inspect systemd units, restart services, and manage release snapshots",
+      "servicesDesc": "Inspect services, view logs, and manage release snapshots",
       "servicesAction": "View Services"
     }
   }

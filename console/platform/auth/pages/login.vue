@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { reportApiErrorToast } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
-import { DkButton, DkCheckbox, DkElevatedCard, DkField, DkIcon, DkIconButton, DkSelect } from '~/ui'
+import { DkBanner, DkButton, DkCheckbox, DkElevatedCard, DkField, DkIcon, DkIconButton, DkSelect } from '~/ui'
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useAuth } from '../composables/useAuth.ts'
+import { isTotpRequiredError, useAuth } from '../composables/useAuth.ts'
 
 definePageMeta({ layout: false })
 
@@ -19,6 +19,8 @@ const username = ref('')
 const password = ref('')
 const rememberMe = ref(true)
 const showPassword = ref(false)
+const totpRequired = ref(false)
+const totpCode = ref('')
 const busy = ref(false)
 
 async function onLocaleChange(next: string) {
@@ -29,21 +31,33 @@ async function onToggleTheme() {
   await auth.updateVisualSettings({ themeType: auth.isDark.value ? 'light' : 'dark' })
 }
 
+function resetTotpStep() {
+  totpRequired.value = false
+  totpCode.value = ''
+}
+
 async function onSubmit() {
   if (!username.value.trim() || !password.value) return
+  if (totpRequired.value && !totpCode.value.trim()) return
   busy.value = true
   try {
     await auth.login({
       username: username.value.trim(),
       password: password.value,
       remember_me: rememberMe.value,
+      ...(totpRequired.value ? { totp_code: totpCode.value.trim() } : {}),
     })
     const target = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
       ? route.query.redirect
       : '/'
     await router.replace(target)
   } catch (err) {
-    reportApiErrorToast(err, t('auth.loginFailed'))
+    if (isTotpRequiredError(err)) {
+      totpRequired.value = true
+      totpCode.value = ''
+      return
+    }
+    reportApiErrorToast(err, totpRequired.value ? t('auth.totpInvalid') : t('auth.loginFailed'))
   } finally {
     busy.value = false
   }
@@ -81,34 +95,60 @@ async function onSubmit() {
       </div>
 
       <form class="nc-login-card__form" @submit.prevent="onSubmit">
-        <DkField
-          v-model="username"
-          :label="t('auth.username')"
-          :placeholder="t('auth.usernamePlaceholder')"
-          autocomplete="username"
-        />
-        <DkField
-          v-model="password"
-          :type="showPassword ? 'text' : 'password'"
-          :label="t('auth.password')"
-          :supporting-text="t('auth.passwordHint')"
-          :placeholder="t('auth.passwordPlaceholder')"
-          autocomplete="current-password"
-          @enter="onSubmit"
-        >
-          <template #trailing>
-            <DkIconButton
-              :icon="showPassword ? 'eye-off' : 'eye'"
-              size="sm"
-              :label="showPassword ? t('auth.hidePassword') : t('auth.showPassword')"
-              @click="showPassword = !showPassword"
-            />
-          </template>
-        </DkField>
-        <DkCheckbox v-model="rememberMe" :label="t('auth.rememberDevice')" />
-        <DkButton variant="filled" type="submit" :loading="busy">
-          {{ t('auth.signIn') }}
-        </DkButton>
+        <template v-if="!totpRequired">
+          <DkField
+            v-model="username"
+            :label="t('auth.username')"
+            :placeholder="t('auth.usernamePlaceholder')"
+            autocomplete="username"
+          />
+          <DkField
+            v-model="password"
+            :type="showPassword ? 'text' : 'password'"
+            :label="t('auth.password')"
+            :supporting-text="t('auth.passwordHint')"
+            :placeholder="t('auth.passwordPlaceholder')"
+            autocomplete="current-password"
+            @enter="onSubmit"
+          >
+            <template #trailing>
+              <DkIconButton
+                :icon="showPassword ? 'eye-off' : 'eye'"
+                size="sm"
+                :label="showPassword ? t('auth.hidePassword') : t('auth.showPassword')"
+                @click="showPassword = !showPassword"
+              />
+            </template>
+          </DkField>
+          <DkCheckbox v-model="rememberMe" :label="t('auth.rememberDevice')" />
+          <DkButton variant="filled" type="submit" :loading="busy">
+            {{ t('auth.signIn') }}
+          </DkButton>
+        </template>
+
+        <template v-else>
+          <DkBanner
+            tone="info"
+            :title="t('auth.totpStepTitle')"
+            :description="t('auth.totpStepDesc')"
+          />
+          <DkField
+            v-model="totpCode"
+            :label="t('auth.totpCodeLabel')"
+            :placeholder="t('auth.totpCodePlaceholder')"
+            :supporting-text="t('auth.totpCodeHint')"
+            autocomplete="one-time-code"
+            @enter="onSubmit"
+          />
+          <div class="nc-login-card__totp-actions">
+            <DkButton variant="tonal" type="button" :disabled="busy" @click="resetTotpStep">
+              {{ t('auth.totpBack') }}
+            </DkButton>
+            <DkButton variant="filled" type="submit" :loading="busy" :disabled="!totpCode.trim()">
+              {{ t('auth.totpVerify') }}
+            </DkButton>
+          </div>
+        </template>
       </form>
     </DkElevatedCard>
   </main>
@@ -172,5 +212,10 @@ async function onSubmit() {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+.nc-login-card__totp-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 </style>

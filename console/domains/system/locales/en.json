@@ -9,10 +9,16 @@
       "disabled": "Disabled"
     },
     "nav": {
-      "panel": "Console & Security",
+      "panel": "Panel & Security",
       "secrets": "Secrets & Rotation",
       "xray": "Xray Snapshot",
-      "openapi": "OpenAPI 3.1 Contract"
+      "openapi": "OpenAPI Contract"
+    },
+    "tabs": {
+      "panel": "Panel & Security",
+      "secrets": "Secrets",
+      "xray": "Xray Snapshot",
+      "openapi": "API Contract"
     },
     "panel": {
       "title": "Console Security & Session Policy",
@@ -68,6 +74,29 @@
       "passwordTooShort": "New password must be at least 8 characters",
       "passwordMismatch": "New passwords do not match",
       "passwordUpdated": "Administrator password updated; previous sessions revoked",
+      "totpTitle": "Two-Factor Authentication (TOTP 2FA)",
+      "totpDesc": "Protect administrator sign-in with an authenticator app (Google Authenticator, 1Password, Authy) and one-time recovery codes.",
+      "totpEnabledBadge": "2FA Enabled",
+      "totpDisabledBadge": "2FA Off",
+      "totpRecoveryRemaining": "Recovery Codes Remaining",
+      "totpEnableAction": "Enable 2FA",
+      "totpDisableAction": "Disable 2FA",
+      "totpSetupHint": "Scan this QR code with your authenticator app, or enter the setup key manually, then enter the 6-digit code to activate 2FA.",
+      "totpManualSecret": "Manual Setup Key",
+      "totpVerifyLabel": "6-Digit Verification Code",
+      "totpVerifyPlaceholder": "e.g. 123456",
+      "totpVerifyAction": "Verify & Enable",
+      "totpEnabledToast": "Two-factor authentication enabled",
+      "totpDisabledToast": "Two-factor authentication disabled",
+      "totpDisableDialogTitle": "Disable Two-Factor Authentication",
+      "totpDisableDialogDesc": "Disabling 2FA removes the TOTP requirement for administrator sign-in and invalidates existing recovery codes.",
+      "totpRecoveryTitle": "Save Your One-Time Recovery Codes",
+      "totpRecoveryDesc": "Store these 8 recovery codes in a safe place. Each code can be used once if you lose access to your authenticator device.",
+      "totpCopyCodesAction": "Copy All Codes",
+      "totpDownloadCodesAction": "Download (.txt)",
+      "totpCodesCopiedToast": "Recovery codes copied to clipboard",
+      "totpCodesDownloadedToast": "Recovery codes downloaded",
+      "totpDoneAction": "I Saved These Codes",
       "auditTitle": "Admin Audit Log",
       "auditDesc": "Recent sign-ins, step-up unlocks, config mutations, credential rotations, and service operations",
       "auditTime": "Timestamp",

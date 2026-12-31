@@ -14,6 +14,7 @@ import {
   useToast,
 } from '~/ui'
 import { computed, onBeforeUnmount } from 'vue'
+import SystemWorkspaceTabs from '../../components/SystemWorkspaceTabs.vue'
 import { fetchXraySnapshot } from '../../api/systemApi.ts'
 
 const { t } = useConsoleI18n()
@@ -58,6 +59,8 @@ async function copyConfig() {
         {{ t('system.common.refresh') }}
       </DkButton>
     </template>
+
+    <SystemWorkspaceTabs active="xray" />
 
     <DkAsyncBoundary
       :loading="query.isFetching.value"

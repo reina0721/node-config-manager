@@ -21,27 +21,11 @@ const icons: Record<NavGroup, string> = {
   system: 'shield-check',
 }
 
-const expandedGroups = ref<Set<NavGroup>>(new Set())
 const flyout = ref<NavGroup | null>(null)
-
-watch(() => props.activeGroup, (next) => {
-  if (next && !expandedGroups.value.has(next)) {
-    const copy = new Set(expandedGroups.value)
-    copy.add(next)
-    expandedGroups.value = copy
-  }
-}, { immediate: true })
 
 watch(() => props.compact, () => {
   flyout.value = null
 })
-
-function toggleGroup(group: NavGroup) {
-  const copy = new Set(expandedGroups.value)
-  if (copy.has(group)) copy.delete(group)
-  else copy.add(group)
-  expandedGroups.value = copy
-}
 </script>
 
 <template>
@@ -75,14 +59,13 @@ function toggleGroup(group: NavGroup) {
         />
       </DkNavFlyout>
       <template v-else>
-        <DkNavGroupButton
-          :icon="icons[section.group]"
-          :label="section.label"
-          :current="activeGroup === section.group"
-          :aria-expanded="expandedGroups.has(section.group)"
-          @click="toggleGroup(section.group)"
-        />
-        <div v-show="expandedGroups.has(section.group)" class="dk-nav-group__links">
+        <div
+          class="dk-nav-group__heading"
+          :class="{ 'dk-nav-group__heading--active': activeGroup === section.group }"
+        >
+          {{ section.label }}
+        </div>
+        <div class="dk-nav-group__links">
           <SidebarNavLink
             v-for="item in section.items"
             :key="item.id"
@@ -102,14 +85,29 @@ function toggleGroup(group: NavGroup) {
   flex: 1 1 auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
   padding: 2px;
 }
-.dk-nav-group__links {
-  display: grid;
+.dk-nav-group {
+  display: flex;
+  flex-direction: column;
   gap: 2px;
-  margin: 2px 0 6px 16px;
-  padding-inline-start: 6px;
-  border-inline-start: 1px solid color-mix(in srgb, var(--dk-sidebar-muted) 18%, transparent);
+}
+.dk-nav-group__heading {
+  padding: 6px 10px 2px;
+  font-size: var(--dk-text-2xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dk-sidebar-muted);
+  user-select: none;
+}
+.dk-nav-group__heading--active {
+  color: var(--dk-sidebar-on-surface);
+}
+.dk-nav-group__links {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 </style>

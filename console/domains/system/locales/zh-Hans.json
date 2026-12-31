@@ -9,10 +9,16 @@
       "disabled": "未启用"
     },
     "nav": {
-      "panel": "控制台与安全",
+      "panel": "系统与安全",
       "secrets": "密钥与凭据轮换",
       "xray": "Xray 运行快照",
-      "openapi": "OpenAPI 3.1 契约"
+      "openapi": "OpenAPI 接口契约"
+    },
+    "tabs": {
+      "panel": "面板与安全",
+      "secrets": "密钥管理",
+      "xray": "Xray 快照",
+      "openapi": "API 契约"
     },
     "panel": {
       "title": "控制台安全与会话策略",
@@ -68,6 +74,29 @@
       "passwordTooShort": "新密码至少需要 8 位",
       "passwordMismatch": "两次输入的新密码不一致",
       "passwordUpdated": "管理员密码已更新，旧会话已自动失效",
+      "totpTitle": "两步验证 (TOTP 2FA)",
+      "totpDesc": "使用身份验证器应用（Google Authenticator、1Password、Authy 等）与一次性恢复码保护管理员登录。",
+      "totpEnabledBadge": "已启用 2FA",
+      "totpDisabledBadge": "未启用",
+      "totpRecoveryRemaining": "剩余可用恢复码",
+      "totpEnableAction": "开启 2FA",
+      "totpDisableAction": "关闭 2FA",
+      "totpSetupHint": "请使用身份验证器扫描下方二维码，或手动输入密钥，然后填写 6 位动态验证码以完成开启。",
+      "totpManualSecret": "手动配置密钥",
+      "totpVerifyLabel": "6 位动态验证码",
+      "totpVerifyPlaceholder": "例如 123456",
+      "totpVerifyAction": "验证并开启",
+      "totpEnabledToast": "已成功开启两步验证 (2FA)",
+      "totpDisabledToast": "已关闭两步验证 (2FA)",
+      "totpDisableDialogTitle": "确认关闭两步验证",
+      "totpDisableDialogDesc": "关闭后管理员登录将不再要求 TOTP 验证码，且现有恢复码将立即失效。",
+      "totpRecoveryTitle": "请立即妥善保存一次性恢复码",
+      "totpRecoveryDesc": "以下 8 个恢复码仅显示这一次；若遗失验证器设备，可使用恢复码应急登录（每个仅限一次）。",
+      "totpCopyCodesAction": "复制全部恢复码",
+      "totpDownloadCodesAction": "下载 (.txt)",
+      "totpCodesCopiedToast": "已复制全部恢复码",
+      "totpCodesDownloadedToast": "已下载恢复码文件",
+      "totpDoneAction": "我已妥善保存",
       "auditTitle": "管理操作审计日志",
       "auditDesc": "记录近期登录、解锁、配置变更、凭据轮换与服务运维事件",
       "auditTime": "时间",

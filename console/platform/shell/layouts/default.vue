@@ -130,7 +130,7 @@ const groupedNav = computed(() => {
   return groups
 })
 
-function isActiveRoute(to: string): boolean {
+function isActiveRoute(to: string, group?: NavGroup, isOnlyItemInGroup = false): boolean {
   const [targetPath = '/', targetQuery] = to.split('?')
   if (targetPath === '/') return route.path === '/'
   if (targetQuery) {
@@ -142,14 +142,22 @@ function isActiveRoute(to: string): boolean {
     }
     return true
   }
-  return route.path === targetPath || route.path.startsWith(`${targetPath}/`)
+  if (route.path === targetPath || route.path.startsWith(`${targetPath}/`)) return true
+  if (isOnlyItemInGroup && group && group !== 'workspace' && route.path.startsWith(`/${group}/`)) {
+    return true
+  }
+  return false
 }
 
 const activeGroup = computed(() =>
-  groupedNav.value.find(group => group.items.some(item => isActiveRoute(item.to))),
+  groupedNav.value.find(group =>
+    group.items.some(item => isActiveRoute(item.to, group.group, group.items.length === 1)),
+  ),
 )
 const activeNavItem = computed(() => {
-  const matches = activeGroup.value?.items.filter(item => isActiveRoute(item.to)) ?? []
+  const group = activeGroup.value
+  if (!group) return undefined
+  const matches = group.items.filter(item => isActiveRoute(item.to, group.group, group.items.length === 1))
   if (matches.length <= 1) return matches[0]
   return matches.toSorted((a, b) => {
     const aHasQuery = a.to.includes('?') ? 1 : 0
@@ -179,26 +187,94 @@ const SETTINGS_PALETTE_SECTIONS = [
   { id: 'diagnostics', icon: 'activity' },
 ] as const
 
-const paletteCommands = computed<DkPaletteCommand[]>(() => [
-  ...commands.map(c => ({
-    id: c.id,
-    label: t(c.titleKey),
-    group: c.subtitleKey ? t(c.subtitleKey) : undefined,
-    icon: c.icon,
-    keywords: c.keywords ? [...c.keywords] : undefined,
-    shortcut: c.shortcut,
-    highSec: c.requiresStepUp,
-  })),
-  ...SETTINGS_PALETTE_SECTIONS.map(sec => ({
-    id: `settings:${sec.id}`,
-    label: `${t('shell.settings.title')} · ${t(`shell.settings.nav.${sec.id}`)}`,
-    group: t('shell.settings.groupConsole'),
-    icon: sec.icon,
-    keywords: ['settings', sec.id],
-  })),
-])
+const paletteCommands = computed<DkPaletteCommand[]>(() => {
+  const navByPath = new Map<string, NavContribution>()
+  for (const item of navItems) {
+    navByPath.set(item.to, item)
+  }
+
+  const coveredPaths = new Set<string>()
+  const explicitCommands: DkPaletteCommand[] = commands.map((c) => {
+    if (c.to) coveredPaths.add(c.to)
+    const matchedNav = c.to ? navByPath.get(c.to) : undefined
+    const groupLabel = c.subtitleKey
+      ? t(c.subtitleKey)
+      : matchedNav
+        ? t(`shell.group.${matchedNav.group}`)
+        : undefined
+    return {
+      id: c.id,
+      label: t(c.titleKey),
+      group: groupLabel,
+      icon: c.icon,
+      keywords: c.keywords ? [...c.keywords] : undefined,
+      shortcut: c.shortcut,
+      highSec: c.requiresStepUp,
+    }
+  })
+
+  const autoNavCommands: DkPaletteCommand[] = navItems
+    .filter(item => !coveredPaths.has(item.to))
+    .map(item => ({
+      id: `nav:${item.id}`,
+      label: t(item.labelKey),
+      group: t(`shell.group.${item.group}`),
+      icon: item.icon,
+      keywords: [item.group, item.id, ...item.to.split('/').filter(Boolean)],
+    }))
+
+  const actionCommands: DkPaletteCommand[] = [
+    {
+      id: 'action:toggle-theme',
+      label: t('shell.toggleTheme'),
+      group: t('shell.settings.groupConsole'),
+      icon: auth.isDark.value ? 'sun' : 'moon',
+      keywords: ['theme', 'dark', 'light', 'appearance'],
+    },
+    ...(auth.sudoModeOff.value
+      ? []
+      : [
+          {
+            id: 'action:toggle-step-up',
+            label: auth.stepUpUnlocked.value ? t('shell.clickToLockHighSec') : t('auth.stepUpLocked'),
+            group: t('shell.settings.groupConsole'),
+            icon: auth.stepUpUnlocked.value ? 'lock' : 'unlock',
+            keywords: ['sudo', 'unlock', 'lock', 'security', 'highsec'],
+            highSec: !auth.stepUpUnlocked.value,
+          },
+        ]),
+  ]
+
+  return [
+    ...explicitCommands,
+    ...autoNavCommands,
+    ...actionCommands,
+    ...SETTINGS_PALETTE_SECTIONS.map(sec => ({
+      id: `settings:${sec.id}`,
+      label: `${t('shell.settings.title')} · ${t(`shell.settings.nav.${sec.id}`)}`,
+      group: t('shell.settings.groupConsole'),
+      icon: sec.icon,
+      keywords: ['settings', sec.id],
+    })),
+  ]
+})
 
 async function onSelectCommand(cmd: DkPaletteCommand) {
+  if (cmd.id === 'action:toggle-theme') {
+    await onToggleTheme()
+    return
+  }
+  if (cmd.id === 'action:toggle-step-up') {
+    if (auth.stepUpUnlocked.value) await auth.lockStepUp()
+    else await auth.promptStepUpUnlock()
+    return
+  }
+  if (cmd.id.startsWith('nav:')) {
+    const navId = cmd.id.slice('nav:'.length)
+    const target = navItems.find(item => item.id === navId)
+    if (target) await router.push(target.to)
+    return
+  }
   if (cmd.id.startsWith('settings:')) {
     const sec = cmd.id.slice('settings:'.length)
     await router.push(`/settings/${sec}`)

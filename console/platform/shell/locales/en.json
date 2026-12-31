@@ -8,8 +8,8 @@
     },
     "moreTools": "Workspace tools",
     "navigation": "Console navigation",
-    "brandSubtitle": "Bare-Metal Node Engine",
-    "brandTagline": "Bare-Metal Node Engine",
+    "brandSubtitle": "Node Control Plane",
+    "brandTagline": "Node Control Plane",
     "logout": "Sign Out",
     "emptyPalette": "No matching commands or routes",
     "openCommunity": "Open Node Docs",
@@ -61,7 +61,7 @@
       "traffic": "Traffic & Routing",
       "operations": "Operations & Fleet",
       "config": "Node Config",
-      "system": "System & Introspection"
+      "system": "Panel & Security"
     },
     "appearance": {
       "title": "Appearance",

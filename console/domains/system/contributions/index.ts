@@ -9,30 +9,6 @@ export const systemNavContributions: readonly NavContribution[] = [
     to: '/system/panel',
     order: 60,
   },
-  {
-    id: 'system.secrets',
-    group: 'system',
-    labelKey: 'system.nav.secrets',
-    icon: 'key',
-    to: '/system/secrets',
-    order: 61,
-  },
-  {
-    id: 'system.xray',
-    group: 'system',
-    labelKey: 'system.nav.xray',
-    icon: 'terminal',
-    to: '/system/xray',
-    order: 62,
-  },
-  {
-    id: 'system.openapi',
-    group: 'system',
-    labelKey: 'system.nav.openapi',
-    icon: 'book-open',
-    to: '/system/openapi',
-    order: 63,
-  },
 ]
 
 export const systemCommandContributions: readonly CommandContribution[] = [
@@ -41,7 +17,7 @@ export const systemCommandContributions: readonly CommandContribution[] = [
     titleKey: 'system.nav.panel',
     icon: 'shield-check',
     to: '/system/panel',
-    keywords: ['panel', 'security', 'session', 'token', 'audit'],
+    keywords: ['panel', 'security', 'session', 'totp', '2fa', 'password', 'audit'],
   },
   {
     id: 'system.cmd.secrets',
@@ -49,6 +25,13 @@ export const systemCommandContributions: readonly CommandContribution[] = [
     icon: 'key',
     to: '/system/secrets',
     keywords: ['secrets', 'credentials', 'rotate', 'uuid', 'reality', 'token'],
+  },
+  {
+    id: 'system.cmd.xray',
+    titleKey: 'system.nav.xray',
+    icon: 'terminal',
+    to: '/system/xray',
+    keywords: ['xray', 'snapshot', 'json', 'runtime', 'config'],
   },
   {
     id: 'system.cmd.openapi',
