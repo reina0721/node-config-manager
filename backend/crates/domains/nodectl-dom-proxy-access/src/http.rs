@@ -15,14 +15,17 @@ use axum::{
 };
 use nodectl_contracts::{
     api_dto::ApiErrorResponse,
-    ports::{ClientResetCycle, ProxyAuthMode},
+    ports::{ClientResetCycle, ProxyAuthMode, ProxyClientLookupPort},
 };
 use nodectl_http::{
     AuthedRead, AuthedWrite, DomainHttpContributor, DomainState, HttpRuntime, error_response,
     json_ok,
 };
 use nodectl_kernel::{DomainError, ErrorCode};
-use nodectl_render::{mihomo_proxies_yaml, mihomo_weighted_yaml, render_profiles, render_qr_svg};
+use nodectl_render::{
+    client_export::secrets_for_subscription_client, mihomo_proxies_yaml, mihomo_weighted_yaml,
+    render_profiles, render_qr_svg,
+};
 use std::sync::Arc;
 use utoipa::OpenApi;
 use uuid::Uuid;
@@ -269,6 +272,56 @@ async fn handle_proxy_access_client_links(
     }
 }
 
+fn resolve_profile_secrets(
+    domain: &ProxyAccessDomain,
+    validated: &nodectl_contracts::ValidatedConfig,
+    id: Uuid,
+) -> Result<nodectl_contracts::Secrets, DomainError> {
+    if let Some(client) = domain.get_account_client(id)? {
+        if !client.active || !client.enabled {
+            return Err(DomainError::new(
+                ErrorCode::Forbidden,
+                "proxy-access account is disabled, expired, or over quota",
+            ));
+        }
+        return Ok(secrets_for_subscription_client(
+            validated.config(),
+            validated.secrets(),
+            &client,
+        ));
+    }
+
+    let device = domain
+        .get_client(id)?
+        .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "proxy-access device not found"))?;
+    if !device.active {
+        return Err(DomainError::new(
+            ErrorCode::Forbidden,
+            "proxy-access device is revoked or account is disabled, expired, or over quota",
+        ));
+    }
+    let dev_uuid = device.transit_uuid.to_string();
+    let mut secrets = validated.secrets().clone();
+    // Bind this exported client profile exclusively to the device's dedicated UUID
+    // across ALL VLESS inbounds (materialized defaults + custom VLESS inbounds).
+    secrets.xhttp_uuid = dev_uuid.clone();
+    secrets.ws_uuid = dev_uuid.clone();
+    secrets.reality_uuid = dev_uuid.clone();
+    let cat = nodectl_contracts::catalogue::adapt_legacy_v1_to_catalogue(validated.config());
+    for (ib_id, ib) in &cat.inbounds {
+        if matches!(
+            ib.protocol,
+            nodectl_contracts::catalogue::Protocol::Vless
+                | nodectl_contracts::catalogue::Protocol::Xhttp
+                | nodectl_contracts::catalogue::Protocol::Ws
+                | nodectl_contracts::catalogue::Protocol::Reality
+        ) {
+            secrets.inbounds.entry(*ib_id).or_default().client_uuid = Some(dev_uuid.clone());
+        }
+    }
+    Ok(secrets)
+}
+
 #[utoipa::path(
     get,
     path = "/proxy-access/profile/{id}/{format}",
@@ -291,49 +344,8 @@ async fn handle_proxy_access_profile(
         .http
         .blocking
         .run(move || {
-            let db = domain.load()?;
-            let dev_uuid = if let Some(acct) = db.accounts.get(&id) {
-                if acct.disabled {
-                    return Err(DomainError::new(
-                        ErrorCode::Forbidden,
-                        "proxy-access account is disabled",
-                    ));
-                }
-                acct.uuid.to_string()
-            } else {
-                let device = db.devices.get(&id).ok_or_else(|| {
-                    DomainError::new(ErrorCode::NotFound, "proxy-access device not found")
-                })?;
-                if !device.active {
-                    return Err(DomainError::new(
-                        ErrorCode::Forbidden,
-                        "proxy-access device has been revoked",
-                    ));
-                }
-                device.transit_uuid.to_string()
-            };
-
             let validated = store.load_validated_inputs()?;
-            let mut secrets = validated.secrets().clone();
-            // Bind this exported client profile exclusively to the client's dedicated UUID
-            // across ALL VLESS inbounds (materialized defaults + custom VLESS inbounds).
-            secrets.xhttp_uuid = dev_uuid.clone();
-            secrets.ws_uuid = dev_uuid.clone();
-            secrets.reality_uuid = dev_uuid.clone();
-            let cat =
-                nodectl_contracts::catalogue::adapt_legacy_v1_to_catalogue(validated.config());
-            for (ib_id, ib) in &cat.inbounds {
-                if matches!(
-                    ib.protocol,
-                    nodectl_contracts::catalogue::Protocol::Vless
-                        | nodectl_contracts::catalogue::Protocol::Xhttp
-                        | nodectl_contracts::catalogue::Protocol::Ws
-                        | nodectl_contracts::catalogue::Protocol::Reality
-                ) {
-                    secrets.inbounds.entry(*ib_id).or_default().client_uuid =
-                        Some(dev_uuid.clone());
-                }
-            }
+            let secrets = resolve_profile_secrets(&domain, &validated, id)?;
 
             let (filename, content_type, content) = match format.as_str() {
                 "xray" => {
@@ -462,5 +474,227 @@ impl DomainHttpContributor for ProxyAccessHttpContributor {
 
     fn openapi(&self) -> utoipa::openapi::OpenApi {
         ProxyAccessApiDoc::openapi()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodectl_contracts::{
+        Config, Secrets, ValidatedConfig,
+        catalogue::{
+            Catalogue, Inbound, Listener, Protocol, Security, Transport, derive_ss2022_user_key,
+        },
+        config::{
+            Clients, Node, Ports, Reality, Runtime, Tls, Transport as CfgTransport, Warp, Website,
+            Ws, Xhttp,
+        },
+    };
+    use nodectl_sys_store::ReleaseStore;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn profile_secrets_enforces_expiry_and_populates_vmess_trojan_ss2022_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
+        let dom = ProxyAccessDomain::new(store, None);
+
+        let active_id = dom
+            .execute_action(
+                "create_account",
+                &json!({
+                    "username": "multi_proto_user",
+                    "password": "client-secret-pw"
+                }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+        let expired_id = dom
+            .execute_action(
+                "create_account",
+                &json!({
+                    "username": "expired_profile_user",
+                    "expires_at": 1
+                }),
+            )
+            .unwrap()
+            .id
+            .unwrap();
+
+        let vmess_id = Uuid::new_v4();
+        let trojan_id = Uuid::new_v4();
+        let ss22_id = Uuid::new_v4();
+        let make_ib = |remark: &str, protocol, transport, security, port| Inbound {
+            remark: remark.into(),
+            protocol,
+            path: String::new(),
+            port,
+            enabled: true,
+            transport: Some(transport),
+            security: Some(security),
+            listener: Some(Listener::Dedicated),
+            xhttp_mode: None,
+            flow: None,
+            vless_encryption: None,
+            fallback_parent: None,
+            expires: None,
+            tunnel: None,
+            tun: None,
+            sniffing: None,
+            tag: None,
+            uds_socket: None,
+            reality_server_names: None,
+            reality_target: None,
+            xver: None,
+            listen: None,
+            sniffing_override: None,
+            route_only: None,
+            stream_extra: None,
+        };
+        let mut cat = Catalogue {
+            materialized_builtins: true,
+            ..Default::default()
+        };
+        cat.inbounds.insert(
+            vmess_id,
+            make_ib(
+                "vmess",
+                Protocol::Vmess,
+                Transport::Raw,
+                Security::Tls,
+                11001,
+            ),
+        );
+        cat.inbounds.insert(
+            trojan_id,
+            make_ib(
+                "trojan",
+                Protocol::Trojan,
+                Transport::Raw,
+                Security::Tls,
+                11002,
+            ),
+        );
+        cat.inbounds.insert(
+            ss22_id,
+            make_ib(
+                "ss22",
+                Protocol::Shadowsocks2022,
+                Transport::Raw,
+                Security::None,
+                11003,
+            ),
+        );
+        let cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec![],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: BTreeMap::from([("chrome".into(), 5)]),
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: Some(cat),
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+            edge: None,
+            xray: None,
+        };
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
+            vless: None,
+            upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
+        };
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+
+        // Expired account must be rejected with Forbidden
+        let err = resolve_profile_secrets(&dom, &validated, expired_id).unwrap_err();
+        assert_eq!(err.code, ErrorCode::Forbidden);
+
+        // Active account receives VMess UUID, Trojan password, and SIP022 SS-2022 server:user PSK
+        let acct = dom.get_account_client(active_id).unwrap().unwrap();
+        let resolved = resolve_profile_secrets(&dom, &validated, active_id).unwrap();
+        assert_eq!(
+            resolved.inbounds[&vmess_id].client_uuid.as_deref(),
+            Some(acct.uuid.to_string().as_str())
+        );
+        assert_eq!(
+            resolved.inbounds[&trojan_id].password.as_deref(),
+            Some("client-secret-pw")
+        );
+        let expected_user_key =
+            derive_ss2022_user_key("client-secret-pw", "2022-blake3-aes-128-gcm");
+        assert!(
+            resolved.inbounds[&ss22_id]
+                .password
+                .as_deref()
+                .unwrap()
+                .ends_with(&format!(":{expected_user_key}"))
+        );
     }
 }

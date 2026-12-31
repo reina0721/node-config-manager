@@ -177,7 +177,7 @@ fn resolve_ss2022_userinfo(
         .id
         .parse()
         .map_err(|_| DomainError::validation("invalid inbound uuid"))?;
-    let method = resolve_inbound_ss_method(s, uid, Protocol::Shadowsocks2022);
+    let method = resolve_inbound_ss_method(s, uid, target.protocol);
     let server_key = resolve_inbound_ss2022_key(s, uid);
     let encoded_server = utf8_percent_encode(&server_key, USERINFO_SET).to_string();
     if let ShareClientIdentity::SubscriptionClient { password, .. } = identity
@@ -303,16 +303,22 @@ pub fn compile_share_uri(
                 .as_ref()
                 .map(|p| p.encryption.as_str())
                 .unwrap_or("none");
-            let effective_flow = match identity {
-                ShareClientIdentity::SubscriptionClient { flow: Some(f), .. }
-                    if !f.trim().is_empty() =>
-                {
-                    Some(f.trim())
+            let supports_vision = target.stack.transport == Transport::Raw
+                && matches!(eff_sec, Security::Tls | Security::Reality);
+            let effective_flow = if supports_vision {
+                match identity {
+                    ShareClientIdentity::SubscriptionClient { flow: Some(f), .. }
+                        if !f.trim().is_empty() =>
+                    {
+                        Some(f.trim())
+                    }
+                    _ if vless_pair.is_some() || target.flow == Some(VlessFlow::Vision) => {
+                        Some("xtls-rprx-vision")
+                    }
+                    _ => None,
                 }
-                _ if vless_pair.is_some() || target.flow == Some(VlessFlow::Vision) => {
-                    Some("xtls-rprx-vision")
-                }
-                _ => None,
+            } else {
+                None
             };
 
             let mut params: Vec<(String, String)> = Vec::new();
@@ -568,13 +574,21 @@ pub fn compile_share_uri(
             )
         }
         Protocol::Shadowsocks => {
-            let password = resolve_password(&target, s, identity)?;
             let method = resolve_ss_method(&target, s)?;
-            let userinfo = URL_SAFE_NO_PAD.encode(format!("{method}:{password}").as_bytes());
-            (
-                "ss".to_owned(),
-                format!("ss://{userinfo}@{authority}#{fragment}"),
-            )
+            if method.starts_with("2022-blake3-") {
+                let (method, encoded_keys) = resolve_ss2022_userinfo(&target, s, identity)?;
+                (
+                    "ss".to_owned(),
+                    format!("ss://{method}:{encoded_keys}@{authority}#{fragment}"),
+                )
+            } else {
+                let password = resolve_password(&target, s, identity)?;
+                let userinfo = URL_SAFE_NO_PAD.encode(format!("{method}:{password}").as_bytes());
+                (
+                    "ss".to_owned(),
+                    format!("ss://{userinfo}@{authority}#{fragment}"),
+                )
+            }
         }
         Protocol::Shadowsocks2022 => {
             let (method, encoded_keys) = resolve_ss2022_userinfo(&target, s, identity)?;
@@ -791,9 +805,9 @@ pub fn collect_hosts_with_direct_fallback(c: &Config) -> Vec<(Option<String>, Ho
         .map(|(id, h)| (id.to_string(), h))
         .collect();
     match cat.sub_sort_mode {
-        SubSortMode::HostOrder => explicit.sort_by(|(aid, a), (bid, b)| {
-            a.order.cmp(&b.order).then_with(|| aid.cmp(bid))
-        }),
+        SubSortMode::HostOrder => {
+            explicit.sort_by(|(aid, a), (bid, b)| a.order.cmp(&b.order).then_with(|| aid.cmp(bid)))
+        }
         SubSortMode::InboundGrouped => {
             explicit.sort_by(|(aid, a), (bid, b)| {
                 a.inbound
@@ -846,7 +860,9 @@ pub fn collect_client_hosts(
             allowed_inbound_ids.insert(ib_id.to_string());
         }
         for gid in &client.groups {
-            if let Some(group) = cat.groups.get(gid) {
+            if let Some(group) = cat.groups.get(gid)
+                && group.enabled
+            {
                 for hid in &group.hosts {
                     allowed_host_ids.insert(hid.to_string());
                 }
@@ -1301,38 +1317,42 @@ mod tests {
     fn direct_host_fallback_and_subscription_client_multi_protocol_export() {
         use nodectl_contracts::ports::{ProxyAuthMode, SubscriptionClientView};
 
-        let (mut cfg, secrets) = golden_config_and_secrets();
+        let (mut cfg, mut secrets) = golden_config_and_secrets();
         let ib_shared_id = "11111111-1111-4111-8111-111111111111".parse().unwrap();
         let ib_ss22_id = "22222222-2222-4222-8222-222222222222".parse().unwrap();
         let ib_trojan_id = "33333333-3333-4333-8333-333333333333".parse().unwrap();
+        let ib_raw_reality_id = "44444444-4444-4444-8444-444444444444".parse().unwrap();
+        let ib_ss_with_2022_method_id = "55555555-5555-4555-8555-555555555555".parse().unwrap();
+        let disabled_group_id = "66666666-6666-4666-8666-666666666666".parse().unwrap();
 
-        let make_ib = |remark: &str, protocol, transport, security, listener, port, path: &str| Inbound {
-            remark: remark.into(),
-            protocol,
-            path: path.into(),
-            port,
-            enabled: true,
-            transport: Some(transport),
-            security: Some(security),
-            listener: Some(listener),
-            xhttp_mode: None,
-            flow: None,
-            vless_encryption: None,
-            fallback_parent: None,
-            expires: None,
-            tunnel: None,
-            tun: None,
-            sniffing: None,
-            tag: None,
-            uds_socket: None,
-            reality_server_names: None,
-            reality_target: None,
-            xver: None,
-            listen: None,
-            sniffing_override: None,
-            route_only: None,
-            stream_extra: None,
-        };
+        let make_ib =
+            |remark: &str, protocol, transport, security, listener, port, path: &str| Inbound {
+                remark: remark.into(),
+                protocol,
+                path: path.into(),
+                port,
+                enabled: true,
+                transport: Some(transport),
+                security: Some(security),
+                listener: Some(listener),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: None,
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            };
 
         let mut cat = Catalogue {
             materialized_builtins: true,
@@ -1374,11 +1394,50 @@ mod tests {
                 "",
             ),
         );
+        cat.inbounds.insert(
+            ib_raw_reality_id,
+            make_ib(
+                "standalone-raw-reality",
+                Protocol::Vless,
+                Transport::Raw,
+                Security::Reality,
+                Listener::Dedicated,
+                10447,
+                "",
+            ),
+        );
+        cat.inbounds.insert(
+            ib_ss_with_2022_method_id,
+            make_ib(
+                "standalone-ss-2022-method",
+                Protocol::Shadowsocks,
+                Transport::Raw,
+                Security::None,
+                Listener::Dedicated,
+                10448,
+                "",
+            ),
+        );
+        cat.groups.insert(
+            disabled_group_id,
+            nodectl_contracts::catalogue::Group {
+                name: "disabled-grp".into(),
+                description: String::new(),
+                enabled: false,
+                inbounds: BTreeSet::from([ib_trojan_id]),
+                hosts: BTreeSet::new(),
+            },
+        );
+        secrets
+            .inbounds
+            .entry(ib_ss_with_2022_method_id)
+            .or_default()
+            .ss_method = Some("2022-blake3-aes-256-gcm".into());
         // Zero Host records attached!
         cfg.management = Some(cat);
 
         let fallback_hosts = collect_hosts_with_direct_fallback(&cfg);
-        assert_eq!(fallback_hosts.len(), 3);
+        assert_eq!(fallback_hosts.len(), 5);
         let ws_host = fallback_hosts
             .iter()
             .find(|(_, h)| h.inbound == ib_shared_id.to_string())
@@ -1399,8 +1458,13 @@ mod tests {
             sub_id: "sub_alice_123".into(),
             enabled: true,
             active: true,
-            groups: Vec::new(),
-            inbounds: vec![ib_shared_id, ib_ss22_id],
+            groups: vec![disabled_group_id],
+            inbounds: vec![
+                ib_shared_id,
+                ib_ss22_id,
+                ib_raw_reality_id,
+                ib_ss_with_2022_method_id,
+            ],
             used_up_bytes: 100,
             used_down_bytes: 200,
             quota_bytes: Some(1024),
@@ -1408,15 +1472,39 @@ mod tests {
             external_links: Vec::new(),
         };
 
-        // Scoped to ib_shared_id + ib_ss22_id (excludes ib_trojan_id)
+        // Scoped to 4 inbounds + disabled_group_id (disabled group must NOT grant ib_trojan_id)
         let links = compile_client_share_links(&cfg, &secrets, &client, false).unwrap();
-        assert_eq!(links.len(), 2);
-        let vless_link = links.iter().find(|l| l.scheme == "vless").unwrap();
-        assert!(vless_link.uri.contains(&client_uuid.to_string()));
-        assert!(vless_link.uri.contains("flow=xtls-rprx-vision"));
-        assert!(vless_link.uri.contains("security=tls"));
+        assert_eq!(links.len(), 4);
+        assert!(!links.iter().any(|l| l.scheme == "trojan"));
 
-        let ss22_link = links.iter().find(|l| l.scheme == "ss").unwrap();
+        // P0-1: VLESS WS must OMIT flow; VLESS Raw+Reality must INCLUDE flow
+        let ws_link = links
+            .iter()
+            .find(|l| l.inbound == ib_shared_id.to_string())
+            .unwrap();
+        assert!(ws_link.uri.contains(&client_uuid.to_string()));
+        assert!(
+            !ws_link.uri.contains("flow="),
+            "VLESS WS URI must never emit flow, got: {}",
+            ws_link.uri
+        );
+        assert!(ws_link.uri.contains("security=tls"));
+
+        let reality_link = links
+            .iter()
+            .find(|l| l.inbound == ib_raw_reality_id.to_string())
+            .unwrap();
+        assert!(reality_link.uri.contains(&client_uuid.to_string()));
+        assert!(
+            reality_link.uri.contains("flow=xtls-rprx-vision"),
+            "VLESS Raw+Reality URI must emit vision flow, got: {}",
+            reality_link.uri
+        );
+
+        let ss22_link = links
+            .iter()
+            .find(|l| l.inbound == ib_ss22_id.to_string())
+            .unwrap();
         let expected_user_key =
             derive_ss2022_user_key("alice-secret-password", "2022-blake3-aes-128-gcm");
         let encoded_user_key = utf8_percent_encode(&expected_user_key, USERINFO_SET).to_string();
@@ -1426,11 +1514,33 @@ mod tests {
             ss22_link.uri
         );
 
-        // Unscoped (empty inbounds + empty groups) includes all 3 enabled inbounds
+        // P1-4: Protocol::Shadowsocks with 2022-blake3-* method also emits SIP022 server_psk:user_psk
+        let ss_2022_method_link = links
+            .iter()
+            .find(|l| l.inbound == ib_ss_with_2022_method_id.to_string())
+            .unwrap();
+        let expected_256_user_key =
+            derive_ss2022_user_key("alice-secret-password", "2022-blake3-aes-256-gcm");
+        let encoded_256_user_key =
+            utf8_percent_encode(&expected_256_user_key, USERINFO_SET).to_string();
+        assert!(
+            ss_2022_method_link
+                .uri
+                .starts_with("ss://2022-blake3-aes-256-gcm:")
+                && ss_2022_method_link
+                    .uri
+                    .contains(&format!(":{encoded_256_user_key}@")),
+            "Protocol::Shadowsocks with 2022-blake3-* must emit SIP022 userinfo, got: {}",
+            ss_2022_method_link.uri
+        );
+
+        // Unscoped (empty inbounds + empty groups) includes all 5 enabled inbounds
         let mut unscoped_client = client.clone();
         unscoped_client.inbounds.clear();
-        let all_links = compile_client_share_links(&cfg, &secrets, &unscoped_client, false).unwrap();
-        assert_eq!(all_links.len(), 3);
+        unscoped_client.groups.clear();
+        let all_links =
+            compile_client_share_links(&cfg, &secrets, &unscoped_client, false).unwrap();
+        assert_eq!(all_links.len(), 5);
         let tr_link = all_links.iter().find(|l| l.scheme == "trojan").unwrap();
         assert!(tr_link.uri.starts_with("trojan://alice-secret-password@"));
     }

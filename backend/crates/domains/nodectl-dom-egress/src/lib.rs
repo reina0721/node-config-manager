@@ -342,23 +342,49 @@ fn resolve_rule_target(
     raw_outbound: &str,
     upstreams: &BTreeMap<Uuid, Upstream>,
     active_balancers: &BTreeSet<Uuid>,
-) -> (&'static str, String) {
+) -> Option<(&'static str, String)> {
     if let Ok(uid) = Uuid::parse_str(raw_outbound) {
         if active_balancers.contains(&uid) {
-            return ("balancerTag", balancer_tag(uid));
+            return Some(("balancerTag", balancer_tag(uid)));
         }
-        if upstreams.contains_key(&uid) {
-            return ("outboundTag", upstream_tag(uid));
+        if let Some(u) = upstreams.get(&uid)
+            && u.enabled
+            && u.protocol != EgressProtocol::RoundRobin
+        {
+            return Some(("outboundTag", upstream_tag(uid)));
         }
+        return None;
     }
-    for &bid in active_balancers {
-        let btag = balancer_tag(bid);
-        let utag = upstream_tag(bid);
+    for (&id, u) in upstreams {
+        let btag = balancer_tag(id);
+        let utag = upstream_tag(id);
         if raw_outbound == btag || raw_outbound == utag {
-            return ("balancerTag", btag);
+            if active_balancers.contains(&id) {
+                return Some(("balancerTag", btag));
+            }
+            if u.enabled && u.protocol != EgressProtocol::RoundRobin {
+                return Some(("outboundTag", utag));
+            }
+            return None;
         }
     }
-    ("outboundTag", raw_outbound.to_owned())
+    Some(("outboundTag", raw_outbound.to_owned()))
+}
+
+fn matches_domain_pattern(domain_lower: &str, raw_pattern: &str) -> bool {
+    let pat = raw_pattern.trim().to_ascii_lowercase();
+    if pat.is_empty() {
+        return false;
+    }
+    if let Some(exact) = pat.strip_prefix("full:") {
+        !exact.is_empty() && domain_lower == exact
+    } else if let Some(sub) = pat.strip_prefix("domain:") {
+        !sub.is_empty() && (domain_lower == sub || domain_lower.ends_with(&format!(".{sub}")))
+    } else if let Some(kw) = pat.strip_prefix("keyword:") {
+        !kw.is_empty() && domain_lower.contains(kw)
+    } else {
+        domain_lower == pat || domain_lower.ends_with(&format!(".{pat}"))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -431,10 +457,10 @@ impl EgressDomain {
                     continue;
                 }
                 if !rule.domains.is_empty()
-                    && !rule.domains.iter().any(|d| {
-                        let pat = d.trim().to_ascii_lowercase();
-                        domain_lower == pat || domain_lower.ends_with(&format!(".{pat}"))
-                    })
+                    && !rule
+                        .domains
+                        .iter()
+                        .any(|d| matches_domain_pattern(&domain_lower, d))
                 {
                     continue;
                 }
@@ -582,8 +608,11 @@ impl RenderContributor for EgressDomain {
                 }
                 if let Some(rules_arr) = rules_val.as_array_mut() {
                     for (_, rule) in ordered_rules {
-                        let (target_key, target_val) =
-                            resolve_rule_target(&rule.outbound, &m.upstreams, &active_balancers);
+                        let Some((target_key, target_val)) =
+                            resolve_rule_target(&rule.outbound, &m.upstreams, &active_balancers)
+                        else {
+                            continue;
+                        };
                         let mut entry = json!({
                             "type": "field",
                             target_key: target_val,
@@ -985,5 +1014,212 @@ mod tests {
             xray_json["observatory"]["subjectSelector"],
             json!(["upstream-a", "upstream-b"])
         );
+    }
+
+    #[test]
+    fn skips_rules_pointing_to_disabled_upstreams_or_empty_balancers_and_matches_domain_prefixes() {
+        let (mut cfg, secrets) = base_config_and_secrets();
+        let disabled_up_id = Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap();
+        let disabled_up_id_2 = Uuid::parse_str("11111111-1111-4111-8111-222222222222").unwrap();
+        let empty_pool_id = Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap();
+        let active_up_id = Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap();
+        let rule_disabled = Uuid::parse_str("44444444-4444-4444-8444-444444444444").unwrap();
+        let rule_empty_pool = Uuid::parse_str("55555555-5555-4555-8555-555555555555").unwrap();
+        let rule_active = Uuid::parse_str("66666666-6666-4666-8666-666666666666").unwrap();
+
+        let mut cat = Catalogue::default();
+        cat.upstreams.insert(
+            disabled_up_id,
+            Upstream {
+                name: "Disabled".into(),
+                enabled: false,
+                protocol: EgressProtocol::Socks5,
+                address: "198.51.100.1".into(),
+                port: 1080,
+                server_name: String::new(),
+                via: None,
+                members: BTreeSet::new(),
+            },
+        );
+        cat.upstreams.insert(
+            disabled_up_id_2,
+            Upstream {
+                name: "Disabled 2".into(),
+                enabled: false,
+                protocol: EgressProtocol::Socks5,
+                address: "198.51.100.3".into(),
+                port: 1080,
+                server_name: String::new(),
+                via: None,
+                members: BTreeSet::new(),
+            },
+        );
+        cat.upstreams.insert(
+            empty_pool_id,
+            Upstream {
+                name: "Disabled Pool".into(),
+                enabled: false,
+                protocol: EgressProtocol::RoundRobin,
+                address: String::new(),
+                port: 0,
+                server_name: String::new(),
+                via: None,
+                members: BTreeSet::from([disabled_up_id, disabled_up_id_2]),
+            },
+        );
+        cat.upstreams.insert(
+            active_up_id,
+            Upstream {
+                name: "Active".into(),
+                enabled: true,
+                protocol: EgressProtocol::Socks5,
+                address: "198.51.100.2".into(),
+                port: 1080,
+                server_name: String::new(),
+                via: None,
+                members: BTreeSet::new(),
+            },
+        );
+        cat.rules.insert(
+            rule_disabled,
+            Rule {
+                name: "Disabled target".into(),
+                order: 1,
+                enabled: true,
+                inbounds: BTreeSet::new(),
+                domains: vec!["full:exact.example.com".into()],
+                ips: Vec::new(),
+                port_min: None,
+                port_max: None,
+                network: None,
+                outbound: disabled_up_id.to_string(),
+            },
+        );
+        cat.rules.insert(
+            rule_empty_pool,
+            Rule {
+                name: "Empty pool target".into(),
+                order: 2,
+                enabled: true,
+                inbounds: BTreeSet::new(),
+                domains: vec!["keyword:streaming".into()],
+                ips: Vec::new(),
+                port_min: None,
+                port_max: None,
+                network: None,
+                outbound: empty_pool_id.to_string(),
+            },
+        );
+        cat.rules.insert(
+            rule_active,
+            Rule {
+                name: "Active target".into(),
+                order: 3,
+                enabled: true,
+                inbounds: BTreeSet::new(),
+                domains: vec!["domain:active.example.org".into()],
+                ips: Vec::new(),
+                port_min: None,
+                port_max: None,
+                network: None,
+                outbound: active_up_id.to_string(),
+            },
+        );
+        cfg.management = Some(cat);
+
+        // P2-4: match_route supports full:, keyword:, domain: prefixes
+        let m_full = EgressDomain::match_route(
+            &cfg,
+            &RoutingMatchRequest {
+                inbound: String::new(),
+                domain: "exact.example.com".into(),
+                ip: String::new(),
+                port: 443,
+                network: Network::Tcp,
+            },
+        );
+        assert_eq!(m_full.matched_rule, Some(rule_disabled));
+
+        let m_full_sub = EgressDomain::match_route(
+            &cfg,
+            &RoutingMatchRequest {
+                inbound: String::new(),
+                domain: "sub.exact.example.com".into(),
+                ip: String::new(),
+                port: 443,
+                network: Network::Tcp,
+            },
+        );
+        assert_eq!(m_full_sub.matched_rule, None);
+
+        let m_kw = EgressDomain::match_route(
+            &cfg,
+            &RoutingMatchRequest {
+                inbound: String::new(),
+                domain: "my-streaming-cdn.net".into(),
+                ip: String::new(),
+                port: 443,
+                network: Network::Tcp,
+            },
+        );
+        assert_eq!(m_kw.matched_rule, Some(rule_empty_pool));
+
+        let m_dom = EgressDomain::match_route(
+            &cfg,
+            &RoutingMatchRequest {
+                inbound: String::new(),
+                domain: "api.active.example.org".into(),
+                ip: String::new(),
+                port: 443,
+                network: Network::Tcp,
+            },
+        );
+        assert_eq!(m_dom.matched_rule, Some(rule_active));
+
+        // Direct unit check: resolve_rule_target returns None for disabled upstream, inactive balancer,
+        // and unknown UUID, while resolving active upstreams and built-in tags.
+        let upstreams_map = &cfg.management.as_ref().unwrap().upstreams;
+        let empty_balancers = BTreeSet::new();
+        assert_eq!(
+            resolve_rule_target(&disabled_up_id.to_string(), upstreams_map, &empty_balancers),
+            None
+        );
+        assert_eq!(
+            resolve_rule_target(&empty_pool_id.to_string(), upstreams_map, &empty_balancers),
+            None
+        );
+        assert_eq!(
+            resolve_rule_target(
+                &balancer_tag(empty_pool_id),
+                upstreams_map,
+                &empty_balancers
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_rule_target(&Uuid::new_v4().to_string(), upstreams_map, &empty_balancers),
+            None
+        );
+        assert_eq!(
+            resolve_rule_target("direct", upstreams_map, &empty_balancers),
+            Some(("outboundTag", "direct".to_owned()))
+        );
+
+        // P1-3: contribute_xray skips dangling rules for disabled upstream and inactive balancer
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let ctx = RenderContext {
+            validated: &validated,
+            template_version: "8",
+        };
+        let mut xray_json = json!({
+            "outbounds": [{ "tag": "direct", "protocol": "freedom" }],
+            "routing": { "domainStrategy": "IPIfNonMatch", "rules": [] }
+        });
+        EgressDomain::new()
+            .contribute_xray(&ctx, &mut xray_json)
+            .unwrap();
+        let rules = xray_json["routing"]["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0]["outboundTag"], upstream_tag(active_up_id));
     }
 }

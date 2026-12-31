@@ -155,6 +155,28 @@ fn validate_external_links(links: &[String]) -> Result<Vec<String>, DomainError>
     Ok(out)
 }
 
+fn deterministic_legacy_uuid(account_id: Uuid) -> Uuid {
+    let hex_digest =
+        digest_bytes(format!("nodectl:legacy-account-uuid:v1:{account_id}").as_bytes());
+    let mut bytes = [0u8; 16];
+    let _ = hex::decode_to_slice(&hex_digest[..32], &mut bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+fn deterministic_legacy_password(account_id: Uuid) -> String {
+    let hex_digest =
+        digest_bytes(format!("nodectl:legacy-account-password:v1:{account_id}").as_bytes());
+    hex_digest[..24].to_owned()
+}
+
+fn deterministic_legacy_sub_id(account_id: Uuid, salt: u32) -> String {
+    let hex_digest =
+        digest_bytes(format!("nodectl:legacy-account-sub:v1:{account_id}:{salt}").as_bytes());
+    hex_digest[..20].to_owned()
+}
+
 fn default_legacy_auth_mode() -> ProxyAuthMode {
     ProxyAuthMode::DeviceClaim
 }
@@ -184,11 +206,11 @@ pub struct ProxyAccount {
     pub quota_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
-    #[serde(default = "Uuid::new_v4")]
+    #[serde(default)]
     pub uuid: Uuid,
-    #[serde(default = "generate_client_password")]
+    #[serde(default)]
     pub password: String,
-    #[serde(default = "generate_sub_id")]
+    #[serde(default)]
     pub sub_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<String>,
@@ -397,15 +419,21 @@ impl ProxyAccessDomain {
         let mut seen_sub_ids = BTreeSet::new();
         for acct in db.accounts.values_mut() {
             if acct.uuid.is_nil() {
-                acct.uuid = Uuid::new_v4();
+                acct.uuid = deterministic_legacy_uuid(acct.id);
             }
             if acct.password.is_empty() {
-                acct.password = generate_client_password();
+                acct.password = deterministic_legacy_password(acct.id);
             }
-            if acct.sub_id.is_empty() || !seen_sub_ids.insert(acct.sub_id.clone()) {
-                let mut candidate = generate_sub_id();
+            if acct.auth_mode == ProxyAuthMode::DeviceClaim {
+                if !acct.sub_id.is_empty() && !seen_sub_ids.insert(acct.sub_id.clone()) {
+                    acct.sub_id.clear();
+                }
+            } else if acct.sub_id.is_empty() || !seen_sub_ids.insert(acct.sub_id.clone()) {
+                let mut salt = 0u32;
+                let mut candidate = deterministic_legacy_sub_id(acct.id, salt);
                 while !seen_sub_ids.insert(candidate.clone()) {
-                    candidate = generate_sub_id();
+                    salt = salt.saturating_add(1);
+                    candidate = deterministic_legacy_sub_id(acct.id, salt);
                 }
                 acct.sub_id = candidate;
             }
@@ -1243,6 +1271,7 @@ fn vless_inbound_supports_vision_flow(inbound: &Value) -> bool {
 /// binding to ALL enabled inbounds.
 fn resolve_account_bound_inbounds(
     acct: &ProxyAccount,
+    config: Option<&Config>,
     catalogue: Option<&Catalogue>,
 ) -> Option<BTreeSet<Uuid>> {
     if acct.inbounds.is_empty() && acct.groups.is_empty() {
@@ -1255,6 +1284,16 @@ fn resolve_account_bound_inbounds(
                 && group.enabled
             {
                 bound.extend(group.inbounds.iter().copied());
+                if let Some(cfg) = config {
+                    for hid in &group.hosts {
+                        if let Some(h) = cat.hosts.get(hid)
+                            && let Some(target) = Catalogue::resolve_inbound_target(cfg, &h.inbound)
+                            && let Ok(ib_uid) = Uuid::parse_str(&target.id)
+                        {
+                            bound.insert(ib_uid);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1370,12 +1409,13 @@ impl ProxyAccessRenderer {
             .map(build_tag_to_inbound_map)
             .unwrap_or_default();
 
+        let config_ref = validated.map(ValidatedConfig::config);
         let direct_bindings: Vec<(&ProxyAccount, Option<BTreeSet<Uuid>>)> = active_direct_accounts
             .into_iter()
             .map(|acct| {
                 (
                     acct,
-                    resolve_account_bound_inbounds(acct, catalogue.as_ref()),
+                    resolve_account_bound_inbounds(acct, config_ref, catalogue.as_ref()),
                 )
             })
             .collect();
@@ -1386,7 +1426,7 @@ impl ProxyAccessRenderer {
                     (
                         dev,
                         acct,
-                        resolve_account_bound_inbounds(acct, catalogue.as_ref()),
+                        resolve_account_bound_inbounds(acct, config_ref, catalogue.as_ref()),
                     )
                 })
                 .collect();
@@ -1982,10 +2022,11 @@ impl ProxyClientLookupPort for ProxyAccessDomain {
         let now = now_secs();
         let ledger = self.traffic_snapshot(now);
         let account_usage = aggregate_account_usage(&db, &ledger);
-        let found = db
-            .accounts
-            .values()
-            .find(|acct| bool::from(acct.sub_id.as_bytes().ct_eq(trimmed.as_bytes())));
+        let found = db.accounts.values().fold(None, |acc, acct| {
+            let matches = !acct.sub_id.is_empty()
+                && bool::from(acct.sub_id.as_bytes().ct_eq(trimmed.as_bytes()));
+            if matches { Some(acct) } else { acc }
+        });
         Ok(found.map(|acct| build_subscription_client_view(acct, &account_usage, now)))
     }
 
@@ -2608,14 +2649,20 @@ mod tests {
         .unwrap();
 
         let dom = ProxyAccessDomain::new(store, None);
-        let db = dom.load().unwrap();
-        let acct = db.accounts.get(&legacy_acct_id).unwrap();
-        assert_eq!(acct.auth_mode, ProxyAuthMode::DeviceClaim);
-        assert!(!acct.uuid.is_nil());
-        assert!(acct.password.len() >= 16);
-        assert!((16..=24).contains(&acct.sub_id.len()));
-        assert!(acct.inbounds.is_empty());
-        assert!(acct.external_links.is_empty());
+        let db1 = dom.load().unwrap();
+        let db2 = dom.load().unwrap();
+        let acct1 = db1.accounts.get(&legacy_acct_id).unwrap();
+        let acct2 = db2.accounts.get(&legacy_acct_id).unwrap();
+        assert_eq!(acct1.auth_mode, ProxyAuthMode::DeviceClaim);
+        assert!(!acct1.uuid.is_nil());
+        assert!(acct1.password.len() >= 16);
+        assert!(acct1.sub_id.is_empty());
+        assert!(acct1.inbounds.is_empty());
+        assert!(acct1.external_links.is_empty());
+        // P1-2: Repeated read-only load() calls must be 100% deterministic
+        assert_eq!(acct1.uuid, acct2.uuid);
+        assert_eq!(acct1.password, acct2.password);
+        assert_eq!(acct1.sub_id, acct2.sub_id);
     }
 
     #[test]
@@ -3252,5 +3299,204 @@ mod tests {
         assert_eq!(links.xray_url, format!("{base}?format=xray"));
         assert_eq!(links.html_url, format!("{base}?format=html"));
         assert!(links.qr_svg.is_some());
+    }
+
+    #[test]
+    fn group_hosts_only_binding_resolves_inbound_for_xray_injection() {
+        use nodectl_contracts::{
+            catalogue::{
+                Catalogue, Format, Group, Host, HostSecurity, Inbound, IpVersion, Listener,
+                Protocol, Security, Transport,
+            },
+            config::{
+                Clients, Node, Ports, Reality, Runtime, Tls, Transport as CfgTransport, Warp,
+                Website, Ws, Xhttp,
+            },
+        };
+
+        let trojan_ib_id = Uuid::new_v4();
+        let trojan_host_id = Uuid::new_v4();
+        let hosts_only_group_id = Uuid::new_v4();
+
+        let mut cat = Catalogue {
+            materialized_builtins: true,
+            ..Default::default()
+        };
+        cat.inbounds.insert(
+            trojan_ib_id,
+            Inbound {
+                remark: "trojan-via-host-group".into(),
+                protocol: Protocol::Trojan,
+                path: String::new(),
+                port: 24443,
+                enabled: true,
+                transport: Some(Transport::Raw),
+                security: Some(Security::Tls),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: Some("ib-trojan-host-group".into()),
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            },
+        );
+        cat.hosts.insert(
+            trojan_host_id,
+            Host {
+                remark: "edge-trojan".into(),
+                description: String::new(),
+                node: "local".into(),
+                inbound: trojan_ib_id.to_string(),
+                addresses: vec!["node.example.com".into()],
+                port: 24443,
+                tags: Vec::new(),
+                enabled: true,
+                sni: String::new(),
+                alpn: Vec::new(),
+                host_header: String::new(),
+                path: String::new(),
+                fingerprint: String::new(),
+                order: 1,
+                mihomo_ip_version: IpVersion::Dual,
+                mihomo_udp: true,
+                formats: BTreeSet::from([Format::Xray, Format::Mihomo]),
+                security: HostSecurity::Same,
+                weight: 1,
+                xhttp_mode: None,
+                reality_spider_x: None,
+                reality_public_key: None,
+                reality_short_id: None,
+                pinned_peer_cert_sha256: None,
+                mux_enabled: None,
+                hidden: false,
+                remark_template: None,
+                xhttp_extra: None,
+                ech_config_list: None,
+            },
+        );
+        cat.groups.insert(
+            hosts_only_group_id,
+            Group {
+                name: "hosts-only-group".into(),
+                description: String::new(),
+                enabled: true,
+                inbounds: BTreeSet::new(),
+                hosts: BTreeSet::from([trojan_host_id]),
+            },
+        );
+
+        let cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec![],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: BTreeMap::from([("chrome".into(), 5)]),
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: Some(cat.clone()),
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+            edge: None,
+            xray: None,
+        };
+
+        let acct = ProxyAccount {
+            id: Uuid::new_v4(),
+            username: "host_group_user".into(),
+            auth_mode: ProxyAuthMode::Direct,
+            password_salt: String::new(),
+            password_hash: String::new(),
+            iterations: PBKDF2_ITERATIONS,
+            disabled: false,
+            device_limit: 2,
+            quota_bytes: None,
+            expires_at: None,
+            uuid: Uuid::new_v4(),
+            password: "secret".into(),
+            sub_id: "sub_host_group".into(),
+            flow: None,
+            limit_ip: None,
+            start_after_first_use: false,
+            reset_cycle: ClientResetCycle::None,
+            inbounds: BTreeSet::new(),
+            groups: BTreeSet::from([hosts_only_group_id]),
+            external_links: Vec::new(),
+        };
+
+        let resolved = resolve_account_bound_inbounds(&acct, Some(&cfg), Some(&cat)).unwrap();
+        assert!(
+            resolved.contains(&trojan_ib_id),
+            "hosts-only group must resolve its host's inbound UUID"
+        );
     }
 }

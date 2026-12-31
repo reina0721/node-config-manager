@@ -8,8 +8,9 @@ use crate::{
 use nodectl_contracts::{
     Config, Secrets,
     catalogue::{
-        Catalogue, Format, Host, Protocol, SubSortMode, Transport, adapt_legacy_v1_to_catalogue,
-        derive_ss2022_user_key, resolve_inbound_ss_method, resolve_inbound_ss2022_key,
+        Catalogue, Format, Host, Protocol, Security, SubSortMode, Transport,
+        adapt_legacy_v1_to_catalogue, derive_ss2022_user_key, resolve_inbound_ss_method,
+        resolve_inbound_ss2022_key,
     },
     ports::SubscriptionClientView,
 };
@@ -308,7 +309,8 @@ fn expand_explicit_mihomo_hosts(
             continue;
         };
         if let Some(addr) = direct_host.addresses.first() {
-            let base = format_host_remark(c, &direct_host, &target, addr, &direct_host.remark, None);
+            let base =
+                format_host_remark(c, &direct_host, &target, addr, &direct_host.remark, None);
             let display_name = if seen_names.insert(base.clone()) {
                 base
             } else {
@@ -938,13 +940,17 @@ pub fn secrets_for_subscription_client(
         entry.client_uuid = Some(uuid_str.clone());
         if !client.password.is_empty() {
             match ib.protocol {
-                Protocol::Shadowsocks2022 => {
-                    let method = resolve_inbound_ss_method(s, *ib_id, Protocol::Shadowsocks2022);
-                    let server_key = resolve_inbound_ss2022_key(s, *ib_id);
-                    let user_key = derive_ss2022_user_key(&client.password, &method);
-                    entry.password = Some(format!("{server_key}:{user_key}"));
+                Protocol::Shadowsocks | Protocol::Shadowsocks2022 => {
+                    let method = resolve_inbound_ss_method(s, *ib_id, ib.protocol);
+                    if method.starts_with("2022-blake3-") {
+                        let server_key = resolve_inbound_ss2022_key(s, *ib_id);
+                        let user_key = derive_ss2022_user_key(&client.password, &method);
+                        entry.password = Some(format!("{server_key}:{user_key}"));
+                    } else {
+                        entry.password = Some(client.password.clone());
+                    }
                 }
-                Protocol::Trojan | Protocol::Shadowsocks | Protocol::Hysteria2 => {
+                Protocol::Trojan | Protocol::Hysteria2 => {
                     entry.password = Some(client.password.clone());
                 }
                 _ => {}
@@ -1004,14 +1010,27 @@ fn expand_client_outbounds(
                 seen_names.insert(disambig.clone());
                 disambig
             };
+            let eff_sec = host.resolve_security(&target)?;
+            let supports_vision = target.stack.transport == Transport::Raw
+                && matches!(eff_sec, Security::Tls | Security::Reality);
             let mut outbound =
                 render_host_outbound(c, &client_secrets, &host, addr, &display_name)?;
             if matches!(
                 target.protocol,
                 Protocol::Vless | Protocol::Xhttp | Protocol::Ws | Protocol::Reality
-            ) && let Some(flow) = client.flow.as_deref().map(str::trim).filter(|f| !f.is_empty())
-            {
-                outbound["settings"]["flow"] = json!(flow);
+            ) {
+                if supports_vision {
+                    if let Some(flow) = client
+                        .flow
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|f| !f.is_empty())
+                    {
+                        outbound["settings"]["flow"] = json!(flow);
+                    }
+                } else if let Some(settings) = outbound["settings"].as_object_mut() {
+                    settings.remove("flow");
+                }
             }
             if matches!(
                 target.protocol,
@@ -1970,7 +1989,9 @@ mod tests {
     #[test]
     fn client_export_supports_direct_host_fallback_and_singbox_mihomo_xray() {
         use nodectl_contracts::{
-            catalogue::{Catalogue, Inbound, Listener, Protocol, Security, Transport as CatTransport},
+            catalogue::{
+                Catalogue, Inbound, Listener, Protocol, Security, Transport as CatTransport,
+            },
             ports::{ProxyAuthMode, SubscriptionClientView},
         };
 
@@ -2031,8 +2052,7 @@ mod tests {
             external_links: Vec::new(),
         };
 
-        let expected_user_key =
-            derive_ss2022_user_key("bob-pass", "2022-blake3-aes-128-gcm");
+        let expected_user_key = derive_ss2022_user_key("bob-pass", "2022-blake3-aes-128-gcm");
 
         let sb = singbox_config_doc_for_client(&cfg, &secrets, &client).unwrap();
         let outbounds = sb["outbounds"].as_array().unwrap();
@@ -2049,13 +2069,151 @@ mod tests {
                 .ends_with(&format!(":{expected_user_key}"))
         );
 
-        let mihomo_yaml =
-            String::from_utf8(mihomo_weighted_yaml_for_client(&cfg, &secrets, &client, None).unwrap())
-                .unwrap();
+        let mihomo_yaml = String::from_utf8(
+            mihomo_weighted_yaml_for_client(&cfg, &secrets, &client, None).unwrap(),
+        )
+        .unwrap();
         assert!(mihomo_yaml.contains("ss22-standalone"));
         assert!(mihomo_yaml.contains(&expected_user_key));
 
         let xray = xray_profiles_for_client(&cfg, &secrets, &client).unwrap();
         assert_eq!(xray["profiles"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn client_export_gates_vless_flow_to_raw_tls_or_reality_and_supports_ss_2022_method_parity() {
+        use nodectl_contracts::{
+            catalogue::{
+                Catalogue, Inbound, Listener, Protocol, Security, Transport as CatTransport,
+            },
+            ports::{ProxyAuthMode, SubscriptionClientView},
+        };
+
+        let (mut cfg, mut secrets) = sample_config(false);
+        let ib_ws_id = "11111111-1111-4111-8111-111111111111".parse().unwrap();
+        let ib_raw_tls_id = "22222222-2222-4222-8222-222222222222".parse().unwrap();
+        let ib_ss_2022_id = "33333333-3333-4333-8333-333333333333".parse().unwrap();
+
+        let make_ib =
+            |remark: &str, protocol, transport, security, listener, port, path: &str| Inbound {
+                remark: remark.into(),
+                protocol,
+                path: path.into(),
+                port,
+                enabled: true,
+                transport: Some(transport),
+                security: Some(security),
+                listener: Some(listener),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: None,
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            };
+
+        let mut cat = Catalogue {
+            materialized_builtins: true,
+            ..Default::default()
+        };
+        cat.inbounds.insert(
+            ib_ws_id,
+            make_ib(
+                "vless-ws",
+                Protocol::Vless,
+                CatTransport::Ws,
+                Security::Tls,
+                Listener::SharedHttps,
+                0,
+                "/ws",
+            ),
+        );
+        cat.inbounds.insert(
+            ib_raw_tls_id,
+            make_ib(
+                "vless-raw-tls",
+                Protocol::Vless,
+                CatTransport::Raw,
+                Security::Tls,
+                Listener::Dedicated,
+                10443,
+                "",
+            ),
+        );
+        cat.inbounds.insert(
+            ib_ss_2022_id,
+            make_ib(
+                "ss-with-2022-method",
+                Protocol::Shadowsocks,
+                CatTransport::Raw,
+                Security::None,
+                Listener::Dedicated,
+                10444,
+                "",
+            ),
+        );
+        secrets.inbounds.entry(ib_ss_2022_id).or_default().ss_method =
+            Some("2022-blake3-aes-256-gcm".into());
+        cfg.management = Some(cat);
+
+        let client = SubscriptionClientView {
+            account_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".parse().unwrap(),
+            name: "Carol".into(),
+            auth_mode: ProxyAuthMode::Direct,
+            uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".parse().unwrap(),
+            password: "carol-pass".into(),
+            flow: Some("xtls-rprx-vision".into()),
+            sub_id: "sub_carol".into(),
+            enabled: true,
+            active: true,
+            groups: Vec::new(),
+            inbounds: Vec::new(),
+            used_up_bytes: 0,
+            used_down_bytes: 0,
+            quota_bytes: None,
+            expires_at: None,
+            external_links: Vec::new(),
+        };
+
+        let xray = xray_profiles_for_client(&cfg, &secrets, &client).unwrap();
+        let profiles = xray["profiles"].as_array().unwrap();
+        let ws_prof = profiles.iter().find(|p| p["name"] == "vless-ws").unwrap();
+        assert!(
+            ws_prof["outbound"]["settings"].get("flow").is_none(),
+            "VLESS WS outbound must NOT emit flow"
+        );
+        let raw_prof = profiles
+            .iter()
+            .find(|p| p["name"] == "vless-raw-tls")
+            .unwrap();
+        assert_eq!(raw_prof["outbound"]["settings"]["flow"], "xtls-rprx-vision");
+
+        let expected_user_key = derive_ss2022_user_key("carol-pass", "2022-blake3-aes-256-gcm");
+        let ss_prof = profiles
+            .iter()
+            .find(|p| p["name"] == "ss-with-2022-method")
+            .unwrap();
+        assert_eq!(
+            ss_prof["outbound"]["settings"]["method"],
+            "2022-blake3-aes-256-gcm"
+        );
+        assert!(
+            ss_prof["outbound"]["settings"]["password"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!(":{expected_user_key}")),
+            "Protocol::Shadowsocks with 2022-blake3-* must derive SIP022 server_psk:user_psk"
+        );
     }
 }
