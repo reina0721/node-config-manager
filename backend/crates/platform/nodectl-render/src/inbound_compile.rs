@@ -4,8 +4,8 @@ use nodectl_contracts::{
     catalogue::{
         Inbound, Listener, Protocol, Security, Transport, Tun, TunnelNetwork, VlessFlow, XhttpMode,
         adapt_legacy_v1_to_catalogue, derive_inbound_secret_bytes, resolve_inbound_client_uuid,
-        resolve_inbound_password, resolve_inbound_reality_keys, resolve_inbound_ss2022_key,
-        resolve_inbound_vless_pair,
+        resolve_inbound_password, resolve_inbound_reality_keys, resolve_inbound_ss_method,
+        resolve_inbound_ss2022_key, resolve_inbound_vless_pair,
     },
 };
 use nodectl_kernel::DomainError;
@@ -123,12 +123,12 @@ pub fn compile_xray_inbounds(
                 json!({ "clients": [client] })
             }
             Protocol::Shadowsocks => json!({
-                "method": "chacha20-ietf-poly1305",
+                "method": resolve_inbound_ss_method(s, *id, ib.protocol),
                 "password": resolve_inbound_password(s, *id),
                 "network": "tcp,udp"
             }),
             Protocol::Shadowsocks2022 => json!({
-                "method": "2022-blake3-aes-128-gcm",
+                "method": resolve_inbound_ss_method(s, *id, ib.protocol),
                 "password": resolve_inbound_ss2022_key(s, *id),
                 "network": "tcp,udp"
             }),
@@ -495,5 +495,189 @@ mod tests {
         assert_eq!(sockopt["v6only"], true);
         assert_eq!(sockopt["tcpFastOpen"], true);
         assert_eq!(sockopt["tcpCongestion"], "bbr");
+    }
+
+    #[test]
+    fn ss2022_inbound_and_host_outbound_use_configured_cipher_method() {
+        use nodectl_contracts::{
+            catalogue::{Host, HostSecurity, IpVersion},
+            config::InboundSecret,
+        };
+        let mut cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec![],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: BTreeMap::from([("chrome".into(), 5)]),
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: None,
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+            edge: None,
+            xray: None,
+        };
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+        let ss_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd".parse().unwrap();
+        cfg.management.as_mut().unwrap().inbounds.insert(
+            ss_id,
+            Inbound {
+                remark: "ss2022-256".into(),
+                protocol: Protocol::Shadowsocks2022,
+                path: String::new(),
+                port: 18388,
+                enabled: true,
+                transport: Some(Transport::Raw),
+                security: Some(Security::None),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: Some("ss2022-256".into()),
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            },
+        );
+        let mut inbounds_sec = BTreeMap::new();
+        inbounds_sec.insert(
+            ss_id,
+            InboundSecret {
+                password: Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
+                ss_method: Some("2022-blake3-aes-256-gcm".into()),
+                ..Default::default()
+            },
+        );
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
+            vless: None,
+            upstreams: BTreeMap::new(),
+            inbounds: inbounds_sec,
+        };
+
+        let compiled = compile_xray_inbounds(&cfg, &secrets, true).unwrap();
+        let ss_ib = compiled
+            .iter()
+            .find(|ib| ib["tag"] == "ss2022-256")
+            .expect("ss2022 inbound compiled");
+        assert_eq!(ss_ib["settings"]["method"], "2022-blake3-aes-256-gcm");
+        assert_eq!(
+            ss_ib["settings"]["password"],
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        );
+
+        let host = Host {
+            remark: "ss2022-edge".into(),
+            description: String::new(),
+            node: "local".into(),
+            inbound: ss_id.to_string(),
+            addresses: vec!["node.example.com".into()],
+            port: 18388,
+            tags: vec![],
+            enabled: true,
+            sni: String::new(),
+            alpn: vec![],
+            host_header: String::new(),
+            path: String::new(),
+            fingerprint: String::new(),
+            order: 10,
+            mihomo_ip_version: IpVersion::Dual,
+            mihomo_udp: true,
+            formats: Default::default(),
+            security: HostSecurity::Same,
+            weight: 1,
+            xhttp_mode: None,
+            reality_spider_x: None,
+            reality_public_key: None,
+            reality_short_id: None,
+            pinned_peer_cert_sha256: None,
+            mux_enabled: None,
+            hidden: false,
+            remark_template: None,
+            xhttp_extra: None,
+            ech_config_list: None,
+        };
+        let outbound = crate::engine::render_host_outbound(
+            &cfg,
+            &secrets,
+            &host,
+            "node.example.com",
+            "ss-out",
+        )
+        .unwrap();
+        assert_eq!(outbound["settings"]["method"], "2022-blake3-aes-256-gcm");
     }
 }

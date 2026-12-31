@@ -200,29 +200,11 @@ pub fn render_xray(
         });
     }
 
-    let ctx = RenderContext {
-        validated,
-        template_version,
-    };
-    for contributor in contributors {
-        contributor.contribute_xray(&ctx, &mut rendered)?;
-    }
-
     if edge_sites_enabled(template_version)
         && let Some(xray_cfg) = &c.xray
     {
         rendered["log"]["loglevel"] = json!(xray_cfg.log_level.as_str());
-        if !xray_cfg.stats_enabled
-            && let Some(obj) = rendered.as_object_mut()
-        {
-            obj.remove("stats");
-            obj.remove("api");
-            obj.remove("policy");
-        }
-        if rendered["routing"].is_object() {
-            rendered["routing"]["domainStrategy"] = json!(xray_cfg.domain_strategy.as_str());
-            rendered["routing"]["domainMatcher"] = json!(xray_cfg.domain_matcher.as_str());
-        } else if xray_cfg.domain_strategy != Default::default()
+        if xray_cfg.domain_strategy != Default::default()
             || xray_cfg.domain_matcher != Default::default()
         {
             rendered["routing"] = json!({
@@ -282,6 +264,30 @@ pub fn render_xray(
                 .collect();
             dns_obj.insert("servers".into(), Value::Array(servers));
             rendered["dns"] = Value::Object(dns_obj);
+        }
+    }
+
+    let ctx = RenderContext {
+        validated,
+        template_version,
+    };
+    for contributor in contributors {
+        contributor.contribute_xray(&ctx, &mut rendered)?;
+    }
+
+    if edge_sites_enabled(template_version)
+        && let Some(xray_cfg) = &c.xray
+    {
+        if !xray_cfg.stats_enabled
+            && let Some(obj) = rendered.as_object_mut()
+        {
+            obj.remove("stats");
+            obj.remove("api");
+            obj.remove("policy");
+        }
+        if rendered["routing"].is_object() {
+            rendered["routing"]["domainStrategy"] = json!(xray_cfg.domain_strategy.as_str());
+            rendered["routing"]["domainMatcher"] = json!(xray_cfg.domain_matcher.as_str());
         }
     }
 
@@ -417,7 +423,7 @@ pub fn render_host_outbound_with_identity(
     use nodectl_contracts::catalogue::{
         Catalogue, Protocol, Security, Transport, VlessFlow, XhttpMode,
         resolve_inbound_client_uuid, resolve_inbound_password, resolve_inbound_reality_keys,
-        resolve_inbound_ss2022_key, resolve_inbound_vless_pair,
+        resolve_inbound_ss_method, resolve_inbound_ss2022_key, resolve_inbound_vless_pair,
     };
 
     let target = Catalogue::resolve_inbound_target(c, &host.inbound)
@@ -593,7 +599,7 @@ pub fn render_host_outbound_with_identity(
             json!({
                 "address": address,
                 "port": host.port,
-                "method": "chacha20-ietf-poly1305",
+                "method": resolve_inbound_ss_method(s, target_uid, target.protocol),
                 "password": resolve_inbound_password(s, target_uid)
             }),
         ),
@@ -602,7 +608,7 @@ pub fn render_host_outbound_with_identity(
             json!({
                 "address": address,
                 "port": host.port,
-                "method": "2022-blake3-aes-128-gcm",
+                "method": resolve_inbound_ss_method(s, target_uid, target.protocol),
                 "password": resolve_inbound_ss2022_key(s, target_uid)
             }),
         ),
@@ -1714,5 +1720,80 @@ mod tests {
             outbound["settings"]["id"],
             "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
         );
+    }
+
+    #[test]
+    fn render_xray_applies_custom_dns_before_contributors_preserving_cn_warp_dns() {
+        use nodectl_contracts::config::{
+            XrayDnsConfig, XrayDnsQueryStrategy, XrayDnsServer, XrayRuntimeConfig,
+        };
+
+        struct CnWarpDnsStub;
+        impl RenderContributor for CnWarpDnsStub {
+            fn id(&self) -> &'static str {
+                "test.cn_warp_stub"
+            }
+            fn contribute_xray(
+                &self,
+                _ctx: &RenderContext<'_>,
+                xray_json: &mut Value,
+            ) -> Result<(), DomainError> {
+                if !xray_json["dns"].is_object() {
+                    xray_json["dns"] = json!({ "servers": [] });
+                }
+                let servers = xray_json["dns"]["servers"].as_array_mut().unwrap();
+                servers.push(json!({
+                    "tag": "dns-cn",
+                    "address": "https://223.5.5.5/dns-query",
+                    "domains": ["geosite:cn"]
+                }));
+                servers.push(json!({
+                    "tag": "dns-direct",
+                    "address": "1.1.1.1"
+                }));
+                Ok(())
+            }
+        }
+
+        let mut cfg = sample_generic_config();
+        cfg.xray = Some(XrayRuntimeConfig {
+            dns: Some(XrayDnsConfig {
+                enabled: true,
+                query_strategy: XrayDnsQueryStrategy::UseIPv4,
+                hosts: BTreeMap::from([("internal.example".into(), "127.0.0.1".into())]),
+                servers: vec![XrayDnsServer {
+                    address: "https://9.9.9.9/dns-query".into(),
+                    port: None,
+                    domains: vec![],
+                    expect_ips: vec![],
+                    skip_fallback: false,
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            master_seed: None,
+            vless: None,
+            upstreams: Default::default(),
+            inbounds: Default::default(),
+        };
+
+        let validated = ValidatedConfig::try_new(cfg, secrets).unwrap();
+        let contributors: Vec<Arc<dyn RenderContributor>> = vec![Arc::new(CnWarpDnsStub)];
+        let rendered = render_xray(&validated, &contributors, "8").unwrap();
+
+        assert_eq!(rendered["dns"]["queryStrategy"], "UseIPv4");
+        assert_eq!(rendered["dns"]["hosts"]["internal.example"], "127.0.0.1");
+        let servers = rendered["dns"]["servers"].as_array().unwrap();
+        assert_eq!(servers.len(), 3);
+        assert_eq!(servers[0], "https://9.9.9.9/dns-query");
+        assert_eq!(servers[1]["tag"], "dns-cn");
+        assert_eq!(servers[2]["tag"], "dns-direct");
     }
 }
