@@ -6,17 +6,18 @@ import {
   DkBanner,
   DkButton,
   DkCheckbox,
-  DkCollapse,
   DkDrawer,
   DkField,
   DkGrid,
   DkSegmentedControl,
   DkSelect,
   DkSwitch,
+  DkTabs,
   DkText,
   useToast,
   type DkSegmentOption,
   type DkSelectOption,
+  type DkTabItem,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
 import {
@@ -36,7 +37,6 @@ import {
   type XudpProxyUdp443,
 } from '../api/trafficApi.ts'
 import {
-  hasNonDefaultStream,
   parseOutboundUri,
   type SingleEgressProtocol,
 } from '../composables/parseOutboundUri.ts'
@@ -63,6 +63,22 @@ const toast = useToast()
 type SingleProtocol = SingleEgressProtocol
 type PoolStrategy = 'round-robin' | 'least-ping'
 type CredMode = 'keep' | 'set' | 'clear'
+type OutboundTab = 'basic' | 'transport' | 'advanced'
+
+const ALPN_PRESETS = ['h3', 'h2', 'http/1.1'] as const
+const FINGERPRINT_PRESETS = [
+  'chrome',
+  'firefox',
+  'safari',
+  'ios',
+  'android',
+  'edge',
+  'random',
+  'randomized',
+] as const
+const CONGESTION_PRESETS = ['bbr', 'cubic', 'reno'] as const
+
+const activeTab = ref<OutboundTab>('basic')
 
 const SINGLE_PROTOCOLS: ReadonlyArray<{ value: SingleProtocol; label: string }> = [
   { value: 'socks5', label: 'SOCKS5' },
@@ -89,7 +105,6 @@ const via = ref('')
 const members = ref<string[]>([])
 
 const quickImportUri = ref('')
-const streamSectionOpen = ref(false)
 const streamTransport = ref<'' | OutboundTransport>('')
 const streamSecurity = ref<'' | OutboundSecurity>('')
 const streamPath = ref('')
@@ -97,7 +112,7 @@ const streamHost = ref('')
 const streamXhttpMode = ref<'' | XhttpMode>('')
 const streamFlow = ref<'' | VlessFlow>('')
 const streamFingerprint = ref('')
-const streamAlpn = ref('')
+const streamAlpnList = ref<string[]>([])
 const streamRealityPublicKey = ref('')
 const streamRealityShortId = ref('')
 const streamRealitySpiderX = ref('')
@@ -107,14 +122,12 @@ const streamVerifyCertByName = ref('')
 const hadLegacyAllowInsecure = ref(false)
 
 // Multiplex (VLESS / VMess)
-const muxSectionOpen = ref(false)
 const muxEnabled = ref(false)
 const muxConcurrency = ref('')
 const muxXudpConcurrency = ref('')
 const muxXudpProxyUdp443 = ref<'' | XudpProxyUdp443>('')
 
 // Sockopt
-const sockoptSectionOpen = ref(false)
 const sockoptTcpFastOpen = ref(false)
 const sockoptTcpMptcp = ref(false)
 const sockoptMark = ref('')
@@ -146,6 +159,30 @@ const isWireguard = computed(() => mode.value === 'single' && protocol.value ===
 const supportsMultiplex = computed(
   () => mode.value === 'single' && (protocol.value === 'vless' || protocol.value === 'vmess'),
 )
+const supportsRealityAndXhttp = computed(
+  () =>
+    mode.value === 'single'
+    && (protocol.value === 'vless' || protocol.value === 'vmess' || protocol.value === 'trojan'),
+)
+
+const tabs = computed<DkTabItem[]>(() => {
+  const items: DkTabItem[] = [
+    { id: 'basic', label: t('traffic.egress.drawer.tabBasic'), icon: 'sliders' },
+  ]
+  if (mode.value === 'single' && !isWireguard.value) {
+    items.push({ id: 'transport', label: t('traffic.egress.drawer.tabTransport'), icon: 'shield' })
+  }
+  if (mode.value === 'single') {
+    items.push({ id: 'advanced', label: t('traffic.egress.drawer.tabAdvanced'), icon: 'cpu' })
+  }
+  return items
+})
+
+watch(tabs, (nextTabs) => {
+  if (!nextTabs.some(tab => tab.id === activeTab.value)) {
+    activeTab.value = 'basic'
+  }
+})
 
 const usesTls = computed(() => {
   if (mode.value !== 'single' || protocol.value === 'wireguard') return false
@@ -176,21 +213,63 @@ const poolStrategyOptions = computed<DkSegmentOption[]>(() => [
   { value: 'least-ping', label: t('traffic.egress.drawer.poolStrategyLeastPing') },
 ])
 
-const transportOptions = computed<DkSelectOption[]>(() => [
-  { value: '', label: t('traffic.egress.drawer.streamDefault') },
-  { value: 'raw', label: 'RAW (TCP)' },
-  { value: 'ws', label: 'WebSocket (ws)' },
-  { value: 'grpc', label: 'gRPC' },
-  { value: 'xhttp', label: 'XHTTP' },
-  { value: 'httpupgrade', label: 'HTTPUpgrade' },
-])
+const transportOptions = computed<DkSelectOption[]>(() => {
+  const opts: DkSelectOption[] = [
+    { value: '', label: t('traffic.egress.drawer.streamDefault') },
+    { value: 'raw', label: 'RAW (TCP)' },
+    { value: 'ws', label: 'WebSocket (ws)' },
+    { value: 'grpc', label: 'gRPC' },
+  ]
+  if (supportsRealityAndXhttp.value) {
+    opts.push({ value: 'xhttp', label: 'XHTTP' })
+  }
+  opts.push({ value: 'httpupgrade', label: 'HTTPUpgrade' })
+  return opts
+})
 
-const securityOptions = computed<DkSelectOption[]>(() => [
-  { value: '', label: t('traffic.egress.drawer.streamDefault') },
-  { value: 'none', label: t('traffic.egress.drawer.securityNone') },
-  { value: 'tls', label: 'TLS' },
-  { value: 'reality', label: 'REALITY' },
-])
+const securityOptions = computed<DkSelectOption[]>(() => {
+  const opts: DkSelectOption[] = [
+    { value: '', label: t('traffic.egress.drawer.streamDefault') },
+    { value: 'none', label: t('traffic.egress.drawer.securityNone') },
+    { value: 'tls', label: 'TLS' },
+  ]
+  if (supportsRealityAndXhttp.value) {
+    opts.push({ value: 'reality', label: 'REALITY' })
+  }
+  return opts
+})
+
+const fingerprintOptions = computed<DkSelectOption[]>(() => {
+  const opts: DkSelectOption[] = [
+    { value: '', label: t('traffic.egress.drawer.streamDefault') },
+    ...FINGERPRINT_PRESETS.map(fp => ({ value: fp, label: fp })),
+  ]
+  const cur = streamFingerprint.value.trim()
+  if (cur && !(FINGERPRINT_PRESETS as readonly string[]).includes(cur)) {
+    opts.push({ value: cur, label: cur })
+  }
+  return opts
+})
+
+const congestionOptions = computed<DkSelectOption[]>(() => {
+  const opts: DkSelectOption[] = [
+    { value: '', label: t('traffic.egress.drawer.streamDefault') },
+    ...CONGESTION_PRESETS.map(alg => ({ value: alg, label: alg })),
+  ]
+  const cur = sockoptTcpCongestion.value.trim()
+  if (cur && !(CONGESTION_PRESETS as readonly string[]).includes(cur)) {
+    opts.push({ value: cur, label: cur })
+  }
+  return opts
+})
+
+function toggleAlpn(token: string) {
+  if (streamAlpnList.value.includes(token)) {
+    streamAlpnList.value = streamAlpnList.value.filter(item => item !== token)
+  } else {
+    streamAlpnList.value = [...streamAlpnList.value, token]
+  }
+}
 
 const xhttpModeOptions = computed<DkSelectOption[]>(() => [
   { value: '', label: t('traffic.egress.drawer.streamDefault') },
@@ -294,7 +373,7 @@ function resetStreamFields() {
   streamXhttpMode.value = ''
   streamFlow.value = ''
   streamFingerprint.value = ''
-  streamAlpn.value = ''
+  streamAlpnList.value = []
   streamRealityPublicKey.value = ''
   streamRealityShortId.value = ''
   streamRealitySpiderX.value = ''
@@ -302,12 +381,10 @@ function resetStreamFields() {
   streamPinnedCertSha256.value = ''
   streamVerifyCertByName.value = ''
   hadLegacyAllowInsecure.value = false
-  streamSectionOpen.value = false
   sockoptTcpFastOpen.value = false
   sockoptTcpMptcp.value = false
   sockoptMark.value = ''
   sockoptTcpCongestion.value = ''
-  sockoptSectionOpen.value = false
 }
 
 function resetMultiplexFields() {
@@ -315,7 +392,6 @@ function resetMultiplexFields() {
   muxConcurrency.value = ''
   muxXudpConcurrency.value = ''
   muxXudpProxyUdp443.value = ''
-  muxSectionOpen.value = false
 }
 
 function resetWireguardFields() {
@@ -340,7 +416,7 @@ function hydrateStreamFields(stream: UpstreamStreamSettings | null | undefined) 
   streamXhttpMode.value = stream.xhttp_mode ?? ''
   streamFlow.value = stream.flow ?? ''
   streamFingerprint.value = stream.fingerprint ?? ''
-  streamAlpn.value = (stream.alpn ?? []).join(', ')
+  streamAlpnList.value = [...(stream.alpn ?? [])]
   streamRealityPublicKey.value = stream.reality_public_key ?? ''
   streamRealityShortId.value = stream.reality_short_id ?? ''
   streamRealitySpiderX.value = stream.reality_spider_x ?? ''
@@ -348,35 +424,12 @@ function hydrateStreamFields(stream: UpstreamStreamSettings | null | undefined) 
   streamPinnedCertSha256.value = stream.pinned_peer_cert_sha256 ?? ''
   streamVerifyCertByName.value = stream.verify_peer_cert_by_name ?? ''
   hadLegacyAllowInsecure.value = Boolean(stream.allow_insecure)
-  streamSectionOpen.value = Boolean(
-    stream.transport
-    || stream.security
-    || stream.path
-    || stream.host
-    || stream.xhttp_mode
-    || stream.flow
-    || stream.fingerprint
-    || (stream.alpn && stream.alpn.length > 0)
-    || stream.reality_public_key
-    || stream.reality_short_id
-    || stream.reality_spider_x
-    || stream.reality_mldsa65_verify
-    || stream.pinned_peer_cert_sha256
-    || stream.verify_peer_cert_by_name
-    || stream.allow_insecure,
-  )
 
   const so = stream.sockopt
   sockoptTcpFastOpen.value = Boolean(so?.tcp_fast_open)
   sockoptTcpMptcp.value = Boolean(so?.tcp_mptcp)
   sockoptMark.value = so?.mark != null ? String(so.mark) : ''
   sockoptTcpCongestion.value = so?.tcp_congestion ?? ''
-  sockoptSectionOpen.value = Boolean(
-    so?.tcp_fast_open
-    || so?.tcp_mptcp
-    || so?.mark != null
-    || so?.tcp_congestion,
-  )
 }
 
 function hydrateMultiplexFields(mux: UpstreamMultiplex | null | undefined) {
@@ -388,12 +441,6 @@ function hydrateMultiplexFields(mux: UpstreamMultiplex | null | undefined) {
   muxConcurrency.value = mux.concurrency != null ? String(mux.concurrency) : ''
   muxXudpConcurrency.value = mux.xudp_concurrency != null ? String(mux.xudp_concurrency) : ''
   muxXudpProxyUdp443.value = mux.xudp_proxy_udp443 ?? ''
-  muxSectionOpen.value = Boolean(
-    mux.enabled
-    || mux.concurrency != null
-    || mux.xudp_concurrency != null
-    || mux.xudp_proxy_udp443,
-  )
 }
 
 function hydrateWireguardFields(wg: UpstreamWireguardSettings | null | undefined) {
@@ -414,6 +461,7 @@ watch(
   () => [props.open, props.editingId, props.initialValue] as const,
   ([isOpen]) => {
     if (!isOpen) return
+    activeTab.value = 'basic'
     dryRunResult.value = null
     quickImportUri.value = ''
     credUuid.value = ''
@@ -490,6 +538,10 @@ watch(protocol, (nextProto) => {
   if (!isEditing.value && nextProto === 'wireguard' && port.value === '443') {
     port.value = '51820'
   }
+  if (nextProto !== 'vless' && nextProto !== 'vmess' && nextProto !== 'trojan') {
+    if (streamTransport.value === 'xhttp') streamTransport.value = ''
+    if (streamSecurity.value === 'reality') streamSecurity.value = ''
+  }
 })
 
 watch(
@@ -527,7 +579,7 @@ watch(
     streamXhttpMode,
     streamFlow,
     streamFingerprint,
-    streamAlpn,
+    streamAlpnList,
     streamRealityPublicKey,
     streamRealityShortId,
     streamRealitySpiderX,
@@ -609,7 +661,10 @@ function handleQuickImport() {
   streamXhttpMode.value = parsed.stream.xhttp_mode
   streamFlow.value = parsed.stream.flow
   streamFingerprint.value = parsed.stream.fingerprint
-  streamAlpn.value = parsed.stream.alpn
+  streamAlpnList.value = parsed.stream.alpn
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean)
   streamRealityPublicKey.value = parsed.stream.reality_public_key
   streamRealityShortId.value = parsed.stream.reality_short_id
   streamRealitySpiderX.value = parsed.stream.reality_spider_x
@@ -617,9 +672,6 @@ function handleQuickImport() {
   streamPinnedCertSha256.value = parsed.stream.pinned_peer_cert_sha256
   streamVerifyCertByName.value = parsed.stream.verify_peer_cert_by_name
   hadLegacyAllowInsecure.value = Boolean(parsed.stream.allow_insecure)
-  if (parsed.protocol !== 'wireguard' && hasNonDefaultStream(parsed.stream)) {
-    streamSectionOpen.value = true
-  }
   quickImportUri.value = ''
   toast.success(t('traffic.egress.drawer.quickImportSuccess', { protocol: parsed.protocol.toUpperCase() }))
 }
@@ -667,21 +719,26 @@ function buildStreamSettings(): UpstreamStreamSettings | null {
     }
   }
 
-  const transport = streamTransport.value || null
-  const security = streamSecurity.value || null
+  const allowRealityXhttp = supportsRealityAndXhttp.value
+  const transport = (streamTransport.value === 'xhttp' && !allowRealityXhttp)
+    ? null
+    : (streamTransport.value || null)
+  const security = (streamSecurity.value === 'reality' && !allowRealityXhttp)
+    ? null
+    : (streamSecurity.value || null)
   const path = streamPath.value.trim() || null
   const host = streamHost.value.trim() || null
-  const xhttp_mode = transport === 'xhttp' ? (streamXhttpMode.value || null) : null
+  const xhttp_mode = (allowRealityXhttp && transport === 'xhttp') ? (streamXhttpMode.value || null) : null
   const flow = showFlowField.value ? (streamFlow.value || null) : null
   const fingerprint = security === 'none' ? null : (streamFingerprint.value.trim() || null)
   const alpnList = security === 'none'
     ? []
-    : streamAlpn.value.split(',').map(s => s.trim()).filter(Boolean)
+    : streamAlpnList.value.map(s => s.trim()).filter(Boolean)
   const alpn = alpnList.length > 0 ? alpnList : null
-  const reality_public_key = security === 'reality' ? (streamRealityPublicKey.value.trim() || null) : null
-  const reality_short_id = security === 'reality' ? (streamRealityShortId.value.trim() || null) : null
-  const reality_spider_x = security === 'reality' ? (streamRealitySpiderX.value.trim() || null) : null
-  const reality_mldsa65_verify = security === 'reality' ? (streamRealityMldsa65Verify.value.trim() || null) : null
+  const reality_public_key = (allowRealityXhttp && security === 'reality') ? (streamRealityPublicKey.value.trim() || null) : null
+  const reality_short_id = (allowRealityXhttp && security === 'reality') ? (streamRealityShortId.value.trim() || null) : null
+  const reality_spider_x = (allowRealityXhttp && security === 'reality') ? (streamRealitySpiderX.value.trim() || null) : null
+  const reality_mldsa65_verify = (allowRealityXhttp && security === 'reality') ? (streamRealityMldsa65Verify.value.trim() || null) : null
   const pinned_peer_cert_sha256 = security === 'none' ? null : (streamPinnedCertSha256.value.trim() || null)
   const verify_peer_cert_by_name = security === 'none' ? null : (streamVerifyCertByName.value.trim() || null)
 
@@ -997,514 +1054,488 @@ async function handleCommit() {
     @update:open="v => emit('update:open', v)"
   >
     <div class="nc-drawer-form">
-      <div class="nc-drawer-row-between">
-        <DkSegmentedControl
-          :model-value="mode"
-          name="upstream-mode"
-          :label="t('traffic.egress.drawer.modeLabel')"
-          :options="modeOptions"
-          @update:model-value="v => { mode = v as 'single' | 'pool' }"
-        />
-        <div class="nc-switch-inline">
-          <DkText variant="body">{{ t('traffic.common.enabled') }}</DkText>
-          <DkSwitch v-model="enabled" :aria-label="t('traffic.common.enabled')" />
-        </div>
-      </div>
-
-      <DkField
-        v-model="name"
-        :label="t('traffic.egress.drawer.nameLabel')"
-        :placeholder="t('traffic.egress.drawer.namePlaceholder')"
+      <DkTabs
+        v-if="tabs.length > 1"
+        :model-value="activeTab"
+        :items="tabs"
+        :label="t('traffic.egress.drawer.tabsLabel')"
+        @update:model-value="v => { activeTab = v as OutboundTab }"
       />
 
-      <!-- SINGLE ENDPOINT MODE -->
-      <template v-if="mode === 'single'">
-        <!-- QUICK IMPORT URI -->
-        <div class="nc-quick-import-box">
-          <div class="nc-cred-gen-row">
-            <DkField
-              v-model="quickImportUri"
-              :label="t('traffic.egress.drawer.quickImportLabel')"
-              :placeholder="t('traffic.egress.drawer.quickImportPlaceholder')"
-              @enter="handleQuickImport"
-            />
-            <DkButton
-              variant="tonal"
-              size="sm"
-              icon="download"
-              :disabled="!quickImportUri.trim()"
-              @click="handleQuickImport"
-            >
-              {{ t('traffic.egress.drawer.quickImportAction') }}
-            </DkButton>
+      <!-- TAB 1: BASIC -->
+      <div v-show="activeTab === 'basic'" class="nc-tab-pane">
+        <div class="nc-drawer-row-between">
+          <DkSegmentedControl
+            :model-value="mode"
+            name="upstream-mode"
+            :label="t('traffic.egress.drawer.modeLabel')"
+            :options="modeOptions"
+            @update:model-value="v => { mode = v as 'single' | 'pool' }"
+          />
+          <div class="nc-switch-inline">
+            <DkText variant="body">{{ t('traffic.common.enabled') }}</DkText>
+            <DkSwitch v-model="enabled" :aria-label="t('traffic.common.enabled')" />
           </div>
         </div>
 
-        <DkSelect
-          :model-value="protocol"
-          :label="t('traffic.egress.drawer.protocolLabel')"
-          :options="protocolOptions"
-          @update:model-value="v => { protocol = v as SingleProtocol }"
-        />
-
-        <DkGrid :cols="2" gap="md">
-          <DkField
-            v-model="address"
-            :label="t('traffic.egress.drawer.addressLabel')"
-            placeholder="relay.example.com"
-          />
-          <DkField
-            v-model="port"
-            type="number"
-            :label="t('traffic.egress.drawer.portLabel')"
-            :placeholder="isWireguard ? '51820' : '443'"
-          />
-        </DkGrid>
-
         <DkField
-          v-if="usesTls"
-          v-model="serverName"
-          :label="t('traffic.egress.drawer.sniLabel')"
-          :placeholder="t('traffic.egress.drawer.sniPlaceholder')"
+          v-model="name"
+          :label="t('traffic.egress.drawer.nameLabel')"
+          :placeholder="t('traffic.egress.drawer.namePlaceholder')"
         />
 
-        <DkSelect
-          v-model="via"
-          :label="t('traffic.egress.drawer.viaLabel')"
-          :options="viaOptions"
-        />
-
-        <!-- WIREGUARD SETTINGS SECTION -->
-        <div v-if="isWireguard" class="nc-cred-box">
-          <div class="nc-cred-box__head">
-            <DkText variant="card-title" as="h3">{{ t('traffic.egress.drawer.wgSectionTitle') }}</DkText>
-            <DkBadge tone="info" size="sm">WireGuard</DkBadge>
+        <!-- SINGLE ENDPOINT MODE -->
+        <template v-if="mode === 'single'">
+          <!-- QUICK IMPORT URI -->
+          <div class="nc-quick-import-box">
+            <div class="nc-cred-gen-row">
+              <DkField
+                v-model="quickImportUri"
+                :label="t('traffic.egress.drawer.quickImportLabel')"
+                :placeholder="t('traffic.egress.drawer.quickImportPlaceholder')"
+                @enter="handleQuickImport"
+              />
+              <DkButton
+                variant="tonal"
+                size="sm"
+                icon="download"
+                :disabled="!quickImportUri.trim()"
+                @click="handleQuickImport"
+              >
+                {{ t('traffic.egress.drawer.quickImportAction') }}
+              </DkButton>
+            </div>
           </div>
 
-          <DkField
-            v-model="wgLocalAddresses"
-            :label="t('traffic.egress.drawer.wgLocalAddressesLabel')"
-            placeholder="172.16.0.2/32, 2606:4700:110::2/128"
+          <DkSelect
+            :model-value="protocol"
+            :label="t('traffic.egress.drawer.protocolLabel')"
+            :options="protocolOptions"
+            @update:model-value="v => { protocol = v as SingleProtocol }"
           />
 
-          <DkField
-            v-model="wgPeerPublicKey"
-            :label="t('traffic.egress.drawer.wgPeerPublicKeyLabel')"
-            :placeholder="t('traffic.egress.drawer.wgPeerPublicKeyPlaceholder')"
-          />
-
-          <DkField
-            v-model="wgAllowedIps"
-            :label="t('traffic.egress.drawer.wgAllowedIpsLabel')"
-            placeholder="0.0.0.0/0, ::/0"
-          />
-
-          <DkGrid :cols="3" gap="md">
+          <DkGrid :cols="2" gap="md">
             <DkField
-              v-model="wgMtu"
-              type="number"
-              :label="t('traffic.egress.drawer.wgMtuLabel')"
-              placeholder="1420"
+              v-model="address"
+              :label="t('traffic.egress.drawer.addressLabel')"
+              placeholder="relay.example.com"
             />
             <DkField
-              v-model="wgReserved"
-              :label="t('traffic.egress.drawer.wgReservedLabel')"
-              placeholder="0, 0, 0"
-            />
-            <DkField
-              v-model="wgKeepAlive"
+              v-model="port"
               type="number"
-              :label="t('traffic.egress.drawer.wgKeepAliveLabel')"
-              placeholder="25"
+              :label="t('traffic.egress.drawer.portLabel')"
+              :placeholder="isWireguard ? '51820' : '443'"
             />
           </DkGrid>
 
-          <div class="nc-switch-inline">
-            <DkSwitch
-              v-model="wgNoKernelTun"
-              :aria-label="t('traffic.egress.drawer.wgNoKernelTunLabel')"
-            />
-            <DkText variant="body">{{ t('traffic.egress.drawer.wgNoKernelTunLabel') }}</DkText>
-          </div>
-        </div>
-
-        <!-- COLLAPSIBLE TRANSPORT & TLS/REALITY SECTION -->
-        <div v-if="!isWireguard" class="nc-stream-box">
-          <div class="nc-stream-header">
-            <DkButton
-              variant="text"
-              size="sm"
-              :icon="streamSectionOpen ? 'chevron-down' : 'chevron-right'"
-              :aria-expanded="streamSectionOpen"
-              @click="streamSectionOpen = !streamSectionOpen"
-            >
-              {{ t('traffic.egress.drawer.streamSectionTitle') }}
-            </DkButton>
-            <DkText variant="caption" tone="muted" as="span">
-              {{ t('traffic.egress.drawer.streamSectionHint') }}
-            </DkText>
-          </div>
-
-          <DkCollapse :open="streamSectionOpen">
-            <div class="nc-stream-body">
-              <DkBanner
-                v-if="hadLegacyAllowInsecure"
-                tone="info"
-                :title="t('traffic.egress.drawer.legacyAllowInsecureTitle')"
-                :description="t('traffic.egress.drawer.legacyAllowInsecureDesc')"
-              />
-
-              <DkGrid :cols="2" gap="md">
-                <DkSelect
-                  :model-value="streamTransport"
-                  :label="t('traffic.egress.drawer.streamTransportLabel')"
-                  :options="transportOptions"
-                  @update:model-value="v => { streamTransport = v as '' | OutboundTransport }"
-                />
-                <DkSelect
-                  :model-value="streamSecurity"
-                  :label="t('traffic.egress.drawer.streamSecurityLabel')"
-                  :options="securityOptions"
-                  @update:model-value="v => { streamSecurity = v as '' | OutboundSecurity }"
-                />
-              </DkGrid>
-
-              <DkGrid v-if="streamTransport !== 'raw'" :cols="2" gap="md">
-                <DkField
-                  v-model="streamPath"
-                  :label="t('traffic.egress.drawer.streamPathLabel')"
-                  placeholder="/ws"
-                />
-                <DkField
-                  v-model="streamHost"
-                  :label="t('traffic.egress.drawer.streamHostLabel')"
-                  placeholder="cdn.example.com"
-                />
-              </DkGrid>
-
-              <DkSelect
-                v-if="streamTransport === 'xhttp'"
-                :model-value="streamXhttpMode"
-                :label="t('traffic.egress.drawer.streamXhttpModeLabel')"
-                :options="xhttpModeOptions"
-                @update:model-value="v => { streamXhttpMode = v as '' | XhttpMode }"
-              />
-
-              <DkSelect
-                v-if="showFlowField"
-                :model-value="streamFlow"
-                :label="t('traffic.egress.drawer.streamFlowLabel')"
-                :options="flowOptions"
-                @update:model-value="v => { streamFlow = v as '' | VlessFlow }"
-              />
-
-              <template v-if="streamSecurity !== 'none'">
-                <DkGrid :cols="2" gap="md">
-                  <DkField
-                    v-model="streamFingerprint"
-                    :label="t('traffic.egress.drawer.streamFingerprintLabel')"
-                    placeholder="chrome"
-                  />
-                  <DkField
-                    v-model="streamAlpn"
-                    :label="t('traffic.egress.drawer.streamAlpnLabel')"
-                    placeholder="h2, http/1.1"
-                  />
-                </DkGrid>
-
-                <template v-if="streamSecurity === 'reality'">
-                  <DkGrid :cols="2" gap="md">
-                    <DkField
-                      v-model="streamRealityPublicKey"
-                      :label="t('traffic.egress.drawer.streamRealityPbkLabel')"
-                      placeholder="REALITY Public Key"
-                    />
-                    <DkField
-                      v-model="streamRealityShortId"
-                      :label="t('traffic.egress.drawer.streamRealitySidLabel')"
-                      placeholder="01ab23cd"
-                    />
-                  </DkGrid>
-                  <DkGrid :cols="2" gap="md">
-                    <DkField
-                      v-model="streamRealitySpiderX"
-                      :label="t('traffic.egress.drawer.streamRealitySpxLabel')"
-                      placeholder="/"
-                    />
-                    <DkField
-                      v-model="streamRealityMldsa65Verify"
-                      :label="t('traffic.egress.drawer.streamRealityPqvLabel')"
-                      :placeholder="t('traffic.egress.drawer.streamRealityPqvPlaceholder')"
-                    />
-                  </DkGrid>
-                </template>
-
-                <DkGrid :cols="2" gap="md">
-                  <DkField
-                    v-model="streamPinnedCertSha256"
-                    :label="t('traffic.egress.drawer.streamPinnedCertLabel')"
-                    :placeholder="t('traffic.egress.drawer.streamPinnedCertPlaceholder')"
-                  />
-                  <DkField
-                    v-model="streamVerifyCertByName"
-                    :label="t('traffic.egress.drawer.streamVerifyCertNameLabel')"
-                    :placeholder="t('traffic.egress.drawer.streamVerifyCertNamePlaceholder')"
-                  />
-                </DkGrid>
-              </template>
-            </div>
-          </DkCollapse>
-        </div>
-
-        <!-- COLLAPSIBLE MULTIPLEX SECTION (VLESS / VMESS) -->
-        <div v-if="supportsMultiplex" class="nc-stream-box">
-          <div class="nc-stream-header">
-            <DkButton
-              variant="text"
-              size="sm"
-              :icon="muxSectionOpen ? 'chevron-down' : 'chevron-right'"
-              :aria-expanded="muxSectionOpen"
-              @click="muxSectionOpen = !muxSectionOpen"
-            >
-              {{ t('traffic.egress.drawer.muxSectionTitle') }}
-            </DkButton>
-            <DkText variant="caption" tone="muted" as="span">
-              {{ t('traffic.egress.drawer.muxSectionHint') }}
-            </DkText>
-          </div>
-
-          <DkCollapse :open="muxSectionOpen">
-            <div class="nc-stream-body">
-              <div class="nc-switch-inline">
-                <DkSwitch
-                  v-model="muxEnabled"
-                  :aria-label="t('traffic.egress.drawer.muxEnabledLabel')"
-                />
-                <DkText variant="body">{{ t('traffic.egress.drawer.muxEnabledLabel') }}</DkText>
-              </div>
-
-              <template v-if="muxEnabled">
-                <DkBanner
-                  v-if="isVisionFlow"
-                  tone="info"
-                  :title="t('traffic.egress.drawer.muxVisionLockTitle')"
-                  :description="t('traffic.egress.drawer.muxVisionLockDesc')"
-                />
-                <DkGrid :cols="3" gap="md">
-                  <DkField
-                    v-model="muxConcurrency"
-                    type="number"
-                    :disabled="isVisionFlow"
-                    :label="t('traffic.egress.drawer.muxConcurrencyLabel')"
-                    placeholder="8"
-                  />
-                  <DkField
-                    v-model="muxXudpConcurrency"
-                    type="number"
-                    :label="t('traffic.egress.drawer.muxXudpConcurrencyLabel')"
-                    placeholder="16"
-                  />
-                  <DkSelect
-                    :model-value="muxXudpProxyUdp443"
-                    :label="t('traffic.egress.drawer.muxXudpProxyUdp443Label')"
-                    :options="xudpProxyUdp443Options"
-                    @update:model-value="v => { muxXudpProxyUdp443 = v as '' | XudpProxyUdp443 }"
-                  />
-                </DkGrid>
-              </template>
-            </div>
-          </DkCollapse>
-        </div>
-
-        <!-- COLLAPSIBLE SOCKOPT SECTION -->
-        <div class="nc-stream-box">
-          <div class="nc-stream-header">
-            <DkButton
-              variant="text"
-              size="sm"
-              :icon="sockoptSectionOpen ? 'chevron-down' : 'chevron-right'"
-              :aria-expanded="sockoptSectionOpen"
-              @click="sockoptSectionOpen = !sockoptSectionOpen"
-            >
-              {{ t('traffic.egress.drawer.sockoptSectionTitle') }}
-            </DkButton>
-            <DkText variant="caption" tone="muted" as="span">
-              {{ t('traffic.egress.drawer.sockoptSectionHint') }}
-            </DkText>
-          </div>
-
-          <DkCollapse :open="sockoptSectionOpen">
-            <div class="nc-stream-body">
-              <div class="nc-drawer-row-between">
-                <div class="nc-switch-inline">
-                  <DkSwitch
-                    v-model="sockoptTcpFastOpen"
-                    :aria-label="t('traffic.egress.drawer.sockoptTfoLabel')"
-                  />
-                  <DkText variant="body">{{ t('traffic.egress.drawer.sockoptTfoLabel') }}</DkText>
-                </div>
-                <div class="nc-switch-inline">
-                  <DkSwitch
-                    v-model="sockoptTcpMptcp"
-                    :aria-label="t('traffic.egress.drawer.sockoptMptcpLabel')"
-                  />
-                  <DkText variant="body">{{ t('traffic.egress.drawer.sockoptMptcpLabel') }}</DkText>
-                </div>
-              </div>
-              <DkGrid :cols="2" gap="md">
-                <DkField
-                  v-model="sockoptMark"
-                  type="number"
-                  :label="t('traffic.egress.drawer.sockoptMarkLabel')"
-                  placeholder="255"
-                />
-                <DkField
-                  v-model="sockoptTcpCongestion"
-                  :label="t('traffic.egress.drawer.sockoptCongestionLabel')"
-                  placeholder="bbr"
-                />
-              </DkGrid>
-            </div>
-          </DkCollapse>
-        </div>
-
-        <!-- WRITE-ONLY CREDENTIAL SECTION -->
-        <div class="nc-cred-box">
-          <div class="nc-cred-box__head">
-            <DkText variant="card-title" as="h3">{{ t('traffic.egress.drawer.credSectionTitle') }}</DkText>
-            <DkBadge :tone="hasStoredCredential ? 'success' : 'neutral'" size="sm">
-              {{ hasStoredCredential ? t('traffic.egress.credConfigured') : t('traffic.egress.credUnconfigured') }}
-            </DkBadge>
-          </div>
-          <DkText variant="caption" tone="muted">
-            {{ credOptional ? t('traffic.egress.drawer.credOptionalHint') : t('traffic.egress.drawer.credWriteOnlyHint') }}
-          </DkText>
-
-          <DkSegmentedControl
-            v-if="isEditing && hasStoredCredential"
-            :model-value="credMode"
-            name="upstream-cred-mode"
-            hide-label
-            :label="t('traffic.egress.drawer.credSectionTitle')"
-            :options="credModeOptions"
-            @update:model-value="v => { credMode = v as CredMode }"
+          <DkField
+            v-if="usesTls"
+            v-model="serverName"
+            :label="t('traffic.egress.drawer.sniLabel')"
+            :placeholder="t('traffic.egress.drawer.sniPlaceholder')"
           />
 
-          <template v-if="!isEditing || !hasStoredCredential || credMode === 'set'">
-            <div v-if="credKind === 'uuid'" class="nc-cred-gen-row">
-              <DkField
-                v-model="credUuid"
-                :label="t('traffic.egress.drawer.credUuidLabel')"
-                placeholder="00000000-0000-4000-8000-000000000000"
-              />
-              <DkButton variant="tonal" size="sm" icon="sparkles" @click="generateRandomUuid">
-                {{ t('traffic.egress.drawer.generateUuid') }}
-              </DkButton>
+          <DkSelect
+            v-model="via"
+            :label="t('traffic.egress.drawer.viaLabel')"
+            :options="viaOptions"
+          />
+
+          <!-- WIREGUARD SETTINGS SECTION -->
+          <div v-if="isWireguard" class="nc-cred-box">
+            <div class="nc-cred-box__head">
+              <DkText variant="card-title" as="h3">{{ t('traffic.egress.drawer.wgSectionTitle') }}</DkText>
+              <DkBadge tone="info" size="sm">WireGuard</DkBadge>
             </div>
 
-            <DkGrid v-else-if="credKind === 'password'" :cols="2" gap="md">
+            <DkField
+              v-model="wgLocalAddresses"
+              :label="t('traffic.egress.drawer.wgLocalAddressesLabel')"
+              placeholder="172.16.0.2/32, 2606:4700:110::2/128"
+            />
+
+            <DkField
+              v-model="wgPeerPublicKey"
+              :label="t('traffic.egress.drawer.wgPeerPublicKeyLabel')"
+              :placeholder="t('traffic.egress.drawer.wgPeerPublicKeyPlaceholder')"
+            />
+
+            <DkField
+              v-model="wgAllowedIps"
+              :label="t('traffic.egress.drawer.wgAllowedIpsLabel')"
+              placeholder="0.0.0.0/0, ::/0"
+            />
+
+            <DkGrid :cols="3" gap="md">
               <DkField
-                v-model="credUsername"
-                :label="t('traffic.egress.drawer.credUsernameLabel')"
-                :placeholder="t('traffic.egress.drawer.optionalPlaceholder')"
+                v-model="wgMtu"
+                type="number"
+                :label="t('traffic.egress.drawer.wgMtuLabel')"
+                placeholder="1420"
               />
               <DkField
-                v-model="credPassword"
-                type="password"
-                :label="t('traffic.egress.drawer.credPasswordLabel')"
-                :placeholder="t('traffic.egress.drawer.optionalPlaceholder')"
+                v-model="wgReserved"
+                :label="t('traffic.egress.drawer.wgReservedLabel')"
+                placeholder="0, 0, 0"
+              />
+              <DkField
+                v-model="wgKeepAlive"
+                type="number"
+                :label="t('traffic.egress.drawer.wgKeepAliveLabel')"
+                placeholder="25"
               />
             </DkGrid>
 
-            <div v-else-if="credKind === 'wireguard'" class="nc-wg-cred-stack">
-              <div class="nc-cred-gen-row">
+            <div class="nc-switch-inline">
+              <DkSwitch
+                v-model="wgNoKernelTun"
+                :aria-label="t('traffic.egress.drawer.wgNoKernelTunLabel')"
+              />
+              <DkText variant="body">{{ t('traffic.egress.drawer.wgNoKernelTunLabel') }}</DkText>
+            </div>
+          </div>
+
+          <!-- WRITE-ONLY CREDENTIAL SECTION -->
+          <div class="nc-cred-box">
+            <div class="nc-cred-box__head">
+              <DkText variant="card-title" as="h3">{{ t('traffic.egress.drawer.credSectionTitle') }}</DkText>
+              <DkBadge :tone="hasStoredCredential ? 'success' : 'neutral'" size="sm">
+                {{ hasStoredCredential ? t('traffic.egress.credConfigured') : t('traffic.egress.credUnconfigured') }}
+              </DkBadge>
+            </div>
+            <DkText variant="caption" tone="muted">
+              {{ credOptional ? t('traffic.egress.drawer.credOptionalHint') : t('traffic.egress.drawer.credWriteOnlyHint') }}
+            </DkText>
+
+            <DkSegmentedControl
+              v-if="isEditing && hasStoredCredential"
+              :model-value="credMode"
+              name="upstream-cred-mode"
+              hide-label
+              :label="t('traffic.egress.drawer.credSectionTitle')"
+              :options="credModeOptions"
+              @update:model-value="v => { credMode = v as CredMode }"
+            />
+
+            <template v-if="!isEditing || !hasStoredCredential || credMode === 'set'">
+              <div v-if="credKind === 'uuid'" class="nc-cred-gen-row">
                 <DkField
-                  v-model="credWgSecretKey"
+                  v-model="credUuid"
+                  :label="t('traffic.egress.drawer.credUuidLabel')"
+                  placeholder="00000000-0000-4000-8000-000000000000"
+                />
+                <DkButton variant="tonal" size="sm" icon="sparkles" @click="generateRandomUuid">
+                  {{ t('traffic.egress.drawer.generateUuid') }}
+                </DkButton>
+              </div>
+
+              <DkGrid v-else-if="credKind === 'password'" :cols="2" gap="md">
+                <DkField
+                  v-model="credUsername"
+                  :label="t('traffic.egress.drawer.credUsernameLabel')"
+                  :placeholder="t('traffic.egress.drawer.optionalPlaceholder')"
+                />
+                <DkField
+                  v-model="credPassword"
                   type="password"
-                  :label="t('traffic.egress.drawer.credWgSecretKeyLabel')"
-                  :placeholder="t('traffic.egress.drawer.credWgSecretKeyPlaceholder')"
+                  :label="t('traffic.egress.drawer.credPasswordLabel')"
+                  :placeholder="t('traffic.egress.drawer.optionalPlaceholder')"
+                />
+              </DkGrid>
+
+              <div v-else-if="credKind === 'wireguard'" class="nc-wg-cred-stack">
+                <div class="nc-cred-gen-row">
+                  <DkField
+                    v-model="credWgSecretKey"
+                    type="password"
+                    :label="t('traffic.egress.drawer.credWgSecretKeyLabel')"
+                    :placeholder="t('traffic.egress.drawer.credWgSecretKeyPlaceholder')"
+                  />
+                  <DkButton
+                    variant="tonal"
+                    size="sm"
+                    icon="sparkles"
+                    :loading="wgKeygenBusy"
+                    @click="generateWireguardKeypair"
+                  >
+                    {{ t('traffic.egress.drawer.generateWgKey') }}
+                  </DkButton>
+                </div>
+                <DkText v-if="wgGeneratedPublicKey" variant="mono" tone="muted">
+                  {{ t('traffic.egress.drawer.wgDerivedPublicKey', { key: wgGeneratedPublicKey }) }}
+                </DkText>
+                <DkField
+                  v-model="credWgPsk"
+                  type="password"
+                  :label="t('traffic.egress.drawer.credWgPskLabel')"
+                  :placeholder="t('traffic.egress.drawer.optionalPlaceholder')"
+                />
+              </div>
+
+              <div v-else class="nc-cred-gen-row">
+                <DkField
+                  v-model="credSecret"
+                  :type="protocol === 'shadowsocks-2022' ? 'text' : 'password'"
+                  :label="protocol === 'shadowsocks-2022' ? t('traffic.egress.drawer.credSs2022Label') : t('traffic.egress.drawer.credSecretLabel')"
+                  :placeholder="protocol === 'shadowsocks-2022' ? t('traffic.egress.drawer.credSs2022Placeholder') : t('traffic.egress.drawer.credSecretPlaceholder')"
                 />
                 <DkButton
+                  v-if="protocol === 'shadowsocks-2022'"
                   variant="tonal"
                   size="sm"
                   icon="sparkles"
-                  :loading="wgKeygenBusy"
-                  @click="generateWireguardKeypair"
+                  @click="generateSs2022Key"
                 >
-                  {{ t('traffic.egress.drawer.generateWgKey') }}
+                  {{ t('traffic.egress.drawer.generateSs2022') }}
                 </DkButton>
               </div>
-              <DkText v-if="wgGeneratedPublicKey" variant="mono" tone="muted">
-                {{ t('traffic.egress.drawer.wgDerivedPublicKey', { key: wgGeneratedPublicKey }) }}
-              </DkText>
-              <DkField
-                v-model="credWgPsk"
-                type="password"
-                :label="t('traffic.egress.drawer.credWgPskLabel')"
-                :placeholder="t('traffic.egress.drawer.optionalPlaceholder')"
-              />
-            </div>
+            </template>
+          </div>
+        </template>
 
-            <div v-else class="nc-cred-gen-row">
-              <DkField
-                v-model="credSecret"
-                :type="protocol === 'shadowsocks-2022' ? 'text' : 'password'"
-                :label="protocol === 'shadowsocks-2022' ? t('traffic.egress.drawer.credSs2022Label') : t('traffic.egress.drawer.credSecretLabel')"
-                :placeholder="protocol === 'shadowsocks-2022' ? t('traffic.egress.drawer.credSs2022Placeholder') : t('traffic.egress.drawer.credSecretPlaceholder')"
+        <!-- LOAD-BALANCE POOL MODE -->
+        <template v-else>
+          <DkSegmentedControl
+            :model-value="poolStrategy"
+            name="upstream-pool-strategy"
+            :label="t('traffic.egress.drawer.poolStrategyLabel')"
+            :options="poolStrategyOptions"
+            @update:model-value="v => { poolStrategy = v as PoolStrategy }"
+          />
+          <DkBanner
+            tone="info"
+            :title="poolStrategy === 'least-ping' ? t('traffic.egress.drawer.poolLeastPingTitle') : t('traffic.egress.drawer.poolTitle')"
+            :description="poolStrategy === 'least-ping' ? t('traffic.egress.drawer.poolLeastPingDesc') : t('traffic.egress.drawer.poolDesc')"
+          />
+          <div v-if="poolMemberCandidates.length === 0" class="nc-empty-hint">
+            <DkText variant="caption" tone="muted">{{ t('traffic.egress.drawer.poolNoCandidates') }}</DkText>
+          </div>
+          <div v-else class="nc-member-list">
+            <label
+              v-for="item in poolMemberCandidates"
+              :key="item.id"
+              class="nc-member-item"
+            >
+              <DkCheckbox
+                :model-value="members.includes(item.id)"
+                @update:model-value="v => togglePoolMember(item.id, Boolean(v))"
               />
-              <DkButton
-                v-if="protocol === 'shadowsocks-2022'"
-                variant="tonal"
-                size="sm"
-                icon="sparkles"
-                @click="generateSs2022Key"
-              >
-                {{ t('traffic.egress.drawer.generateSs2022') }}
-              </DkButton>
+              <span class="nc-member-item__info">
+                <strong>{{ item.upstream.name }}</strong>
+                <DkText as="span" variant="mono" tone="muted">
+                  {{ item.upstream.protocol }} · {{ item.upstream.address }}:{{ item.upstream.port }}
+                </DkText>
+              </span>
+              <DkBadge :tone="item.upstream.enabled ? 'success' : 'neutral'" size="sm">
+                {{ item.upstream.enabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
+              </DkBadge>
+            </label>
+          </div>
+        </template>
+      </div>
+
+      <!-- TAB 2: TRANSPORT & SECURITY (non-WireGuard single endpoints) -->
+      <div v-if="mode === 'single' && !isWireguard" v-show="activeTab === 'transport'" class="nc-tab-pane">
+        <DkBanner
+          v-if="hadLegacyAllowInsecure"
+          tone="info"
+          :title="t('traffic.egress.drawer.legacyAllowInsecureTitle')"
+          :description="t('traffic.egress.drawer.legacyAllowInsecureDesc')"
+        />
+
+        <DkGrid :cols="2" gap="md">
+          <DkSelect
+            :model-value="streamTransport"
+            :label="t('traffic.egress.drawer.streamTransportLabel')"
+            :options="transportOptions"
+            @update:model-value="v => { streamTransport = v as '' | OutboundTransport }"
+          />
+          <DkSelect
+            :model-value="streamSecurity"
+            :label="t('traffic.egress.drawer.streamSecurityLabel')"
+            :options="securityOptions"
+            @update:model-value="v => { streamSecurity = v as '' | OutboundSecurity }"
+          />
+        </DkGrid>
+
+        <DkGrid v-if="streamTransport !== 'raw'" :cols="2" gap="md">
+          <DkField
+            v-model="streamPath"
+            :label="t('traffic.egress.drawer.streamPathLabel')"
+            placeholder="/ws"
+          />
+          <DkField
+            v-model="streamHost"
+            :label="t('traffic.egress.drawer.streamHostLabel')"
+            placeholder="cdn.example.com"
+          />
+        </DkGrid>
+
+        <DkSelect
+          v-if="supportsRealityAndXhttp && streamTransport === 'xhttp'"
+          :model-value="streamXhttpMode"
+          :label="t('traffic.egress.drawer.streamXhttpModeLabel')"
+          :options="xhttpModeOptions"
+          @update:model-value="v => { streamXhttpMode = v as '' | XhttpMode }"
+        />
+
+        <DkSelect
+          v-if="showFlowField"
+          :model-value="streamFlow"
+          :label="t('traffic.egress.drawer.streamFlowLabel')"
+          :options="flowOptions"
+          @update:model-value="v => { streamFlow = v as '' | VlessFlow }"
+        />
+
+        <template v-if="streamSecurity !== 'none'">
+          <DkGrid :cols="2" gap="md">
+            <DkSelect
+              v-model="streamFingerprint"
+              :label="t('traffic.egress.drawer.streamFingerprintLabel')"
+              :options="fingerprintOptions"
+            />
+            <div class="nc-alpn-field">
+              <DkText variant="caption" tone="muted">{{ t('traffic.egress.drawer.streamAlpnLabel') }}</DkText>
+              <div class="nc-alpn-chips">
+                <DkButton
+                  v-for="alpnOpt in ALPN_PRESETS"
+                  :key="alpnOpt"
+                  :variant="streamAlpnList.includes(alpnOpt) ? 'tonal' : 'text'"
+                  size="sm"
+                  :aria-pressed="streamAlpnList.includes(alpnOpt)"
+                  @click="toggleAlpn(alpnOpt)"
+                >
+                  {{ alpnOpt }}
+                </DkButton>
+              </div>
             </div>
+          </DkGrid>
+
+          <template v-if="supportsRealityAndXhttp && streamSecurity === 'reality'">
+            <DkGrid :cols="2" gap="md">
+              <DkField
+                v-model="streamRealityPublicKey"
+                :label="t('traffic.egress.drawer.streamRealityPbkLabel')"
+                placeholder="REALITY Public Key"
+              />
+              <DkField
+                v-model="streamRealityShortId"
+                :label="t('traffic.egress.drawer.streamRealitySidLabel')"
+                placeholder="01ab23cd"
+              />
+            </DkGrid>
+            <DkGrid :cols="2" gap="md">
+              <DkField
+                v-model="streamRealitySpiderX"
+                :label="t('traffic.egress.drawer.streamRealitySpxLabel')"
+                placeholder="/"
+              />
+              <DkField
+                v-model="streamRealityMldsa65Verify"
+                :label="t('traffic.egress.drawer.streamRealityPqvLabel')"
+                :placeholder="t('traffic.egress.drawer.streamRealityPqvPlaceholder')"
+              />
+            </DkGrid>
+          </template>
+
+          <DkGrid :cols="2" gap="md">
+            <DkField
+              v-model="streamPinnedCertSha256"
+              :label="t('traffic.egress.drawer.streamPinnedCertLabel')"
+              :placeholder="t('traffic.egress.drawer.streamPinnedCertPlaceholder')"
+            />
+            <DkField
+              v-model="streamVerifyCertByName"
+              :label="t('traffic.egress.drawer.streamVerifyCertNameLabel')"
+              :placeholder="t('traffic.egress.drawer.streamVerifyCertNamePlaceholder')"
+            />
+          </DkGrid>
+        </template>
+      </div>
+
+      <!-- TAB 3: ADVANCED (MUX & SOCKOPT) -->
+      <div v-if="mode === 'single'" v-show="activeTab === 'advanced'" class="nc-tab-pane">
+        <div v-if="supportsMultiplex" class="nc-cred-box">
+          <div class="nc-cred-box__head">
+            <DkText variant="card-title" as="h3">{{ t('traffic.egress.drawer.muxSectionTitle') }}</DkText>
+            <DkSwitch
+              v-model="muxEnabled"
+              :aria-label="t('traffic.egress.drawer.muxEnabledLabel')"
+            />
+          </div>
+          <DkText variant="caption" tone="muted">
+            {{ t('traffic.egress.drawer.muxSectionHint') }}
+          </DkText>
+
+          <template v-if="muxEnabled">
+            <DkBanner
+              v-if="isVisionFlow"
+              tone="info"
+              :title="t('traffic.egress.drawer.muxVisionLockTitle')"
+              :description="t('traffic.egress.drawer.muxVisionLockDesc')"
+            />
+            <DkGrid :cols="3" gap="md">
+              <DkField
+                v-model="muxConcurrency"
+                type="number"
+                :disabled="isVisionFlow"
+                :label="t('traffic.egress.drawer.muxConcurrencyLabel')"
+                placeholder="8"
+              />
+              <DkField
+                v-model="muxXudpConcurrency"
+                type="number"
+                :label="t('traffic.egress.drawer.muxXudpConcurrencyLabel')"
+                placeholder="16"
+              />
+              <DkSelect
+                :model-value="muxXudpProxyUdp443"
+                :label="t('traffic.egress.drawer.muxXudpProxyUdp443Label')"
+                :options="xudpProxyUdp443Options"
+                @update:model-value="v => { muxXudpProxyUdp443 = v as '' | XudpProxyUdp443 }"
+              />
+            </DkGrid>
           </template>
         </div>
-      </template>
 
-      <!-- LOAD-BALANCE POOL MODE -->
-      <template v-else>
-        <DkSegmentedControl
-          :model-value="poolStrategy"
-          name="upstream-pool-strategy"
-          :label="t('traffic.egress.drawer.poolStrategyLabel')"
-          :options="poolStrategyOptions"
-          @update:model-value="v => { poolStrategy = v as PoolStrategy }"
-        />
-        <DkBanner
-          tone="info"
-          :title="poolStrategy === 'least-ping' ? t('traffic.egress.drawer.poolLeastPingTitle') : t('traffic.egress.drawer.poolTitle')"
-          :description="poolStrategy === 'least-ping' ? t('traffic.egress.drawer.poolLeastPingDesc') : t('traffic.egress.drawer.poolDesc')"
-        />
-        <div v-if="poolMemberCandidates.length === 0" class="nc-empty-hint">
-          <DkText variant="caption" tone="muted">{{ t('traffic.egress.drawer.poolNoCandidates') }}</DkText>
-        </div>
-        <div v-else class="nc-member-list">
-          <label
-            v-for="item in poolMemberCandidates"
-            :key="item.id"
-            class="nc-member-item"
-          >
-            <DkCheckbox
-              :model-value="members.includes(item.id)"
-              @update:model-value="v => togglePoolMember(item.id, Boolean(v))"
+        <div class="nc-cred-box">
+          <div class="nc-cred-box__head">
+            <DkText variant="card-title" as="h3">{{ t('traffic.egress.drawer.sockoptSectionTitle') }}</DkText>
+          </div>
+          <DkText variant="caption" tone="muted">
+            {{ t('traffic.egress.drawer.sockoptSectionHint') }}
+          </DkText>
+          <div class="nc-drawer-row-between">
+            <div class="nc-switch-inline">
+              <DkSwitch
+                v-model="sockoptTcpFastOpen"
+                :aria-label="t('traffic.egress.drawer.sockoptTfoLabel')"
+              />
+              <DkText variant="body">{{ t('traffic.egress.drawer.sockoptTfoLabel') }}</DkText>
+            </div>
+            <div class="nc-switch-inline">
+              <DkSwitch
+                v-model="sockoptTcpMptcp"
+                :aria-label="t('traffic.egress.drawer.sockoptMptcpLabel')"
+              />
+              <DkText variant="body">{{ t('traffic.egress.drawer.sockoptMptcpLabel') }}</DkText>
+            </div>
+          </div>
+          <DkGrid :cols="2" gap="md">
+            <DkField
+              v-model="sockoptMark"
+              type="number"
+              :label="t('traffic.egress.drawer.sockoptMarkLabel')"
+              placeholder="255"
             />
-            <span class="nc-member-item__info">
-              <strong>{{ item.upstream.name }}</strong>
-              <DkText as="span" variant="mono" tone="muted">
-                {{ item.upstream.protocol }} · {{ item.upstream.address }}:{{ item.upstream.port }}
-              </DkText>
-            </span>
-            <DkBadge :tone="item.upstream.enabled ? 'success' : 'neutral'" size="sm">
-              {{ item.upstream.enabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
-            </DkBadge>
-          </label>
+            <DkSelect
+              v-model="sockoptTcpCongestion"
+              :label="t('traffic.egress.drawer.sockoptCongestionLabel')"
+              :options="congestionOptions"
+            />
+          </DkGrid>
         </div>
-      </template>
+      </div>
 
       <!-- DRY RUN PREVIEW -->
       <div v-if="dryRunResult" class="nc-dry-run-box">
@@ -1548,6 +1579,25 @@ async function handleCommit() {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.nc-tab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.nc-alpn-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nc-alpn-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .nc-drawer-row-between {

@@ -236,6 +236,39 @@ function toggleProtocol(proto: string, checked: boolean) {
   }
 }
 
+const DOMAIN_MATCHER_PRESETS = [
+  'geosite:cn',
+  'geosite:category-ads-all',
+  'geosite:openai',
+] as const
+
+const IP_MATCHER_PRESETS = [
+  'geoip:cn',
+  'geoip:private',
+] as const
+
+function hasListToken(raw: string, token: string): boolean {
+  return parseList(raw).includes(token)
+}
+
+function toggleDomainPreset(token: string) {
+  const list = parseList(domainsText.value)
+  if (list.includes(token)) {
+    domainsText.value = list.filter(item => item !== token).join('\n')
+  } else {
+    domainsText.value = [...list, token].join('\n')
+  }
+}
+
+function toggleIpPreset(token: string) {
+  const list = parseList(ipsText.value)
+  if (list.includes(token)) {
+    ipsText.value = list.filter(item => item !== token).join('\n')
+  } else {
+    ipsText.value = [...list, token].join('\n')
+  }
+}
+
 function parseList(raw: string): string[] {
   return raw
     .split(/[\n,]+/)
@@ -398,21 +431,49 @@ async function handleCommit() {
         </div>
       </div>
 
-      <DkField
-        v-model="domainsText"
-        type="textarea"
-        :rows="3"
-        :label="t('traffic.routing.drawer.domainsLabel')"
-        :placeholder="t('traffic.routing.drawer.domainsPlaceholder')"
-      />
+      <div class="nc-preset-field">
+        <DkField
+          v-model="domainsText"
+          type="textarea"
+          :rows="3"
+          :label="t('traffic.routing.drawer.domainsLabel')"
+          :placeholder="t('traffic.routing.drawer.domainsPlaceholder')"
+        />
+        <div class="nc-preset-chips">
+          <DkText as="span" variant="caption" tone="muted">{{ t('traffic.routing.drawer.quickPresetsLabel') }}</DkText>
+          <DkButton
+            v-for="preset in DOMAIN_MATCHER_PRESETS"
+            :key="preset"
+            :variant="hasListToken(domainsText, preset) ? 'tonal' : 'text'"
+            size="sm"
+            @click="toggleDomainPreset(preset)"
+          >
+            {{ preset }}
+          </DkButton>
+        </div>
+      </div>
 
-      <DkField
-        v-model="ipsText"
-        type="textarea"
-        :rows="3"
-        :label="t('traffic.routing.drawer.ipsLabel')"
-        :placeholder="t('traffic.routing.drawer.ipsPlaceholder')"
-      />
+      <div class="nc-preset-field">
+        <DkField
+          v-model="ipsText"
+          type="textarea"
+          :rows="3"
+          :label="t('traffic.routing.drawer.ipsLabel')"
+          :placeholder="t('traffic.routing.drawer.ipsPlaceholder')"
+        />
+        <div class="nc-preset-chips">
+          <DkText as="span" variant="caption" tone="muted">{{ t('traffic.routing.drawer.quickPresetsLabel') }}</DkText>
+          <DkButton
+            v-for="preset in IP_MATCHER_PRESETS"
+            :key="preset"
+            :variant="hasListToken(ipsText, preset) ? 'tonal' : 'text'"
+            size="sm"
+            @click="toggleIpPreset(preset)"
+          >
+            {{ preset }}
+          </DkButton>
+        </div>
+      </div>
 
       <DkGrid :cols="2" gap="md">
         <DkField
@@ -525,6 +586,19 @@ async function handleCommit() {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.nc-preset-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nc-preset-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
 }
 
 .nc-drawer-row-between {

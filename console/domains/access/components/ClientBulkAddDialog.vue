@@ -496,6 +496,16 @@ function onDownloadReceiptJson() {
       />
 
       <DkSection :title="t('access.clients.groupsLabel')">
+        <template v-if="availableGroups.length" #actions>
+          <div class="nc-checklist-actions">
+            <DkButton variant="text" size="sm" @click="selectedGroups = availableGroups.map(e => e.id)">
+              {{ t('access.common.selectAll') }}
+            </DkButton>
+            <DkButton variant="text" size="sm" :disabled="selectedGroups.length === 0" @click="selectedGroups = []">
+              {{ t('access.common.clearAll') }}
+            </DkButton>
+          </div>
+        </template>
         <div v-if="availableGroups.length" class="nc-check-grid">
           <DkCheckbox
             v-for="entry in availableGroups"
@@ -509,6 +519,16 @@ function onDownloadReceiptJson() {
       </DkSection>
 
       <DkSection :title="t('access.clients.editor.inboundsLabel')">
+        <template v-if="availableInbounds.length" #actions>
+          <div class="nc-checklist-actions">
+            <DkButton variant="text" size="sm" @click="selectedInbounds = availableInbounds.map(e => e.id)">
+              {{ t('access.common.selectAll') }}
+            </DkButton>
+            <DkButton variant="text" size="sm" :disabled="selectedInbounds.length === 0" @click="selectedInbounds = []">
+              {{ t('access.common.clearAll') }}
+            </DkButton>
+          </div>
+        </template>
         <div v-if="availableInbounds.length" class="nc-check-grid">
           <DkCheckbox
             v-for="entry in availableInbounds"
@@ -562,6 +582,12 @@ function onDownloadReceiptJson() {
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 12px;
   align-items: start;
+}
+
+.nc-checklist-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .nc-check-grid {

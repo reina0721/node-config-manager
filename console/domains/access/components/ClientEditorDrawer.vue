@@ -9,14 +9,13 @@ import {
   DkCopyable,
   DkDrawer,
   DkField,
+  DkIcon,
   DkIconButton,
   DkSection,
-  DkSegmentedControl,
   DkSelect,
   DkSwitch,
   DkTabs,
   useToast,
-  type DkSegmentOption,
   type DkSelectOption,
   type DkTabItem,
 } from '~/ui'
@@ -111,10 +110,44 @@ const tabs = computed<DkTabItem[]>(() => [
   { id: 'links', label: t('access.clients.editor.tabLinks'), icon: 'link' },
 ])
 
-const authModeOptions = computed<DkSegmentOption[]>(() => [
-  { value: 'direct', label: t('access.clients.editor.authModeDirect') },
-  { value: 'device_claim', label: t('access.clients.editor.authModeDeviceClaim') },
+const quotaPresets = computed<Array<{ label: string; value: string }>>(() => [
+  { label: t('access.clients.editor.presetUnlimited'), value: '' },
+  { label: '100 GB', value: '100' },
+  { label: '500 GB', value: '500' },
+  { label: '1 TB', value: '1024' },
 ])
+
+const expiryPresets = computed<Array<{ label: string; days: number | null }>>(() => [
+  { label: t('access.clients.editor.presetNeverExpire'), days: null },
+  { label: t('access.clients.editor.presetPlus30d'), days: 30 },
+  { label: t('access.clients.editor.presetPlus90d'), days: 90 },
+  { label: t('access.clients.editor.presetPlus1y'), days: 365 },
+])
+
+function applyExpiryPreset(days: number | null) {
+  if (days === null) {
+    expiresDate.value = ''
+    return
+  }
+  const targetSec = Math.floor(Date.now() / 1000) + days * 86_400
+  expiresDate.value = unixToDateInput(targetSec)
+}
+
+function selectAllInbounds() {
+  selectedInbounds.value = props.availableInbounds.map(entry => entry.id)
+}
+
+function clearAllInbounds() {
+  selectedInbounds.value = []
+}
+
+function selectAllGroups() {
+  selectedGroups.value = props.availableGroups.map(entry => entry.id)
+}
+
+function clearAllGroups() {
+  selectedGroups.value = []
+}
 
 const resetCycleOptions = computed<DkSelectOption[]>(() => [
   { value: 'none', label: t('access.clients.editor.resetCycleNone') },
@@ -392,22 +425,12 @@ function onSubmit() {
 
       <!-- TAB 1: BASIC -->
       <div v-show="activeTab === 'basic'" class="nc-tab-pane">
-        <div class="nc-grid-2">
-          <DkField
-            v-model="username"
-            :label="t('access.clients.usernameLabel')"
-            placeholder="alice"
-            required
-          />
-          <div class="nc-auth-mode-wrap">
-            <DkSegmentedControl
-              :model-value="authMode"
-              :label="t('access.clients.editor.authModeLabel')"
-              :options="authModeOptions"
-              @update:model-value="v => { authMode = v as ProxyAuthMode }"
-            />
-          </div>
-        </div>
+        <DkField
+          v-model="username"
+          :label="t('access.clients.usernameLabel')"
+          placeholder="alice"
+          required
+        />
 
         <DkSwitch
           v-if="isEdit"
@@ -418,19 +441,46 @@ function onSubmit() {
         />
 
         <div class="nc-grid-2">
-          <DkField
-            v-model="quotaGb"
-            type="number"
-            :label="t('access.clients.quotaGbLabel')"
-            :placeholder="t('access.clients.quotaUnlimitedPlaceholder')"
-            :supporting-text="t('access.clients.quotaGbHint')"
-          />
-          <DkField
-            v-model="expiresDate"
-            type="date"
-            :label="t('access.clients.expiresAtLabel')"
-            :supporting-text="t('access.clients.expiresAtHint')"
-          />
+          <div class="nc-preset-field">
+            <DkField
+              v-model="quotaGb"
+              type="number"
+              :label="t('access.clients.quotaGbLabel')"
+              :placeholder="t('access.clients.quotaUnlimitedPlaceholder')"
+              :supporting-text="t('access.clients.quotaGbHint')"
+            />
+            <div class="nc-preset-chips">
+              <DkButton
+                v-for="preset in quotaPresets"
+                :key="preset.label"
+                :variant="quotaGb === preset.value ? 'tonal' : 'text'"
+                size="sm"
+                @click="quotaGb = preset.value"
+              >
+                {{ preset.label }}
+              </DkButton>
+            </div>
+          </div>
+
+          <div class="nc-preset-field">
+            <DkField
+              v-model="expiresDate"
+              type="date"
+              :label="t('access.clients.expiresAtLabel')"
+              :supporting-text="t('access.clients.expiresAtHint')"
+            />
+            <div class="nc-preset-chips">
+              <DkButton
+                v-for="preset in expiryPresets"
+                :key="preset.label"
+                :variant="preset.days === null && !expiresDate ? 'tonal' : 'text'"
+                size="sm"
+                @click="applyExpiryPreset(preset.days)"
+              >
+                {{ preset.label }}
+              </DkButton>
+            </div>
+          </div>
         </div>
 
         <div class="nc-grid-2">
@@ -455,47 +505,20 @@ function onSubmit() {
           :description="t('access.clients.editor.startAfterFirstUseDesc')"
         />
 
-        <template v-if="authMode === 'device_claim'">
-          <DkSection :title="t('access.clients.editor.deviceClaimSection')">
-            <div class="nc-grid-2">
-              <DkField
-                v-model="deviceLimit"
-                type="number"
-                :label="t('access.clients.deviceLimitLabel')"
-              />
-              <DkField
-                v-if="!isEdit"
-                v-model="portalPassword"
-                type="password"
-                :label="t('access.clients.passwordLabel')"
-                :placeholder="t('access.clients.passwordPlaceholder')"
-                required
-              />
-            </div>
-            <div v-if="isEdit" class="nc-cred-row">
-              <DkField
-                v-model="resetPortalPassword"
-                type="password"
-                class="nc-cred-row__field"
-                :label="t('access.clients.editor.resetPortalPasswordLabel')"
-                :placeholder="t('access.clients.passwordPlaceholder')"
-                :supporting-text="t('access.clients.editor.resetPortalPasswordHint')"
-              />
-              <DkButton
-                variant="tonal"
-                size="sm"
-                icon="key"
-                :loading="resettingPortalPassword"
-                :disabled="busy || resettingPortalPassword || resetPortalPassword.length < 6"
-                @click="onResetPortalPassword"
-              >
-                {{ t('access.clients.editor.resetPortalPasswordAction') }}
+        <DkSection :title="t('access.clients.editor.inboundsLabel')">
+          <template v-if="availableInbounds.length" #actions>
+            <div class="nc-checklist-actions">
+              <DkButton variant="text" size="sm" @click="selectAllInbounds">
+                {{ t('access.common.selectAll') }}
+              </DkButton>
+              <DkButton variant="text" size="sm" :disabled="selectedInbounds.length === 0" @click="clearAllInbounds">
+                {{ t('access.common.clearAll') }}
               </DkButton>
             </div>
-          </DkSection>
-        </template>
-
-        <DkSection :title="t('access.clients.editor.inboundsLabel')">
+          </template>
+          <p v-if="availableInbounds.length && selectedInbounds.length === 0" class="nc-inline-hint">
+            {{ t('access.clients.editor.inboundsAllAllowedHint') }}
+          </p>
           <div v-if="availableInbounds.length" class="nc-check-grid">
             <DkCheckbox
               v-for="entry in availableInbounds"
@@ -509,6 +532,19 @@ function onSubmit() {
         </DkSection>
 
         <DkSection :title="t('access.clients.groupsLabel')">
+          <template v-if="availableGroups.length" #actions>
+            <div class="nc-checklist-actions">
+              <DkButton variant="text" size="sm" @click="selectAllGroups">
+                {{ t('access.common.selectAll') }}
+              </DkButton>
+              <DkButton variant="text" size="sm" :disabled="selectedGroups.length === 0" @click="clearAllGroups">
+                {{ t('access.common.clearAll') }}
+              </DkButton>
+            </div>
+          </template>
+          <p v-if="availableGroups.length && selectedGroups.length === 0" class="nc-inline-hint">
+            {{ t('access.clients.editor.groupsAllAllowedHint') }}
+          </p>
           <div v-if="availableGroups.length" class="nc-check-grid">
             <DkCheckbox
               v-for="entry in availableGroups"
@@ -520,6 +556,69 @@ function onSubmit() {
           </div>
           <p v-else class="nc-muted">{{ t('access.clients.groupsEmptyHint') }}</p>
         </DkSection>
+
+        <details class="nc-legacy-portal-disclosure" :open="authMode === 'device_claim'">
+          <summary class="nc-legacy-portal-disclosure__summary">
+            <span class="nc-legacy-portal-disclosure__title">
+              {{ t('access.clients.editor.deviceClaimSection') }}
+            </span>
+            <div class="nc-legacy-portal-disclosure__meta">
+              <DkBadge :tone="authMode === 'device_claim' ? 'info' : 'neutral'" size="sm">
+                {{ authMode === 'device_claim'
+                  ? t('access.clients.editor.authModeDeviceClaim')
+                  : t('access.clients.editor.authModeDirect') }}
+              </DkBadge>
+              <DkIcon name="chevron-down" :size="14" class="nc-legacy-portal-disclosure__chevron" />
+            </div>
+          </summary>
+          <div class="nc-legacy-portal-disclosure__body">
+            <DkSwitch
+              :model-value="authMode === 'device_claim'"
+              justify="between"
+              :label="t('access.clients.editor.enableDeviceClaimLabel')"
+              :description="t('access.clients.editor.enableDeviceClaimDesc')"
+              @update:model-value="v => { authMode = v ? 'device_claim' : 'direct' }"
+            />
+
+            <template v-if="authMode === 'device_claim'">
+              <div class="nc-grid-2">
+                <DkField
+                  v-model="deviceLimit"
+                  type="number"
+                  :label="t('access.clients.deviceLimitLabel')"
+                />
+                <DkField
+                  v-if="!isEdit"
+                  v-model="portalPassword"
+                  type="password"
+                  :label="t('access.clients.passwordLabel')"
+                  :placeholder="t('access.clients.passwordPlaceholder')"
+                  required
+                />
+              </div>
+              <div v-if="isEdit" class="nc-cred-row">
+                <DkField
+                  v-model="resetPortalPassword"
+                  type="password"
+                  class="nc-cred-row__field"
+                  :label="t('access.clients.editor.resetPortalPasswordLabel')"
+                  :placeholder="t('access.clients.passwordPlaceholder')"
+                  :supporting-text="t('access.clients.editor.resetPortalPasswordHint')"
+                />
+                <DkButton
+                  variant="tonal"
+                  size="sm"
+                  icon="key"
+                  :loading="resettingPortalPassword"
+                  :disabled="busy || resettingPortalPassword || resetPortalPassword.length < 6"
+                  @click="onResetPortalPassword"
+                >
+                  {{ t('access.clients.editor.resetPortalPasswordAction') }}
+                </DkButton>
+              </div>
+            </template>
+          </div>
+        </details>
       </div>
 
       <!-- TAB 2: CREDENTIALS -->
@@ -633,10 +732,79 @@ function onSubmit() {
   align-items: start;
 }
 
-.nc-auth-mode-wrap {
+.nc-preset-field {
   display: flex;
   flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.nc-preset-chips {
+  display: flex;
+  flex-wrap: wrap;
   gap: 4px;
+}
+
+.nc-checklist-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.nc-inline-hint {
+  margin: 0 0 8px;
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.nc-legacy-portal-disclosure {
+  border-radius: var(--dk-radius-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.nc-legacy-portal-disclosure__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.nc-legacy-portal-disclosure__summary::-webkit-details-marker {
+  display: none;
+}
+
+.nc-legacy-portal-disclosure__title {
+  font-size: var(--dk-text-xs);
+  font-weight: var(--dk-weight-semibold);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.nc-legacy-portal-disclosure__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nc-legacy-portal-disclosure__chevron {
+  color: var(--md-sys-color-on-surface-variant);
+  transition: transform 0.16s ease;
+}
+
+.nc-legacy-portal-disclosure[open] .nc-legacy-portal-disclosure__chevron {
+  transform: rotate(180deg);
+}
+
+.nc-legacy-portal-disclosure__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .nc-check-grid {

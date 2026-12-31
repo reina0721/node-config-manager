@@ -29,7 +29,7 @@ import {
   type DkSelectOption,
   type DkTableColumn,
 } from '~/ui'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   fetchDeviceLinks,
@@ -292,16 +292,39 @@ const parsedImportState = computed<{
   }
 })
 
-// Non-occluding column widths with clean horizontal scroll at 1015px–1440px
-const columns = computed<DkTableColumn<ClientTableRow>[]>(() => [
-  { key: 'enabled', label: t('access.clients.colEnabled'), width: '58px', align: 'center' },
-  { key: 'account', label: t('access.clients.colAccount'), minWidth: '150px' },
-  { key: 'status', label: t('access.clients.colStatus'), width: '88px' },
-  { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '164px' },
-  { key: 'expiry', label: t('access.clients.colExpiry'), width: '92px' },
-  { key: 'devices', label: t('access.clients.colDevices'), width: '124px' },
-  { key: 'actions', label: t('access.clients.colActions'), width: '176px', align: 'right', sticky: 'none' },
-])
+// Responsive column fit: hide secondary `devices` column on narrow desktop (<=1180px)
+// and pin `actions` sticky-right so `启用` and `操作` are never clipped at 1015px–1440px.
+const isCompactViewport = ref(
+  typeof window !== 'undefined' ? window.matchMedia('(max-width: 1180px)').matches : false,
+)
+let compactMql: MediaQueryList | null = null
+function onCompactMediaChange(ev: MediaQueryListEvent) {
+  isCompactViewport.value = ev.matches
+}
+onMounted(() => {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+  compactMql = window.matchMedia('(max-width: 1180px)')
+  isCompactViewport.value = compactMql.matches
+  compactMql.addEventListener('change', onCompactMediaChange)
+})
+onBeforeUnmount(() => {
+  compactMql?.removeEventListener('change', onCompactMediaChange)
+})
+
+const columns = computed<DkTableColumn<ClientTableRow>[]>(() => {
+  const cols: DkTableColumn<ClientTableRow>[] = [
+    { key: 'enabled', label: t('access.clients.colEnabled'), width: '52px', align: 'center' },
+    { key: 'account', label: t('access.clients.colAccount'), minWidth: '136px' },
+    { key: 'status', label: t('access.clients.colStatus'), width: '76px' },
+    { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '148px' },
+    { key: 'expiry', label: t('access.clients.colExpiry'), width: '84px' },
+  ]
+  if (!isCompactViewport.value) {
+    cols.push({ key: 'devices', label: t('access.clients.colDevices'), width: '104px' })
+  }
+  cols.push({ key: 'actions', label: t('access.clients.colActions'), width: '148px', align: 'right', sticky: 'right' })
+  return cols
+})
 
 const hasActiveClients = computed(() =>
   accounts.value.length > 0 || devices.value.some(d => d.active),

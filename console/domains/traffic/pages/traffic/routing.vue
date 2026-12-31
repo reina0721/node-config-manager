@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { reportApiErrorToast } from '~/platform/data'
+import { useQueryClient } from '@tanstack/vue-query'
+import { reportApiErrorToast, useJobTracker, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -30,8 +31,12 @@ import {
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
+  applyTrafficNodeConfig,
+  fetchTrafficNodeConfig,
   matchRoute,
+  previewTrafficNodeConfig,
   type CatalogueEdit,
+  type ConfigResponse,
   type Network,
   type RoutingMatchResponse,
   type Rule,
@@ -54,10 +59,95 @@ const SUPPORTED_SNIFF_PROTOCOLS = new Set(['bittorrent', 'http', 'tls', 'quic'])
 const { t } = useConsoleI18n()
 const toast = useToast()
 const router = useRouter()
+const queryClient = useQueryClient()
+const jobTracker = useJobTracker()
 const { overviewQuery, overview, committing, runDryRun, commitEdits } = useTrafficCatalogue()
 
 type RoutingTab = 'basic' | 'rules' | 'tester'
-const activeTab = ref<RoutingTab>('basic')
+const activeTab = ref<RoutingTab>('rules')
+
+// Xray global routing domainStrategy & domainMatcher (loaded from /config)
+const nodeConfigQuery = useScopedQuery({
+  queryKey: ['nodectl', 'config'],
+  queryFn: fetchTrafficNodeConfig,
+})
+type XrayRuntimeConfig = NonNullable<ConfigResponse['config']['xray']>
+type XrayDomainStrategy = XrayRuntimeConfig['domain_strategy']
+type XrayDomainMatcher = XrayRuntimeConfig['domain_matcher']
+
+const domainStrategy = ref<XrayDomainStrategy>('IPIfNonMatch')
+const domainMatcher = ref<XrayDomainMatcher>('hybrid')
+const savingStrategy = ref(false)
+
+watch(
+  () => nodeConfigQuery.data.value?.config.xray,
+  (xray) => {
+    if (!xray) return
+    domainStrategy.value = xray.domain_strategy ?? 'IPIfNonMatch'
+    domainMatcher.value = xray.domain_matcher ?? 'hybrid'
+  },
+  { immediate: true },
+)
+
+const strategyDirty = computed(() => {
+  const xray = nodeConfigQuery.data.value?.config.xray
+  if (!xray) return false
+  return domainStrategy.value !== xray.domain_strategy || domainMatcher.value !== xray.domain_matcher
+})
+
+const domainStrategyOptions = computed<DkSelectOption[]>(() => [
+  { value: 'AsIs', label: 'AsIs' },
+  { value: 'IPIfNonMatch', label: 'IPIfNonMatch' },
+  { value: 'IPOnDemand', label: 'IPOnDemand' },
+])
+
+const domainMatcherOptions = computed<DkSelectOption[]>(() => [
+  { value: 'hybrid', label: 'hybrid' },
+  { value: 'linear', label: 'linear' },
+])
+
+async function saveRoutingStrategy() {
+  const current = nodeConfigQuery.data.value?.config
+  if (!current) return
+  savingStrategy.value = true
+  try {
+    const nextConfig: ConfigResponse['config'] = JSON.parse(JSON.stringify(current)) as ConfigResponse['config']
+    nextConfig.xray = {
+      dns: nextConfig.xray?.dns ?? null,
+      fakedns: nextConfig.xray?.fakedns ?? null,
+      log: nextConfig.xray?.log ?? null,
+      log_level: nextConfig.xray?.log_level ?? 'warning',
+      observatory: nextConfig.xray?.observatory ?? null,
+      policy: nextConfig.xray?.policy ?? null,
+      stats_enabled: nextConfig.xray?.stats_enabled ?? true,
+      domain_strategy: domainStrategy.value,
+      domain_matcher: domainMatcher.value,
+    }
+    const preview = await previewTrafficNodeConfig({ config: nextConfig })
+    const task = await applyTrafficNodeConfig({
+      plan: preview.plan,
+      confirm: preview.plan,
+    })
+    const status = await jobTracker.pollJob(task.job, 1000, 180)
+    if (status.ok === false) {
+      const failedStep = status.steps?.find(s => s.status === 'failed')?.detail
+      toast.error(
+        t('traffic.common.commitFailed'),
+        failedStep || status.message || status.error || undefined,
+      )
+      return
+    }
+    toast.success(t('traffic.routing.strategySavedToast'))
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['nodectl', 'config'] }),
+      queryClient.invalidateQueries({ queryKey: ['nodectl', 'catalogue'] }),
+    ])
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    savingStrategy.value = false
+  }
+}
 
 const routingTabs = computed<DkTabItem[]>(() => [
   { id: 'basic', label: t('traffic.routing.tabBasic'), icon: 'sliders' },
@@ -680,6 +770,40 @@ async function simulateFromRule(row: RuleRow) {
         </div>
 
         <DkSettingGroup
+          icon="sliders"
+          :title="t('traffic.routing.strategySectionTitle')"
+          :description="t('traffic.routing.strategySectionDesc')"
+        >
+          <template v-if="strategyDirty" #actions>
+            <DkButton
+              variant="filled"
+              size="sm"
+              icon="check"
+              :loading="savingStrategy"
+              @click="saveRoutingStrategy"
+            >
+              {{ t('traffic.common.saveAndApply') }}
+            </DkButton>
+          </template>
+          <DkGrid :cols="2" gap="md">
+            <DkSelect
+              :model-value="domainStrategy"
+              :label="t('traffic.routing.domainStrategyLabel')"
+              :options="domainStrategyOptions"
+              :disabled="savingStrategy || !nodeConfigQuery.data.value"
+              @update:model-value="v => { domainStrategy = v as XrayDomainStrategy }"
+            />
+            <DkSelect
+              :model-value="domainMatcher"
+              :label="t('traffic.routing.domainMatcherLabel')"
+              :options="domainMatcherOptions"
+              :disabled="savingStrategy || !nodeConfigQuery.data.value"
+              @update:model-value="v => { domainMatcher = v as XrayDomainMatcher }"
+            />
+          </DkGrid>
+        </DkSettingGroup>
+
+        <DkSettingGroup
           icon="shield"
           :title="t('traffic.routing.quickPresetsTitle')"
           :description="t('traffic.routing.quickPresetsDesc')"
@@ -755,9 +879,6 @@ async function simulateFromRule(row: RuleRow) {
               @click="exportRulesJson"
             >
               {{ t('traffic.routing.exportJsonAction') }}
-            </DkButton>
-            <DkButton variant="filled" size="sm" icon="plus" @click="openCreate">
-              {{ t('traffic.routing.addRule') }}
             </DkButton>
           </div>
         </template>

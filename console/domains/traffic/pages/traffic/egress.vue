@@ -507,12 +507,6 @@ function openWarpDrawer(mode: WarpDrawerMode) {
         :title="t('traffic.egress.managedTitle')"
         :description="t('traffic.egress.managedDesc')"
       >
-        <template #actions>
-          <DkButton variant="filled" size="sm" icon="plus" @click="openCreate">
-            {{ t('traffic.egress.addOutbound') }}
-          </DkButton>
-        </template>
-
         <DkDataTable
           :rows="upstreamRows"
           :columns="columns"

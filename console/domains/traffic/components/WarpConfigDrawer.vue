@@ -8,6 +8,7 @@ import {
   DkButton,
   DkDrawer,
   DkField,
+  DkIcon,
   DkSettingGroup,
   DkSettingRow,
   DkSpinner,
@@ -213,12 +214,20 @@ async function onSaveAndApply() {
             :aria-label="t('traffic.egress.warpDrawer.takeOverRouteLabel')"
           />
         </DkSettingRow>
-        <DkSettingRow :title="t('traffic.egress.warpDrawer.configFileLabel')">
-          <div class="nc-readonly-row">
-            <DkField :model-value="draft.warp.config_file" readonly disabled />
-            <DkBadge tone="neutral" size="sm">{{ t('traffic.egress.warpDrawer.readOnlyBadge') }}</DkBadge>
+        <details class="nc-warp-advanced">
+          <summary class="nc-warp-advanced__summary">
+            <span>{{ t('traffic.egress.warpDrawer.advancedNetworkTitle') }}</span>
+            <DkIcon name="chevron-down" :size="14" class="nc-warp-advanced__chevron" />
+          </summary>
+          <div class="nc-warp-advanced__body">
+            <DkSettingRow :title="t('traffic.egress.warpDrawer.configFileLabel')">
+              <div class="nc-readonly-row">
+                <DkField :model-value="draft.warp.config_file" readonly disabled />
+                <DkBadge tone="neutral" size="sm">{{ t('traffic.egress.warpDrawer.readOnlyBadge') }}</DkBadge>
+              </div>
+            </DkSettingRow>
           </div>
-        </DkSettingRow>
+        </details>
       </DkSettingGroup>
 
       <DkSettingGroup
@@ -237,44 +246,50 @@ async function onSaveAndApply() {
           />
         </DkSettingRow>
 
-        <template v-if="draft.cn_warp?.enabled">
-          <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpIfaceLabel')">
-            <DkField v-model="draft.cn_warp.interface" />
-          </DkSettingRow>
-          <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpTableLabel')">
-            <DkField
-              :model-value="String(draft.cn_warp.routing_table)"
-              type="number"
-              @update:model-value="v => { const n = Number(v); if (draft?.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.routing_table = n }"
-            />
-          </DkSettingRow>
-          <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpPriorityLabel')">
-            <DkField
-              :model-value="String(draft.cn_warp.rule_priority)"
-              type="number"
-              @update:model-value="v => { const n = Number(v); if (draft?.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.rule_priority = n }"
-            />
-          </DkSettingRow>
-          <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpMarkLabel')">
-            <DkField
-              :model-value="String(draft.cn_warp.socket_mark)"
-              type="number"
-              @update:model-value="v => { const n = Number(v); if (draft?.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.socket_mark = n }"
-            />
-          </DkSettingRow>
-          <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpConfigFileLabel')">
-            <div class="nc-readonly-row">
-              <DkField :model-value="draft.cn_warp.config_file" readonly disabled />
-              <DkBadge tone="neutral" size="sm">{{ t('traffic.egress.warpDrawer.readOnlyBadge') }}</DkBadge>
-            </div>
-          </DkSettingRow>
-          <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpGeodataLabel')">
-            <div class="nc-readonly-row">
-              <DkField :model-value="draft.cn_warp.geodata_dir" readonly disabled />
-              <DkBadge tone="neutral" size="sm">{{ t('traffic.egress.warpDrawer.readOnlyBadge') }}</DkBadge>
-            </div>
-          </DkSettingRow>
-        </template>
+        <details v-if="draft.cn_warp?.enabled" class="nc-warp-advanced">
+          <summary class="nc-warp-advanced__summary">
+            <span>{{ t('traffic.egress.warpDrawer.advancedNetworkTitle') }}</span>
+            <DkIcon name="chevron-down" :size="14" class="nc-warp-advanced__chevron" />
+          </summary>
+          <div class="nc-warp-advanced__body">
+            <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpIfaceLabel')">
+              <DkField v-model="draft.cn_warp.interface" />
+            </DkSettingRow>
+            <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpTableLabel')">
+              <DkField
+                :model-value="String(draft.cn_warp.routing_table)"
+                type="number"
+                @update:model-value="v => { const n = Number(v); if (draft?.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.routing_table = n }"
+              />
+            </DkSettingRow>
+            <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpPriorityLabel')">
+              <DkField
+                :model-value="String(draft.cn_warp.rule_priority)"
+                type="number"
+                @update:model-value="v => { const n = Number(v); if (draft?.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.rule_priority = n }"
+              />
+            </DkSettingRow>
+            <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpMarkLabel')">
+              <DkField
+                :model-value="String(draft.cn_warp.socket_mark)"
+                type="number"
+                @update:model-value="v => { const n = Number(v); if (draft?.cn_warp && v !== '' && Number.isFinite(n)) draft.cn_warp.socket_mark = n }"
+              />
+            </DkSettingRow>
+            <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpConfigFileLabel')">
+              <div class="nc-readonly-row">
+                <DkField :model-value="draft.cn_warp.config_file" readonly disabled />
+                <DkBadge tone="neutral" size="sm">{{ t('traffic.egress.warpDrawer.readOnlyBadge') }}</DkBadge>
+              </div>
+            </DkSettingRow>
+            <DkSettingRow :title="t('traffic.egress.warpDrawer.cnWarpGeodataLabel')">
+              <div class="nc-readonly-row">
+                <DkField :model-value="draft.cn_warp.geodata_dir" readonly disabled />
+                <DkBadge tone="neutral" size="sm">{{ t('traffic.egress.warpDrawer.readOnlyBadge') }}</DkBadge>
+              </div>
+            </DkSettingRow>
+          </div>
+        </details>
       </DkSettingGroup>
     </div>
 
@@ -313,6 +328,47 @@ async function onSaveAndApply() {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.nc-warp-advanced {
+  margin-top: 8px;
+  border-radius: var(--dk-radius-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.nc-warp-advanced__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  font-size: var(--dk-text-xs);
+  font-weight: var(--dk-weight-semibold);
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.nc-warp-advanced__summary::-webkit-details-marker {
+  display: none;
+}
+
+.nc-warp-advanced__chevron {
+  transition: transform 0.16s ease;
+}
+
+.nc-warp-advanced[open] .nc-warp-advanced__chevron {
+  transform: rotate(180deg);
+}
+
+.nc-warp-advanced__body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 12px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .nc-muted {
