@@ -30,6 +30,7 @@ pub struct AdminShellDomain {
     downgrade_floors: Vec<Arc<dyn DowngradeFloorContributor>>,
     pub(crate) telemetry_history: Arc<Mutex<TelemetryHistory>>,
     pub(crate) telemetry_started: Arc<AtomicBool>,
+    pub(crate) xray_stats_started: Arc<AtomicBool>,
 }
 
 impl AdminShellDomain {
@@ -44,6 +45,7 @@ impl AdminShellDomain {
             downgrade_floors,
             telemetry_history: Arc::new(Mutex::new(TelemetryHistory::default())),
             telemetry_started: Arc::new(AtomicBool::new(false)),
+            xray_stats_started: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -85,6 +87,8 @@ impl DomainModule for AdminShellDomain {
                 "admin/version-switch.json",
                 "admin/self-update-result.json",
                 "admin/update-stage",
+                "admin/telemetry-history.json",
+                "admin/traffic-stats.json",
             ],
             managed_systemd_units: &["nodectl-admin"],
             config_sections: &[],

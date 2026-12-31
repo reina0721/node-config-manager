@@ -1,12 +1,14 @@
 use crate::{
     AdminShellDomain,
     dto::{
-        ArchitectureDiagnosticsResponse, DiagnosticActionRequest, DiagnosticBundleQuery,
-        DiagnosticLogsQuery, DiagnosticLogsStreamQuery, DiagnosticRunRequest, HealthResponse,
-        ReleaseSummaryDto, RevokeSessionRequest, RevokeSessionResponse,
-        SelfUpdateLastResultResponse, SelfUpdateRequest, SelfUpdateResultDto, ServiceLogsQuery,
-        SessionsListResponse, TelemetryHistoryResponse, TelemetryHistorySample, UpdateCheckQuery,
-        UpdateCheckResponse,
+        ArchitectureDiagnosticsResponse, DeviceTrafficCounterDto, DiagnosticActionRequest,
+        DiagnosticBundleQuery, DiagnosticLogsQuery, DiagnosticLogsStreamQuery,
+        DiagnosticRunRequest, HealthResponse, ReleaseSummaryDto, RevokeSessionRequest,
+        RevokeSessionResponse, SelfUpdateLastResultResponse, SelfUpdateRequest,
+        SelfUpdateResultDto, ServiceLogsQuery, SessionsListResponse, TelemetryHistoryQuery,
+        TelemetryHistoryResponse, TelemetryHistorySample, TotpDisableResponse, TotpEnableRequest,
+        TotpEnableResponse, TotpSetupResponse, TrafficCounterDto, TrafficStatsResetRequest,
+        TrafficStatsResponse, UpdateCheckQuery, UpdateCheckResponse,
     },
     telemetry::{TELEMETRY_INTERVAL_SECS, collect_telemetry_sample},
 };
@@ -40,9 +42,10 @@ use nodectl_http::{
     AuthedRead, AuthedWrite, DEFAULT_ADMIN_STATIC_ROOT, DomainHttpContributor, DomainState,
     HttpRuntime, StepUpWrite,
     auth::{
-        SESSION_IDLE_TIMEOUT, account_username, generation, has_admin_account, now_secs,
-        set_admin_account, verify_admin_password_only, verify_login_credentials,
-        verify_step_up_credentials,
+        HostProcessRunner, SESSION_IDLE_TIMEOUT, account_username, begin_totp_setup, disable_totp,
+        enable_totp, generation, has_admin_account, now_secs, set_admin_account, totp_status,
+        verify_admin_password_only, verify_login_credentials_with_totp, verify_step_up_credentials,
+        xray_stats,
     },
     build_clear_session_cookie, build_session_cookie_with_max_age, error_response,
     extractors::{attach_cookie, extract_session_id, verify_origin},
@@ -69,6 +72,7 @@ fn actor_name(http: &HttpRuntime) -> String {
 }
 
 const MAX_DIAGNOSTIC_LOG_STREAMS: usize = 4;
+const XRAY_STATS_INTERVAL_SECS: u64 = 15;
 
 #[derive(Clone)]
 struct DiagnosticSseLimiter(Arc<Semaphore>);
@@ -177,11 +181,12 @@ async fn handle_login(
                     .map_err(|_| DomainError::new(ErrorCode::Internal, "auth lock poisoned"))?;
                 auth.record_attempt()?;
             }
-            verify_login_credentials(
+            verify_login_credentials_with_totp(
                 &http.store,
                 req.username.as_deref(),
                 req.password.as_deref(),
                 req.token.as_deref(),
+                req.totp_code.as_deref(),
             )?;
             let mut auth = http
                 .auth
@@ -249,6 +254,7 @@ async fn handle_session(
                 remember_me: Some(snapshot.remember_me),
                 sudo_mode: Some(policy.sudo_mode),
                 sudo_ttl_secs: Some(policy.sudo_ttl_secs),
+                totp_enabled: totp_status(&state.http.store).0,
             })
         }
         Err(err) => error_response(err),
@@ -486,11 +492,13 @@ async fn handle_setup_claim(
     path = "/overview/telemetry",
     tag = "overview",
     security(("session" = [])),
+    params(("range" = Option<String>, Query, description = "10m | 24h | 7d")),
     responses((status = 200, body = TelemetryHistoryResponse), (status = 401, body = ApiErrorResponse))
 )]
 async fn handle_overview_telemetry(
     _auth: AuthedRead,
     State(state): State<DomainState<AdminShellDomain>>,
+    Query(query): Query<TelemetryHistoryQuery>,
 ) -> Response {
     let is_empty = state
         .domain
@@ -507,22 +515,169 @@ async fn handle_overview_telemetry(
             .run(move || {
                 let sample = collect_telemetry_sample(&http);
                 if let Ok(mut guard) = hist.lock() {
+                    guard.hydrate_from_store(&http.store.state_dir);
                     guard.push(sample);
                 }
                 Ok(())
             })
             .await;
     }
-    let samples = state
+    let (interval_secs, samples) = state
         .domain
         .telemetry_history
         .lock()
-        .map(|h| h.snapshot())
-        .unwrap_or_default();
+        .map(|h| h.snapshot_range(query.range.as_deref()))
+        .unwrap_or((TELEMETRY_INTERVAL_SECS, Vec::new()));
     json_ok(TelemetryHistoryResponse {
-        interval_secs: TELEMETRY_INTERVAL_SECS,
+        interval_secs,
         samples,
     })
+}
+
+fn build_traffic_stats_response(
+    ledger: &xray_stats::TrafficLedger,
+    now: u64,
+) -> TrafficStatsResponse {
+    let mut total_up_bytes = 0u64;
+    let mut total_down_bytes = 0u64;
+    let inbounds = ledger
+        .inbounds
+        .iter()
+        .map(|(k, v)| {
+            total_up_bytes = total_up_bytes.saturating_add(v.up_bytes);
+            total_down_bytes = total_down_bytes.saturating_add(v.down_bytes);
+            (
+                k.clone(),
+                TrafficCounterDto {
+                    up_bytes: v.up_bytes,
+                    down_bytes: v.down_bytes,
+                    updated_at: v.updated_at,
+                },
+            )
+        })
+        .collect();
+    let outbounds = ledger
+        .outbounds
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                TrafficCounterDto {
+                    up_bytes: v.up_bytes,
+                    down_bytes: v.down_bytes,
+                    updated_at: v.updated_at,
+                },
+            )
+        })
+        .collect();
+    let mut online_devices = 0u32;
+    let devices = ledger
+        .devices
+        .iter()
+        .map(|(k, v)| {
+            let online = xray_stats::is_device_online(v.last_active_at, now);
+            if online && !k.starts_with("node-default:") {
+                online_devices = online_devices.saturating_add(1);
+            }
+            (
+                k.clone(),
+                DeviceTrafficCounterDto {
+                    up_bytes: v.up_bytes,
+                    down_bytes: v.down_bytes,
+                    online,
+                    last_active_at: v.last_active_at,
+                },
+            )
+        })
+        .collect();
+    TrafficStatsResponse {
+        inbounds,
+        outbounds,
+        devices,
+        online_devices,
+        total_up_bytes,
+        total_down_bytes,
+        reset_period: ledger.reset_period.as_str().to_owned(),
+        last_reset_at: ledger.last_reset_at,
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/traffic/stats",
+    tag = "overview",
+    security(("session" = [])),
+    responses((status = 200, body = TrafficStatsResponse), (status = 401, body = ApiErrorResponse))
+)]
+async fn handle_traffic_stats_get(
+    _auth: AuthedRead,
+    State(state): State<DomainState<AdminShellDomain>>,
+) -> Response {
+    let state_dir = state.http.store.state_dir.clone();
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let ledger = xray_stats::load_traffic_ledger(&state_dir);
+            Ok(build_traffic_stats_response(&ledger, now_secs()))
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/traffic/stats/reset",
+    tag = "overview",
+    security(("session" = []), ("csrf" = [])),
+    request_body = TrafficStatsResetRequest,
+    responses(
+        (status = 200, body = TrafficStatsResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse)
+    )
+)]
+async fn handle_traffic_stats_reset(
+    _auth: AuthedWrite,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Json(req): Json<TrafficStatsResetRequest>,
+) -> Response {
+    let http = Arc::clone(&state.http);
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let period = match req.reset_period.as_deref() {
+                Some(raw) => Some(xray_stats::TrafficResetPeriod::parse_str(raw)?),
+                None => None,
+            };
+            let ledger = xray_stats::reset_traffic_stats(
+                &http.store.state_dir,
+                req.scope.as_deref(),
+                period,
+                req.account_devices.as_deref(),
+            )?;
+            let actor = actor_name(&http);
+            // best-effort: record traffic stats reset in audit log.
+            let _ = http.audit.append(
+                &actor,
+                "traffic_stats_reset",
+                true,
+                Some(json!({
+                    "scope": req.scope,
+                    "reset_period": ledger.reset_period.as_str(),
+                })),
+            );
+            Ok(build_traffic_stats_response(&ledger, now_secs()))
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
 }
 
 #[utoipa::path(
@@ -663,6 +818,7 @@ async fn handle_panel(
                 let count = guard.active_session_count(&http.store);
                 (policy, count)
             };
+            let (totp_enabled, totp_recovery_remaining) = totp_status(&http.store);
             Ok(PanelStatusResponse {
                 administrator_configured: configured,
                 session_lifetime: auth_policy.session_lifetime_secs,
@@ -674,6 +830,8 @@ async fn handle_panel(
                 username,
                 auth_policy,
                 active_sessions,
+                totp_enabled,
+                totp_recovery_remaining,
             })
         })
         .await;
@@ -720,6 +878,120 @@ async fn handle_panel_auth_policy(
                 Some(json!({ "sudo_mode": saved.sudo_mode, "sudo_ttl_secs": saved.sudo_ttl_secs })),
             );
             Ok(saved)
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/panel/totp/setup",
+    tag = "system",
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
+    responses(
+        (status = 200, body = TotpSetupResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse)
+    )
+)]
+async fn handle_panel_totp_setup(
+    _auth: StepUpWrite,
+    State(state): State<DomainState<AdminShellDomain>>,
+) -> Response {
+    let http = Arc::clone(&state.http);
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let issuer = http
+                .store
+                .load_raw_inputs()
+                .ok()
+                .map(|(c, _)| c.node.domain)
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| "nodectl".to_owned());
+            let (secret, otpauth_uri) = begin_totp_setup(&http.store, &issuer)?;
+            let qr_svg = nodectl_render::render_qr_svg(&otpauth_uri)?;
+            Ok(TotpSetupResponse {
+                secret,
+                otpauth_uri,
+                qr_svg,
+            })
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/panel/totp/enable",
+    tag = "system",
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
+    request_body = TotpEnableRequest,
+    responses(
+        (status = 200, body = TotpEnableResponse),
+        (status = 400, body = ApiErrorResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse)
+    )
+)]
+async fn handle_panel_totp_enable(
+    _auth: StepUpWrite,
+    State(state): State<DomainState<AdminShellDomain>>,
+    Json(req): Json<TotpEnableRequest>,
+) -> Response {
+    let http = Arc::clone(&state.http);
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            let recovery_codes = enable_totp(&http.store, &req.code)?;
+            let actor = actor_name(&http);
+            // best-effort: record TOTP enablement in audit log.
+            let _ = http.audit.append(&actor, "totp_enable", true, None);
+            Ok(TotpEnableResponse {
+                enabled: true,
+                recovery_codes,
+            })
+        })
+        .await;
+    match res {
+        Ok(payload) => json_ok(payload),
+        Err(err) => error_response(err),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/panel/totp/disable",
+    tag = "system",
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
+    responses(
+        (status = 200, body = TotpDisableResponse),
+        (status = 401, body = ApiErrorResponse),
+        (status = 403, body = ApiErrorResponse)
+    )
+)]
+async fn handle_panel_totp_disable(
+    _auth: StepUpWrite,
+    State(state): State<DomainState<AdminShellDomain>>,
+) -> Response {
+    let http = Arc::clone(&state.http);
+    let res = state
+        .http
+        .blocking
+        .run(move || {
+            disable_totp(&http.store)?;
+            let actor = actor_name(&http);
+            // best-effort: record TOTP disablement in audit log.
+            let _ = http.audit.append(&actor, "totp_disable", true, None);
+            Ok(TotpDisableResponse { enabled: false })
         })
         .await;
     match res {
@@ -2092,8 +2364,13 @@ async fn handle_architecture(
         handle_setup_claim,
         handle_overview,
         handle_overview_telemetry,
+        handle_traffic_stats_get,
+        handle_traffic_stats_reset,
         handle_panel,
         handle_panel_auth_policy,
+        handle_panel_totp_setup,
+        handle_panel_totp_enable,
+        handle_panel_totp_disable,
         handle_panel_password,
         handle_services,
         handle_service_logs,
@@ -2125,6 +2402,14 @@ async fn handle_architecture(
         RevokeSessionResponse,
         TelemetryHistorySample,
         TelemetryHistoryResponse,
+        TrafficCounterDto,
+        DeviceTrafficCounterDto,
+        TrafficStatsResponse,
+        TrafficStatsResetRequest,
+        TotpSetupResponse,
+        TotpEnableRequest,
+        TotpEnableResponse,
+        TotpDisableResponse,
         LoginRequest,
         LoginResponse,
         SessionResponse,
@@ -2214,13 +2499,57 @@ impl DomainHttpContributor for AdminShellHttpContributor {
                         .run(move || {
                             let sample = collect_telemetry_sample(&http_bg);
                             if let Ok(mut guard) = hist_bg.lock() {
+                                guard.hydrate_from_store(&http_bg.store.state_dir);
                                 guard.push(sample);
+                                guard.maybe_flush(&http_bg.store.state_dir);
                             }
                             Ok(())
                         })
                         .await;
                 }
                 started_flag.store(false, Ordering::SeqCst);
+            });
+        }
+
+        if let Ok(handle) = tokio::runtime::Handle::try_current()
+            && self
+                .domain
+                .xray_stats_started
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            let weak_http = Arc::downgrade(&http);
+            let stats_flag = Arc::clone(&self.domain.xray_stats_started);
+            handle.spawn(async move {
+                let mut interval =
+                    tokio::time::interval(Duration::from_secs(XRAY_STATS_INTERVAL_SECS));
+                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    interval.tick().await;
+                    let Some(http_live) = weak_http.upgrade() else {
+                        break;
+                    };
+                    if http_live.shutdown.is_quiescing() {
+                        break;
+                    }
+                    let state_dir = http_live.store.state_dir.clone();
+                    let _ = http_live
+                        .blocking
+                        .run(move || {
+                            let runner = HostProcessRunner;
+                            let xray_bin = xray_stats::default_xray_binary();
+                            // best-effort: background Xray stats poll skips cleanly when Xray API is absent.
+                            let _ = xray_stats::collect_and_accumulate_xray_stats(
+                                &state_dir,
+                                &runner,
+                                &xray_bin,
+                                xray_stats::DEFAULT_XRAY_API_SERVER,
+                            );
+                            Ok(())
+                        })
+                        .await;
+                }
+                stats_flag.store(false, Ordering::SeqCst);
             });
         }
 
@@ -2240,8 +2569,13 @@ impl DomainHttpContributor for AdminShellHttpContributor {
             .route("/setup/claim", post(handle_setup_claim))
             .route("/overview", get(handle_overview))
             .route("/overview/telemetry", get(handle_overview_telemetry))
+            .route("/traffic/stats", get(handle_traffic_stats_get))
+            .route("/traffic/stats/reset", post(handle_traffic_stats_reset))
             .route("/panel", get(handle_panel))
             .route("/panel/auth-policy", post(handle_panel_auth_policy))
+            .route("/panel/totp/setup", post(handle_panel_totp_setup))
+            .route("/panel/totp/enable", post(handle_panel_totp_enable))
+            .route("/panel/totp/disable", post(handle_panel_totp_disable))
             .route("/panel/password", post(handle_panel_password))
             .route("/services", get(handle_services))
             .route("/services/{unit}/logs", get(handle_service_logs))

@@ -19,6 +19,7 @@ pub mod static_pub;
 pub mod systemd;
 pub mod telemetry;
 pub mod web_provision;
+pub mod xray_stats;
 
 pub use diagnostics::HostDiagnosticsRunner;
 pub use exec::{HostProcessRunner, LeaseGuard, linux_root, trusted_binary};

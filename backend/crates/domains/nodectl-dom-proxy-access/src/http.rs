@@ -114,6 +114,7 @@ async fn handle_proxy_access_export(
                     username: a.username.clone(),
                     device_limit: a.device_limit,
                     password: None,
+                    expires_at: a.expires_at,
                 })
                 .collect();
             Ok(ProxyAccessExportResponse {

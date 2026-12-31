@@ -8,6 +8,7 @@ use nodectl_contracts::{
     },
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use utoipa::ToSchema;
 
 pub type DiagnosticLogResponse = DiagnosticLogReport;
@@ -168,10 +169,77 @@ pub struct TelemetryHistorySample {
     pub udp_conns: u64,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct TelemetryHistoryQuery {
+    #[serde(default)]
+    pub range: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct TelemetryHistoryResponse {
     pub interval_secs: u64,
     pub samples: Vec<TelemetryHistorySample>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TrafficCounterDto {
+    pub up_bytes: u64,
+    pub down_bytes: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeviceTrafficCounterDto {
+    pub up_bytes: u64,
+    pub down_bytes: u64,
+    pub online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TrafficStatsResponse {
+    pub inbounds: BTreeMap<String, TrafficCounterDto>,
+    pub outbounds: BTreeMap<String, TrafficCounterDto>,
+    pub devices: BTreeMap<String, DeviceTrafficCounterDto>,
+    pub online_devices: u32,
+    pub total_up_bytes: u64,
+    pub total_down_bytes: u64,
+    pub reset_period: String,
+    pub last_reset_at: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+pub struct TrafficStatsResetRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_period: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_devices: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TotpSetupResponse {
+    pub secret: String,
+    pub otpauth_uri: String,
+    pub qr_svg: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TotpEnableRequest {
+    pub code: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TotpEnableResponse {
+    pub enabled: bool,
+    pub recovery_codes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct TotpDisableResponse {
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
