@@ -75,6 +75,55 @@ sudo nodectl rescue-disable
 | `POST /rescue/rollback-binary` | 校验 `/usr/local/lib/nodectl/versions/` 中上一代备份二进制的宿主架构 64 字节 ELF 头，原子恢复二进制、`webui/current`、`nodectl-admin.service`（早于 `0.24.0` 自动降级为 `Type=simple`）与 `console.conf`，重载 `systemd` 并重启 `nodectl-admin` |
 | `GET /rescue/logs` | 读取受管单元与诊断日志（默认 `?source=journal:nodectl-admin&lines=120`，行数收敛于 `1..=500`，包含 `nodectl-rescue`） |
 
+### 带外应急自救操作手册
+
+`nodectl-rescue.service` 默认仅监听本地回环 `127.0.0.1:9089`，严禁暴露公网。常规操作流程如下：
+
+1. **通过 SSH 本地端口转发接入回环应急平面**：
+
+   ```sh
+   ssh -L 9089:127.0.0.1:9089 root@<host>
+   ```
+
+2. **检查节点状态、脏账本与核心单元**：
+
+   ```sh
+   curl -fsS -H "X-Rescue-Token: <RESCUE_TOKEN>" \
+     http://127.0.0.1:9089/rescue/status | jq .
+   ```
+
+   若 `dirty_journals` 非空，可先调用 `POST /rescue/recover` 归位中断事务：
+
+   ```sh
+   curl -fsS -X POST -H "X-Rescue-Token: <RESCUE_TOKEN>" \
+     http://127.0.0.1:9089/rescue/recover | jq .
+   ```
+
+3. **带外升级至目标发行版本**（校验签名与归档，按需清理脏账本并调度自动回滚重启）：
+
+   ```sh
+   curl -fsS -X POST \
+     -H "X-Rescue-Token: <RESCUE_TOKEN>" \
+     -H "Content-Type: application/json" \
+     -d '{"version":"v0.27.3","clear_dirty_journals":false}' \
+     http://127.0.0.1:9089/rescue/upgrade | jq .
+   ```
+
+4. **紧急回退至上一代备份二进制**：
+
+   ```sh
+   curl -fsS -X POST -H "X-Rescue-Token: <RESCUE_TOKEN>" \
+     http://127.0.0.1:9089/rescue/rollback-binary | jq .
+   ```
+
+5. **恢复正常后及 `1.0.0` GA 发布前必须停用并清理应急平面**：
+
+   ```sh
+   sudo nodectl rescue-disable
+   systemctl status nodectl-rescue.service || true
+   test ! -e /etc/nodectl/rescue.json
+   ```
+
 该平面受 `pre-release-rescue` Cargo Feature 门控，`nodectl-sys-host::rescue` 内置 `CARGO_PKG_VERSION_MAJOR == "0"` 编译期硬断言，`xtask arch-check` 同步执行 GA 日落检查；主版本号进入 `1.0.0` 正式版时若未停用或移除该特性，编译与架构门禁将直接报错阻断发布。
 
 

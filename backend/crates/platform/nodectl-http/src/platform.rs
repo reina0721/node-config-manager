@@ -21,6 +21,7 @@ use nodectl_contracts::{
     ports::{
         DnsTlsProvisionPort, FleetAuthPort, FleetForwardPort, HostDiagnosticsPort,
         HostProvisionerPort, ManagedUnitsPort, SelfUpdatePort, SetupPort, SystemdPort,
+        TrafficMeterPort,
     },
     spi::{HealthContributor, LifecycleContributor, RenderContributor, RuntimeAdapter},
 };
@@ -99,6 +100,7 @@ pub struct HttpRuntime {
     pub dns_tls: Option<Arc<dyn DnsTlsProvisionPort>>,
     pub fleet_auth: Option<Arc<dyn FleetAuthPort>>,
     pub fleet_forward: Option<Arc<dyn FleetForwardPort>>,
+    pub traffic_meter: Option<Arc<dyn TrafficMeterPort>>,
     pub managed_units: Arc<dyn ManagedUnitsPort>,
     pub module_snapshots: Vec<DomainDescriptorSnapshot>,
     pub host_diagnostics: Option<HostDiagnostics>,
@@ -152,6 +154,7 @@ impl HttpRuntime {
             dns_tls: None,
             fleet_auth: None,
             fleet_forward: None,
+            traffic_meter: None,
             managed_units,
             module_snapshots: Vec::new(),
             host_diagnostics: None,
@@ -206,6 +209,11 @@ impl HttpRuntime {
     ) -> Self {
         self.fleet_auth = auth;
         self.fleet_forward = forward;
+        self
+    }
+
+    pub fn with_traffic_meter(mut self, meter: Option<Arc<dyn TrafficMeterPort>>) -> Self {
+        self.traffic_meter = meter;
         self
     }
 

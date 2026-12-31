@@ -15,7 +15,7 @@ use nodectl_contracts::{
     LifecycleContributor, PresetProvider, RenderContributor, RenewHookContributor, RuntimeAdapter,
     ports::{
         HostDiagnosticsPort, HostProvisionerPort, KeyGeneratorPort, ProcessRunner, SelfUpdatePort,
-        SystemdPort,
+        SystemdPort, TrafficMeterPort,
     },
 };
 #[cfg(feature = "http-platform")]
@@ -28,6 +28,7 @@ use nodectl_kernel::{
 };
 use nodectl_sys_host::{
     HostDiagnosticsRunner, HostProcessRunner, HostProvisioner, HostSelfUpdater, HostSystemd,
+    HostTrafficMeter,
 };
 use nodectl_sys_store::ReleaseStore;
 use nodectl_tx::ApplyHooks;
@@ -60,6 +61,7 @@ pub struct Assembly {
     pub provisioner: Arc<dyn HostProvisionerPort>,
     pub host_diagnostics_port: Arc<dyn HostDiagnosticsPort>,
     pub self_updater: Arc<dyn SelfUpdatePort>,
+    pub traffic_meter: Arc<dyn TrafficMeterPort>,
     pub shutdown: ShutdownCoordinator,
     pub kernel_host: Mutex<Option<KernelHost<KernelReady>>>,
     pub presets: Vec<Arc<dyn PresetProvider>>,
@@ -152,6 +154,12 @@ impl Assembly {
             Arc::new(HostDiagnosticsRunner::new(Arc::clone(&runner)));
         let self_updater: Arc<dyn SelfUpdatePort> =
             Arc::new(HostSelfUpdater::new(Arc::clone(&runner)));
+        let mut inbound_aliases = std::collections::BTreeMap::new();
+        inbound_aliases.insert("vless-reality-ipv6".to_owned(), "vless-reality".to_owned());
+        let traffic_meter: Arc<dyn TrafficMeterPort> = Arc::new(
+            HostTrafficMeter::new(store.state_dir.clone(), Arc::clone(&runner))
+                .with_inbound_aliases(inbound_aliases),
+        );
         #[cfg(feature = "dom-deploy")]
         let network: Arc<dyn nodectl_contracts::ports::HostNetworkPort> =
             Arc::new(nodectl_sys_host::HostNetworkDetector::new());
@@ -179,10 +187,10 @@ impl Assembly {
                     state_dir: store.state_dir.clone(),
                 }));
 
-            Arc::new(nodectl_dom_proxy_access::ProxyAccessDomain::new(
-                store.clone(),
-                upgrade_port,
-            ))
+            Arc::new(
+                nodectl_dom_proxy_access::ProxyAccessDomain::new(store.clone(), upgrade_port)
+                    .with_traffic_meter(Some(Arc::clone(&traffic_meter))),
+            )
         };
 
         #[cfg(feature = "dom-catalogue")]
@@ -372,6 +380,7 @@ impl Assembly {
             provisioner,
             host_diagnostics_port,
             self_updater,
+            traffic_meter,
             shutdown,
             kernel_host: Mutex::new(Some(ready_host)),
             presets,
@@ -515,6 +524,7 @@ impl Assembly {
             .with_self_updater(Some(Arc::clone(&self.self_updater)))
             .with_dns_tls(self.dns_tls.clone())
             .with_fleet(fleet_auth, fleet_forward)
+            .with_traffic_meter(Some(Arc::clone(&self.traffic_meter)))
             .with_diagnostics(
                 self.module_snapshots.clone(),
                 Some(self.host_diagnostics.clone()),
@@ -688,9 +698,17 @@ impl Assembly {
         #[cfg(not(feature = "dom-proxy-access"))]
         let enrollment: Option<Arc<dyn nodectl_contracts::ports::EnrollmentPort>> = None;
 
+        #[cfg(feature = "dom-proxy-access")]
+        let clients: Option<Arc<dyn nodectl_contracts::ports::ProxyClientLookupPort>> =
+            Some(Arc::clone(&self.proxy_access)
+                as Arc<dyn nodectl_contracts::ports::ProxyClientLookupPort>);
+        #[cfg(not(feature = "dom-proxy-access"))]
+        let clients: Option<Arc<dyn nodectl_contracts::ports::ProxyClientLookupPort>> = None;
+
         let state = Arc::new(nodectl_dom_share::SharePortalState {
             store: self.store.clone(),
             enrollment,
+            clients,
             shutdown: shutdown.clone(),
             blocking,
         });

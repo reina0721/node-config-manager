@@ -1,5 +1,3 @@
-pub use nodectl_sys_host::{HostProcessRunner, xray_stats};
-
 use nodectl_contracts::api_dto::{
     AuthPolicy, DEFAULT_SESSION_IDLE_SECS, DEFAULT_SESSION_LIFETIME_SECS, DEFAULT_SUDO_TTL_SECS,
     MAX_SUDO_TTL_SECS, MIN_SUDO_TTL_SECS, SessionInfo, SudoMode,
@@ -10,19 +8,28 @@ use nodectl_kernel::{
     lock::FileLockGuard,
 };
 use nodectl_sys_store::ReleaseStore;
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rand::RngCore;
+use ring::{hmac, pbkdf2};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
     collections::{BTreeMap, VecDeque},
     fs,
     future::Future,
     net::{IpAddr, Ipv4Addr},
+    num::NonZeroU32,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
+
+/// RFC 3986 unreserved-preserving percent-encoding set for `otpauth://` URI labels and query params.
+const OTPAUTH_ENCODE_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
 
 pub const SESSION_LIFETIME: u64 = DEFAULT_SESSION_LIFETIME_SECS;
 pub const SESSION_IDLE_TIMEOUT: u64 = DEFAULT_SESSION_IDLE_SECS;
@@ -101,43 +108,10 @@ pub fn random_hex32() -> String {
     hex::encode(b)
 }
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut key_block = [0u8; 64];
-    if key.len() > 64 {
-        let digest = Sha256::digest(key);
-        key_block[..32].copy_from_slice(&digest);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-    let mut inner = Sha256::new();
-    inner.update(ipad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(opad);
-    outer.update(inner_hash);
-    outer.finalize().into()
-}
-
 fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
-    let mut salt_block = Vec::with_capacity(salt.len() + 4);
-    salt_block.extend_from_slice(salt);
-    salt_block.extend_from_slice(&1u32.to_be_bytes());
-    let mut u = hmac_sha256(password, &salt_block);
-    let mut out = u;
-    for _ in 1..iterations {
-        u = hmac_sha256(password, &u);
-        for (dst, src) in out.iter_mut().zip(u.iter()) {
-            *dst ^= *src;
-        }
-    }
+    let mut out = [0u8; 32];
+    let iters = NonZeroU32::new(iterations.max(1)).expect("nonzero pbkdf2 iterations");
+    pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA256, iters, salt, password, &mut out);
     out
 }
 
@@ -283,107 +257,16 @@ pub fn base32_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Pure-Rust RFC 3174 SHA-1 used exclusively for RFC 6238 TOTP HMAC-SHA1.
-fn sha1_digest(data: &[u8]) -> [u8; 20] {
-    let mut h0: u32 = 0x6745_2301;
-    let mut h1: u32 = 0xEFCD_AB89;
-    let mut h2: u32 = 0x98BA_DCFE;
-    let mut h3: u32 = 0x1032_5476;
-    let mut h4: u32 = 0xC3D2_E1F0;
-
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = Vec::with_capacity(data.len() + 72);
-    msg.extend_from_slice(data);
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in msg.as_chunks::<64>().0 {
-        let mut w = [0u32; 80];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([
-                chunk[i * 4],
-                chunk[i * 4 + 1],
-                chunk[i * 4 + 2],
-                chunk[i * 4 + 3],
-            ]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-
-        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
-                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1u32),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
-                _ => (b ^ c ^ d, 0xCA62_C1D6),
-            };
-            let temp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(wi);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = temp;
-        }
-
-        h0 = h0.wrapping_add(a);
-        h1 = h1.wrapping_add(b);
-        h2 = h2.wrapping_add(c);
-        h3 = h3.wrapping_add(d);
-        h4 = h4.wrapping_add(e);
-    }
-
-    let mut out = [0u8; 20];
-    out[0..4].copy_from_slice(&h0.to_be_bytes());
-    out[4..8].copy_from_slice(&h1.to_be_bytes());
-    out[8..12].copy_from_slice(&h2.to_be_bytes());
-    out[12..16].copy_from_slice(&h3.to_be_bytes());
-    out[16..20].copy_from_slice(&h4.to_be_bytes());
-    out
-}
-
-fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
-    let mut key_block = [0u8; 64];
-    if key.len() > 64 {
-        let digest = sha1_digest(key);
-        key_block[..20].copy_from_slice(&digest);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-    let mut ipad = [0x36u8; 64];
-    let mut opad = [0x5cu8; 64];
-    for i in 0..64 {
-        ipad[i] ^= key_block[i];
-        opad[i] ^= key_block[i];
-    }
-    let mut inner = Vec::with_capacity(64 + data.len());
-    inner.extend_from_slice(&ipad);
-    inner.extend_from_slice(data);
-    let inner_hash = sha1_digest(&inner);
-
-    let mut outer = [0u8; 84];
-    outer[..64].copy_from_slice(&opad);
-    outer[64..84].copy_from_slice(&inner_hash);
-    sha1_digest(&outer)
-}
-
-/// Compute a 6-digit RFC 6238 TOTP code (SHA-1, 30s period) for a given Unix timestamp.
+/// Compute a 6-digit RFC 6238 TOTP code (HMAC-SHA1 via `ring`, 30s period) for a given Unix timestamp.
 pub fn totp_code_at(secret_bytes: &[u8], unix_secs: u64) -> String {
     let counter = unix_secs / TOTP_PERIOD_SECS;
     totp_code_for_counter(secret_bytes, counter)
 }
 
 fn totp_code_for_counter(secret_bytes: &[u8], counter: u64) -> String {
-    let mac = hmac_sha1(secret_bytes, &counter.to_be_bytes());
+    let key = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret_bytes);
+    let tag = hmac::sign(&key, &counter.to_be_bytes());
+    let mac = tag.as_ref();
     let offset = (mac[19] & 0x0f) as usize;
     let binary = u32::from_be_bytes([
         mac[offset] & 0x7f,
@@ -473,9 +356,10 @@ pub fn begin_totp_setup(
     } else {
         clean_issuer
     };
+    let encoded_issuer = utf8_percent_encode(label_issuer, OTPAUTH_ENCODE_SET);
+    let encoded_user = utf8_percent_encode(&account.username, OTPAUTH_ENCODE_SET);
     let uri = format!(
-        "otpauth://totp/{label_issuer}:{}?secret={secret}&issuer={label_issuer}&algorithm=SHA1&digits=6&period={TOTP_PERIOD_SECS}",
-        account.username
+        "otpauth://totp/{encoded_issuer}:{encoded_user}?secret={secret}&issuer={encoded_issuer}&algorithm=SHA1&digits=6&period={TOTP_PERIOD_SECS}",
     );
     Ok((secret, uri))
 }
@@ -493,7 +377,7 @@ pub fn enable_totp(store: &ReleaseStore, code: &str) -> Result<Vec<String>, Doma
     })?;
     if !verify_totp_code_at(&pending, code, now_secs()) {
         return Err(DomainError::new(
-            ErrorCode::Unauthorized,
+            ErrorCode::TotpInvalid,
             "invalid TOTP verification code",
         ));
     }
@@ -535,7 +419,7 @@ pub fn verify_totp_or_recovery(
     };
     let raw = code.map(str::trim).unwrap_or_default();
     if raw.is_empty() {
-        return Err(DomainError::new(ErrorCode::Unauthorized, "totp_required"));
+        return Err(DomainError::new(ErrorCode::TotpRequired, "totp_required"));
     }
     if verify_totp_code_at(secret, raw, now_secs()) {
         return Ok(());
@@ -562,7 +446,7 @@ pub fn verify_totp_or_recovery(
         }
     }
     Err(DomainError::new(
-        ErrorCode::Unauthorized,
+        ErrorCode::TotpInvalid,
         "invalid_totp_code",
     ))
 }
@@ -1823,6 +1707,15 @@ mod tests {
         set_admin_account(&store, "ops_totp", "StrongPass123!").unwrap();
         assert_eq!(totp_status(&store), (false, 0));
 
+        let (_s2, special_uri) = begin_totp_setup(&store, "My Node: Prod/1").unwrap();
+        assert!(
+            special_uri.starts_with(
+                "otpauth://totp/My%20Node%3A%20Prod%2F1:ops_totp?secret="
+            ),
+            "otpauth URI must percent-encode issuer: {special_uri}"
+        );
+        assert!(special_uri.contains("&issuer=My%20Node%3A%20Prod%2F1&"));
+
         let (secret, uri) = begin_totp_setup(&store, "nodectl").unwrap();
         assert!(uri.starts_with("otpauth://totp/nodectl:ops_totp?secret="));
         let secret_bytes = base32_decode(&secret).unwrap();
@@ -1831,7 +1724,7 @@ mod tests {
         assert_eq!(recovery_codes.len(), 8);
         assert_eq!(totp_status(&store), (true, 8));
 
-        // Missing TOTP code returns totp_required
+        // Missing TOTP code returns ErrorCode::TotpRequired (HTTP 401)
         let missing_err = verify_login_credentials_with_totp(
             &store,
             Some("ops_totp"),
@@ -1840,8 +1733,20 @@ mod tests {
             None,
         )
         .unwrap_err();
-        assert_eq!(missing_err.code, ErrorCode::Unauthorized);
-        assert_eq!(missing_err.detail, "totp_required");
+        assert_eq!(missing_err.code, ErrorCode::TotpRequired);
+        assert_eq!(missing_err.status.http_status(), 401);
+
+        // Wrong TOTP code returns ErrorCode::TotpInvalid (HTTP 401)
+        let wrong_err = verify_login_credentials_with_totp(
+            &store,
+            Some("ops_totp"),
+            Some("StrongPass123!"),
+            None,
+            Some("000000"),
+        )
+        .unwrap_err();
+        assert_eq!(wrong_err.code, ErrorCode::TotpInvalid);
+        assert_eq!(wrong_err.status.http_status(), 401);
 
         // Valid TOTP code passes
         verify_login_credentials_with_totp(
@@ -1853,7 +1758,7 @@ mod tests {
         )
         .unwrap();
 
-        // Recovery code works ONCE, then is rejected on replay
+        // Recovery code works ONCE, then is rejected with TotpInvalid on replay
         let first_recovery = &recovery_codes[0];
         verify_login_credentials_with_totp(
             &store,
@@ -1864,16 +1769,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(totp_status(&store), (true, 7));
-        assert!(
-            verify_login_credentials_with_totp(
-                &store,
-                Some("ops_totp"),
-                Some("StrongPass123!"),
-                None,
-                Some(first_recovery),
-            )
-            .is_err()
-        );
+        let replay_err = verify_login_credentials_with_totp(
+            &store,
+            Some("ops_totp"),
+            Some("StrongPass123!"),
+            None,
+            Some(first_recovery),
+        )
+        .unwrap_err();
+        assert_eq!(replay_err.code, ErrorCode::TotpInvalid);
 
         // Disable clears everything
         disable_totp(&store).unwrap();
