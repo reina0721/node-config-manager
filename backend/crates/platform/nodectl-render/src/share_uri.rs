@@ -353,6 +353,7 @@ pub fn compile_share_uri(
                 .map(|p| p.encryption.as_str())
                 .unwrap_or("none");
             let supports_vision = target.stack.transport == Transport::Raw
+                && matches!(target.stack.security, Security::Tls | Security::Reality)
                 && matches!(eff_sec, Security::Tls | Security::Reality);
             let effective_flow = if supports_vision {
                 match identity {
@@ -400,12 +401,24 @@ pub fn compile_share_uri(
                     utf8_percent_encode(eff_fp, URI_COMPONENT_SET).to_string(),
                 ));
             }
-            if eff_sec == Security::Tls && !host.alpn.is_empty() {
-                let joined = host.alpn.join(",");
-                params.push((
-                    "alpn".into(),
-                    utf8_percent_encode(&joined, URI_COMPONENT_SET).to_string(),
-                ));
+            let default_tls_alpn = match target.stack.transport {
+                Transport::Ws | Transport::Httpupgrade => Some("http/1.1"),
+                Transport::Grpc => Some("h2"),
+                _ => None,
+            };
+            if eff_sec == Security::Tls {
+                if !host.alpn.is_empty() {
+                    let joined = host.alpn.join(",");
+                    params.push((
+                        "alpn".into(),
+                        utf8_percent_encode(&joined, URI_COMPONENT_SET).to_string(),
+                    ));
+                } else if let Some(def_alpn) = default_tls_alpn {
+                    params.push((
+                        "alpn".into(),
+                        utf8_percent_encode(def_alpn, URI_COMPONENT_SET).to_string(),
+                    ));
+                }
             }
             if eff_sec == Security::Reality {
                 let (priv_key, default_sid) = resolve_inbound_reality_keys(s, target_uid);
@@ -580,7 +593,15 @@ pub fn compile_share_uri(
                     ""
                 },
                 alpn: if eff_sec == Security::Tls {
-                    host.alpn.join(",")
+                    if !host.alpn.is_empty() {
+                        host.alpn.join(",")
+                    } else {
+                        match target.stack.transport {
+                            Transport::Ws | Transport::Httpupgrade => "http/1.1".to_owned(),
+                            Transport::Grpc => "h2".to_owned(),
+                            _ => String::new(),
+                        }
+                    }
                 } else {
                     String::new()
                 },
@@ -624,6 +645,15 @@ pub fn compile_share_uri(
                     params.push((
                         "alpn".into(),
                         utf8_percent_encode(&host.alpn.join(","), URI_COMPONENT_SET).to_string(),
+                    ));
+                } else if let Some(def_alpn) = match target.stack.transport {
+                    Transport::Ws | Transport::Httpupgrade => Some("http/1.1"),
+                    Transport::Grpc => Some("h2"),
+                    _ => None,
+                } {
+                    params.push((
+                        "alpn".into(),
+                        utf8_percent_encode(def_alpn, URI_COMPONENT_SET).to_string(),
                     ));
                 }
                 if let Some(pcs) = &host.pinned_peer_cert_sha256 {
@@ -920,12 +950,11 @@ pub fn synthesize_direct_host(c: &Config, target: &InboundTargetSpec) -> Option<
     };
 
     let alpn = if is_shared_https {
-        if target.stack.transport == Transport::Ws {
-            vec!["http/1.1".to_owned()]
-        } else if c.tls.http3 {
-            vec!["h3".to_owned(), "h2".to_owned()]
-        } else {
-            vec!["h2".to_owned(), "http/1.1".to_owned()]
+        match target.stack.transport {
+            Transport::Ws | Transport::Httpupgrade => vec!["http/1.1".to_owned()],
+            Transport::Grpc => vec!["h2".to_owned()],
+            _ if c.tls.http3 => vec!["h3".to_owned(), "h2".to_owned()],
+            _ => vec!["h2".to_owned(), "http/1.1".to_owned()],
         }
     } else {
         Vec::new()

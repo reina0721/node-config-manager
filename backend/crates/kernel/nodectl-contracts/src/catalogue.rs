@@ -1638,7 +1638,13 @@ impl Host {
             return Err(DomainError::validation("invalid_host_security_override"));
         }
         Ok(match self.security {
-            HostSecurity::Same => target.stack.security,
+            HostSecurity::Same => {
+                if target.stack.listener == Listener::SharedHttps {
+                    Security::Tls
+                } else {
+                    target.stack.security
+                }
+            }
             HostSecurity::Tls => Security::Tls,
             HostSecurity::Reality => Security::Reality,
             HostSecurity::None => Security::None,
@@ -1960,7 +1966,6 @@ pub fn adapt_legacy_v1_to_catalogue(c: &Config) -> Catalogue {
 
     let mut cat = c.management.clone().unwrap_or_default();
     let encrypted = c.encrypted();
-    let default_flow = encrypted.then_some(VlessFlow::Vision);
 
     let reality_server_names: Vec<String> =
         c.sans().into_iter().filter(|s| !s.is_empty()).collect();
@@ -1980,7 +1985,7 @@ pub fn adapt_legacy_v1_to_catalogue(c: &Config) -> Catalogue {
                 security: Some(Security::Tls),
                 listener: Some(Listener::SharedHttps),
                 xhttp_mode: Some(parse_xhttp_mode(&c.transport.xhttp.mode)),
-                flow: default_flow,
+                flow: None,
                 vless_encryption: Some(encrypted),
                 fallback_parent: None,
                 expires: None,
@@ -2016,7 +2021,7 @@ pub fn adapt_legacy_v1_to_catalogue(c: &Config) -> Catalogue {
                 security: Some(Security::Tls),
                 listener: Some(Listener::SharedHttps),
                 xhttp_mode: None,
-                flow: default_flow,
+                flow: None,
                 vless_encryption: Some(encrypted),
                 fallback_parent: None,
                 expires: None,
@@ -2052,7 +2057,7 @@ pub fn adapt_legacy_v1_to_catalogue(c: &Config) -> Catalogue {
                 security: Some(Security::Reality),
                 listener: Some(Listener::Dedicated),
                 xhttp_mode: Some(parse_xhttp_mode(&c.transport.reality.mode)),
-                flow: default_flow,
+                flow: None,
                 vless_encryption: Some(encrypted),
                 fallback_parent: None,
                 expires: None,
@@ -3084,6 +3089,15 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
                 "inbound xhttp_mode is only valid on xhttp transport",
             ));
         }
+        if inbound.flow == Some(VlessFlow::Vision)
+            && (inbound.protocol != Protocol::Vless
+                || stack.transport != Transport::Raw
+                || stack.security == Security::None)
+        {
+            return Err(DomainError::validation(
+                "xtls-rprx-vision flow is only valid on VLESS raw TLS or REALITY inbounds",
+            ));
+        }
         if inbound.fallback_parent.is_some() && stack.listener != Listener::Fallback {
             return Err(DomainError::validation(
                 "fallback_parent is only valid on fallback listener",
@@ -3466,7 +3480,11 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
             }
             if !matches!(
                 target.stack.transport,
-                Transport::Xhttp | Transport::Ws | Transport::Httpupgrade | Transport::Raw
+                Transport::Xhttp
+                    | Transport::Ws
+                    | Transport::Httpupgrade
+                    | Transport::Raw
+                    | Transport::Grpc
             ) {
                 return Err(DomainError::validation(
                     "host_header unsupported on non-HTTP transport",
@@ -6593,5 +6611,53 @@ mod tests {
             .unwrap()
             .listen = None;
         assert!(validate_catalogue(&cfg).is_err());
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&id2)
+            .unwrap()
+            .listen = Some("10.0.0.2".into());
+
+        // Vision flow on non-raw or plaintext inbound must be rejected
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&id1)
+            .unwrap()
+            .flow = Some(VlessFlow::Vision);
+        assert!(validate_catalogue(&cfg).is_err());
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&id1)
+            .unwrap()
+            .flow = None;
+
+        // SharedHttps + Security::None with HostSecurity::Same resolves to Security::Tls
+        let grpc_target = Catalogue::resolve_inbound_target(&cfg, &id_grpc.to_string()).unwrap();
+        let mut grpc_host = cfg
+            .management
+            .as_ref()
+            .unwrap()
+            .hosts
+            .get(&host_id)
+            .unwrap()
+            .clone();
+        grpc_host.inbound = id_grpc.to_string();
+        grpc_host.security = HostSecurity::Same;
+        grpc_host.host_header = "grpc.example.com".into();
+        assert_eq!(
+            grpc_host.resolve_security(&grpc_target).unwrap(),
+            Security::Tls
+        );
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .hosts
+            .insert(Uuid::new_v4(), grpc_host);
+        validate_catalogue(&cfg).expect("gRPC host_header and SharedHttps Same->Tls must validate");
     }
 }

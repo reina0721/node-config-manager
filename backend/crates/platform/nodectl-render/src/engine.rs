@@ -950,6 +950,7 @@ pub fn render_host_outbound_with_identity(
                 None
             };
             let supports_vision = target.stack.transport == Transport::Raw
+                && matches!(target.stack.security, Security::Tls | Security::Reality)
                 && matches!(eff_sec, Security::Tls | Security::Reality);
             if let Some(pair) = vless_pair {
                 st["encryption"] = json!(pair.encryption);
@@ -1985,7 +1986,7 @@ mod tests {
     #[test]
     fn v7_custom_vless_inbounds_get_full_stream_settings_hardened_nginx_and_device_identity() {
         use nodectl_contracts::catalogue::{
-            Inbound, Listener, Protocol, Security, Transport as CatTransport, VlessFlow,
+            Inbound, Listener, Protocol, Security, Transport as CatTransport,
             materialize_legacy_v1_into_catalogue,
         };
 
@@ -2055,7 +2056,7 @@ mod tests {
                     security: Some(Security::Tls),
                     listener: Some(Listener::Dedicated),
                     xhttp_mode: None,
-                    flow: Some(VlessFlow::Vision),
+                    flow: None,
                     vless_encryption: None,
                     fallback_parent: None,
                     expires: None,

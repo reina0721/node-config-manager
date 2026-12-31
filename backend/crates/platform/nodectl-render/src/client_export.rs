@@ -1128,6 +1128,7 @@ fn expand_client_outbounds(
             };
             let eff_sec = host.resolve_security(&target)?;
             let supports_vision = target.stack.transport == Transport::Raw
+                && matches!(target.stack.security, Security::Tls | Security::Reality)
                 && matches!(eff_sec, Security::Tls | Security::Reality);
             let mut outbound =
                 render_host_outbound(c, &client_secrets, &host, addr, &display_name)?;
@@ -2818,7 +2819,7 @@ mod tests {
         use nodectl_contracts::catalogue::{
             Catalogue, Format, Host, HostSecurity, Inbound, InboundProtocolSettings,
             InboundTransportSettings, IpVersion, Listener, Protocol, Security,
-            Transport as CatTransport, VlessFlow, seed_host_uuid, seed_inbound_uuid,
+            Transport as CatTransport, seed_host_uuid, seed_inbound_uuid,
         };
         use std::collections::BTreeSet;
 
@@ -2877,8 +2878,8 @@ mod tests {
             ..Default::default()
         };
 
-        // 1. vless + ws + none + dedicated (port 2082), even if flow=Vision is set it must be gated out
-        let mut vless_ws_ib = base_ib(
+        // 1. vless + ws + none + dedicated (port 2082)
+        let vless_ws_ib = base_ib(
             "vless-ws-plain",
             Protocol::Vless,
             CatTransport::Ws,
@@ -2887,7 +2888,6 @@ mod tests {
             2082,
             "/ws",
         );
-        vless_ws_ib.flow = Some(VlessFlow::Vision);
         cat.inbounds.insert(vless_ws_id, vless_ws_ib);
 
         // 2. trojan + ws + none + dedicated (port 2083)
