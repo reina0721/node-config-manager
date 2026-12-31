@@ -892,12 +892,111 @@ pub struct Group {
     pub hosts: BTreeSet<Uuid>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct InboundSecretPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ss_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_private_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reality_short_id: Option<String>,
+    #[serde(
+        default,
+        alias = "vless_encryption",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub vless_encryption_key: Option<EncryptionPair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_private_key: Option<String>,
+}
+
+const ALLOWED_SS_METHODS: &[&str] = &[
+    "chacha20-ietf-poly1305",
+    "aes-256-gcm",
+    "aes-128-gcm",
+    "2022-blake3-aes-128-gcm",
+    "2022-blake3-aes-256-gcm",
+    "2022-blake3-chacha20-poly1305",
+];
+
+impl InboundSecretPatch {
+    pub fn validate(&self) -> Result<(), DomainError> {
+        if let Some(uuid_str) = &self.client_uuid {
+            Uuid::parse_str(uuid_str.trim())
+                .map_err(|_| DomainError::validation("invalid inbound secret client_uuid"))?;
+        }
+        if let Some(pw) = &self.password {
+            let trimmed = pw.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 256
+                || trimmed.chars().any(char::is_control)
+            {
+                return Err(DomainError::validation("invalid inbound secret password"));
+            }
+        }
+        if let Some(method) = &self.ss_method
+            && !ALLOWED_SS_METHODS.contains(&method.trim())
+        {
+            return Err(DomainError::validation("unsupported shadowsocks method"));
+        }
+        if let Some(priv_key) = &self.reality_private_key {
+            config::key_bytes(priv_key.trim())?;
+        }
+        if let Some(sid) = &self.reality_short_id {
+            let trimmed = sid.trim();
+            if trimmed.len() > 16
+                || !trimmed.len().is_multiple_of(2)
+                || hex::decode(trimmed).is_err()
+            {
+                return Err(DomainError::validation(
+                    "invalid inbound secret reality_short_id",
+                ));
+            }
+        }
+        if let Some(pair) = &self.vless_encryption_key {
+            let dec = pair.decryption.trim();
+            let enc = pair.encryption.trim();
+            if dec.is_empty()
+                || enc.is_empty()
+                || dec.chars().any(|c| c.is_whitespace() || c.is_control())
+                || enc.chars().any(|c| c.is_whitespace() || c.is_control())
+            {
+                return Err(DomainError::validation(
+                    "invalid inbound secret vless_encryption_key",
+                ));
+            }
+        }
+        if let Some(wg) = &self.wg_private_key {
+            let trimmed = wg.trim();
+            let decoded = BASE64_STANDARD
+                .decode(trimmed)
+                .or_else(|_| URL_SAFE_NO_PAD.decode(trimmed))
+                .map_err(|_| {
+                    DomainError::validation("invalid inbound secret wg_private_key encoding")
+                })?;
+            if decoded.len() != 32 || decoded.iter().all(|&b| b == 0) {
+                return Err(DomainError::validation(
+                    "inbound secret wg_private_key must be a nonzero 32-byte key",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CatalogueEdit {
     Inbound {
         id: Option<Uuid>,
         value: Option<Inbound>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secrets: Option<InboundSecretPatch>,
     },
     Host {
         id: Option<Uuid>,
@@ -1216,10 +1315,76 @@ impl CatalogueEdit {
         let management = config.management.get_or_insert_with(Catalogue::default);
         let mut secrets_changed = false;
         let (kind, uid, deleted) = match self {
-            Self::Inbound { id, value } => {
+            Self::Inbound {
+                id,
+                value,
+                secrets: secret_patch,
+            } => {
+                if let Some(patch) = &secret_patch {
+                    patch.validate()?;
+                }
                 let (uid, deleted) = update(&mut management.inbounds, id, value)?;
                 if deleted {
                     secrets_changed |= secrets.inbounds.remove(&uid).is_some();
+                } else if let Some(patch) = secret_patch {
+                    let slot = builtin_slot_for_uuid(uid);
+                    let entry = secrets.inbounds.entry(uid).or_default();
+                    if let Some(v) = patch.client_uuid {
+                        let clean = v.trim().to_owned();
+                        entry.client_uuid = Some(clean.clone());
+                        if let Some(s) = slot {
+                            match s {
+                                BuiltinInboundKind::Xhttp => secrets.xhttp_uuid = clean,
+                                BuiltinInboundKind::Ws => secrets.ws_uuid = clean,
+                                BuiltinInboundKind::Reality => secrets.reality_uuid = clean,
+                            }
+                        }
+                        secrets_changed = true;
+                    }
+                    if let Some(v) = patch.password {
+                        entry.password = Some(v.trim().to_owned());
+                        secrets_changed = true;
+                    }
+                    if let Some(v) = patch.ss_method {
+                        entry.ss_method = Some(v.trim().to_owned());
+                        secrets_changed = true;
+                    }
+                    if let Some(v) = patch.reality_private_key {
+                        let clean = v.trim().to_owned();
+                        entry.reality_private_key = Some(clean.clone());
+                        if slot == Some(BuiltinInboundKind::Reality) {
+                            if secrets.master_seed.as_deref().is_none_or(str::is_empty) {
+                                secrets.master_seed = Some(secrets.reality_private_key.clone());
+                            }
+                            secrets.reality_private_key = clean;
+                        }
+                        secrets_changed = true;
+                    }
+                    if let Some(v) = patch.reality_short_id {
+                        let clean = v.trim().to_owned();
+                        entry.reality_short_id = Some(clean.clone());
+                        if slot == Some(BuiltinInboundKind::Reality) {
+                            secrets.reality_short_id = clean;
+                        }
+                        secrets_changed = true;
+                    }
+                    if let Some(pair) = patch.vless_encryption_key {
+                        entry.vless_encryption = Some(pair.clone());
+                        if let Some(s) = slot
+                            && let Some(vless) = secrets.vless.as_mut()
+                        {
+                            match s {
+                                BuiltinInboundKind::Xhttp => vless.xhttp = pair,
+                                BuiltinInboundKind::Ws => vless.ws = pair,
+                                BuiltinInboundKind::Reality => vless.reality = pair,
+                            }
+                        }
+                        secrets_changed = true;
+                    }
+                    if let Some(v) = patch.wg_private_key {
+                        entry.wg_private_key = Some(v.trim().to_owned());
+                        secrets_changed = true;
+                    }
                 }
                 ("inbound".to_owned(), uid, deleted)
             }
@@ -1557,6 +1722,48 @@ pub fn resolve_inbound_vless_pair(s: &Secrets, id: Uuid) -> Option<EncryptionPai
         .as_ref()
         .and_then(|v| v.pair(slot.as_str()))
         .cloned()
+}
+
+/// Resolve the active Shadowsocks cipher method for an inbound.
+pub fn resolve_inbound_ss_method(s: &Secrets, id: Uuid, protocol: Protocol) -> String {
+    if let Some(v) = s
+        .inbounds
+        .get(&id)
+        .and_then(|ib| ib.ss_method.as_deref())
+        .filter(|v| !v.is_empty())
+    {
+        return v.to_owned();
+    }
+    match protocol {
+        Protocol::Shadowsocks2022 => "2022-blake3-aes-128-gcm".to_owned(),
+        _ => "chacha20-ietf-poly1305".to_owned(),
+    }
+}
+
+/// Resolve the active WireGuard private key for an inbound.
+pub fn resolve_inbound_wg_private_key(s: &Secrets, id: Uuid) -> String {
+    if let Some(v) = s
+        .inbounds
+        .get(&id)
+        .and_then(|ib| ib.wg_private_key.as_deref())
+        .filter(|v| !v.is_empty())
+    {
+        return v.to_owned();
+    }
+    let raw_key = derive_inbound_secret_bytes(s, id, "wireguard-key");
+    URL_SAFE_NO_PAD.encode(raw_key)
+}
+
+/// Deterministically derive a SIP022 per-user PSK from an account password and SS-2022 cipher method.
+pub fn derive_ss2022_user_key(account_password: &str, method: &str) -> String {
+    let digest = hmac_sha256(
+        b"nodectl:ss2022-user-key:v1",
+        format!("{method}:{account_password}").as_bytes(),
+    );
+    match method {
+        "2022-blake3-aes-128-gcm" => BASE64_STANDARD.encode(&digest[..16]),
+        _ => BASE64_STANDARD.encode(digest),
+    }
 }
 
 pub fn seed_host_uuid(slot_key: &str) -> Uuid {

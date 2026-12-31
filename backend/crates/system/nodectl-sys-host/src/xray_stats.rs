@@ -324,6 +324,13 @@ fn normalize_user_key(raw: &str) -> Option<String> {
         } else {
             Some(trimmed.to_owned())
         }
+    } else if let Some(uuid) = raw.strip_prefix("client:") {
+        let trimmed = uuid.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(format!("client:{trimmed}"))
+        }
     } else if raw.starts_with("node-default:") {
         Some(raw.to_owned())
     } else {

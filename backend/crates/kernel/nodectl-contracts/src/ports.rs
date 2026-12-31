@@ -154,6 +154,57 @@ pub trait UpgradeStatusPort: Send + Sync {
     fn upgrade_pending(&self) -> bool;
 }
 
+/// Authentication mode for a `proxy-access` account.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyAuthMode {
+    /// Direct multi-protocol client authenticated directly by UUID/password + secret `sub_id`.
+    #[default]
+    Direct,
+    /// Legacy browser-authenticated device-claim workflow.
+    DeviceClaim,
+}
+
+/// Automatic per-account traffic counter reset cadence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum ClientResetCycle {
+    #[default]
+    None,
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+/// Read-only view of a `proxy-access` account for direct `/nodes/sub/{sub_id}` subscription export.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct SubscriptionClientView {
+    pub account_id: uuid::Uuid,
+    pub name: String,
+    pub auth_mode: ProxyAuthMode,
+    pub uuid: uuid::Uuid,
+    pub password: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
+    pub sub_id: String,
+    pub enabled: bool,
+    pub active: bool,
+    #[serde(default)]
+    pub groups: Vec<uuid::Uuid>,
+    #[serde(default)]
+    pub inbounds: Vec<uuid::Uuid>,
+    #[serde(default)]
+    pub used_up_bytes: u64,
+    #[serde(default)]
+    pub used_down_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_links: Vec<String>,
+}
+
 /// Read-only view of an enrolled proxy-access device for share-link synthesis and subscription export.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct EnrolledClientView {
@@ -178,6 +229,20 @@ pub struct EnrolledClientView {
 pub trait ProxyClientLookupPort: Send + Sync {
     fn list_active_clients(&self) -> Result<Vec<EnrolledClientView>, DomainError>;
     fn get_client(&self, device_id: uuid::Uuid) -> Result<Option<EnrolledClientView>, DomainError>;
+
+    fn get_client_by_sub_id(
+        &self,
+        _sub_id: &str,
+    ) -> Result<Option<SubscriptionClientView>, DomainError> {
+        Ok(None)
+    }
+
+    fn get_account_client(
+        &self,
+        _account_id: uuid::Uuid,
+    ) -> Result<Option<SubscriptionClientView>, DomainError> {
+        Ok(None)
+    }
 }
 
 /// Per-inbound or per-outbound cumulative traffic counters exposed through `TrafficMeterPort`.

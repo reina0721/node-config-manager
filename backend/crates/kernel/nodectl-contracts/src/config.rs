@@ -390,11 +390,15 @@ pub struct InboundSecret {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ss_method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reality_private_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reality_short_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vless_encryption: Option<EncryptionPair>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wg_private_key: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -415,7 +419,7 @@ pub struct Secrets {
     pub inbounds: BTreeMap<Uuid, InboundSecret>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EncryptionPair {
     pub decryption: String,
@@ -569,6 +573,9 @@ impl Secrets {
             if let Some(pair) = &ib_secret.vless_encryption {
                 values.push(&pair.decryption);
                 values.push(&pair.encryption);
+            }
+            if let Some(v) = &ib_secret.wg_private_key {
+                values.push(v);
             }
         }
         values
