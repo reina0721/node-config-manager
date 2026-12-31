@@ -341,8 +341,12 @@ async function runNginxTest() {
 async function copyNginxConf() {
   const conf = renderedQuery.data.value?.nginx_conf
   if (!conf) return
-  await navigator.clipboard.writeText(conf)
-  toast.success(t('config.nginx.preview.copiedToast'))
+  try {
+    await navigator.clipboard.writeText(conf)
+    toast.success(t('config.nginx.preview.copiedToast'))
+  } catch {
+    toast.error(t('config.nginx.preview.copyFailedToast'))
+  }
 }
 
 function downloadNginxConf() {

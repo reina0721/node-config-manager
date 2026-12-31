@@ -707,6 +707,7 @@ async function onConfirmRevokeDevice() {
           v-model="sortBy"
           :options="sortOptions"
           :label="t('access.clients.sortLabel')"
+          inline
         />
         <DkButton v-if="hasFilters" variant="text" size="sm" icon="rotate-ccw" @click="clearFilters">
           {{ t('access.common.resetFilters') }}

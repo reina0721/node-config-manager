@@ -372,6 +372,7 @@
         "copyAction": "复制",
         "downloadAction": "下载",
         "copiedToast": "已复制 nginx.conf 到剪贴板",
+        "copyFailedToast": "复制 nginx.conf 失败，请检查剪贴板权限",
         "downloadedToast": "已下载 {filename}",
         "testPassToast": "nginx -t 配置语法校验通过",
         "testSkippedToast": "非 Linux 开发模式已跳过 nginx -t",

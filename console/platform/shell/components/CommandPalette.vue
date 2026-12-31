@@ -169,6 +169,7 @@ function onQuickJump(query: string) {
     v-model:open="shellUi.paletteOpen"
     :commands="paletteCommands"
     :label="t('shell.paletteLabel')"
+    :placeholder="t('shell.searchPlaceholder')"
     :execute-label="t('shell.paletteExecute')"
     :clear-label="t('shell.paletteClear')"
     :syntax-label="t('shell.paletteSyntax')"

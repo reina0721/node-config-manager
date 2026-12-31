@@ -426,8 +426,12 @@ async function onUnlockPlaintext() {
 
 async function copyConfig() {
   if (!formatted.value) return
-  await navigator.clipboard.writeText(formatted.value)
-  toast.success(t('system.xray.copiedToast'))
+  try {
+    await navigator.clipboard.writeText(formatted.value)
+    toast.success(t('system.xray.copiedToast'))
+  } catch {
+    toast.error(t('system.xray.copyFailedToast'))
+  }
 }
 
 function downloadConfig() {

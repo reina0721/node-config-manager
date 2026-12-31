@@ -372,6 +372,7 @@
         "copyAction": "Copy",
         "downloadAction": "Download",
         "copiedToast": "nginx.conf copied to clipboard",
+        "copyFailedToast": "Failed to copy nginx.conf to clipboard",
         "downloadedToast": "Downloaded {filename}",
         "testPassToast": "nginx -t syntax check passed",
         "testSkippedToast": "nginx -t skipped in dev mode",

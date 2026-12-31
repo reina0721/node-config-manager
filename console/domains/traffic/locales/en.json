@@ -46,7 +46,7 @@
     },
     "routing": {
       "title": "Routing Rules & Live Simulator",
-      "description": "Manage ordered deterministic routing rules and evaluate live match decisions below.",
+      "description": "Manage quick routing guardrails, ordered deterministic rules, and test live match decisions in the Route Tester tab.",
       "tabBasic": "Basic Routing",
       "tabRules": "Routing Rules",
       "tabTester": "Route Tester",

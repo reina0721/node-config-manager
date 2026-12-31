@@ -395,7 +395,7 @@ async function simulateFromRule(row: RuleRow) {
 
       <!-- TAB 1: BASIC ROUTING -->
       <template v-if="activeTab === 'basic'">
-        <DkGrid :cols="4" gap="md">
+        <div class="nc-routing-kpis">
           <DkStatCard
             :label="t('traffic.routing.statActiveRules')"
             :value="`${activeRuleCount} / ${orderedRules.length}`"
@@ -415,7 +415,7 @@ async function simulateFromRule(row: RuleRow) {
             :label="t('traffic.routing.statCustomOutbounds')"
             :value="String(Object.keys(upstreamsMap).length)"
           />
-        </DkGrid>
+        </div>
 
         <DkSettingGroup
           icon="shield"
@@ -697,6 +697,25 @@ async function simulateFromRule(row: RuleRow) {
 </template>
 
 <style scoped>
+.nc-routing-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+@media (max-width: 1023px) {
+  .nc-routing-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 639px) {
+  .nc-routing-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .nc-order-cell {
   display: inline-flex;
   align-items: center;

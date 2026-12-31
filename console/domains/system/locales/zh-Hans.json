@@ -118,7 +118,7 @@
     },
     "secrets": {
       "title": "密钥与凭据轮换",
-      "description": "仅在高安全二次解锁窗口内查看和轮换节点 UUID、REALITY 密钥与订阅令牌，锁定或离开页面时自动从内存清除。",
+      "description": "仅在高安全二次解锁窗口内管理与轮换节点 UUID、REALITY 密钥与订阅令牌，锁定或离开页面时自动从内存清除。",
       "unlockAction": "验证并解锁查看",
       "lockedTitle": "需要高安全会话解锁",
       "lockedDesc": "为防止敏感凭据常驻内存，请先通过管理员二次认证解锁 5 分钟高安全窗口。",
@@ -133,7 +133,8 @@
       "revealAction": "显示",
       "hideAction": "隐藏",
       "rotateAction": "轮换",
-      "manageDnsAction": "前往站点与证书更新",
+      "manageDnsAction": "前往更新",
+      "manageDnsTooltip": "前往站点与证书页面更新 Cloudflare API Token",
       "rotateDialogTitle": "确认轮换凭据",
       "rotateDialogDesc": "轮换 {key} 将生成新密钥并触发配置重新渲染，现有客户端需同步更新配置。",
       "rotateSubmitted": "已提交凭据轮换任务：{key}"
@@ -143,6 +144,7 @@
       "description": "查看当前发布指针对应的不可变 xray.json 渲染产物。",
       "copyAction": "复制配置",
       "copiedToast": "已复制 Xray 配置快照",
+      "copyFailedToast": "复制 Xray 配置失败，请检查剪贴板权限",
       "summaryTitle": "Xray Core 运行态摘要",
       "release": "激活快照",
       "encrypted": "ML-KEM-768 VLESS 加密",

@@ -118,7 +118,7 @@
     },
     "secrets": {
       "title": "Secrets & Credential Rotation",
-      "description": "Inspect and rotate node UUIDs, REALITY keys, and subscription tokens inside a step-up unlocked session; cleared from RAM automatically on lock or navigation.",
+      "description": "Manage and rotate node UUIDs, REALITY keys, and subscription tokens inside a step-up unlocked session; cleared from RAM automatically on lock or navigation.",
       "unlockAction": "Unlock to Inspect",
       "lockedTitle": "Step-Up Authentication Required",
       "lockedDesc": "To keep sensitive credentials out of browser memory, unlock a 5-minute high-security session first.",
@@ -133,7 +133,8 @@
       "revealAction": "Reveal",
       "hideAction": "Hide",
       "rotateAction": "Rotate",
-      "manageDnsAction": "Update in DNS & TLS",
+      "manageDnsAction": "Update",
+      "manageDnsTooltip": "Update Cloudflare API Token in Sites & TLS",
       "rotateDialogTitle": "Confirm Credential Rotation",
       "rotateDialogDesc": "Rotating {key} generates new material and re-renders node configs; connected clients must refresh their profiles.",
       "rotateSubmitted": "Credential rotation job submitted: {key}"
@@ -143,6 +144,7 @@
       "description": "Inspect the immutable xray.json artifact rendered for the current release pointer.",
       "copyAction": "Copy Config",
       "copiedToast": "Xray configuration snapshot copied",
+      "copyFailedToast": "Failed to copy Xray configuration to clipboard",
       "summaryTitle": "Xray Core Runtime Summary",
       "release": "Active Release",
       "encrypted": "ML-KEM-768 VLESS Encryption",

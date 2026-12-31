@@ -219,16 +219,22 @@ async function copyRequestId(requestId: string) {
 .dk-toast__title {
   font-size: var(--dk-text-base);
   font-weight: var(--dk-weight-semibold);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .dk-toast__detail {
   font-size: var(--dk-text-sm);
   color: var(--md-sys-color-on-surface-variant);
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
 .dk-toast__req {
   align-self: flex-start;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .dk-toast__close {

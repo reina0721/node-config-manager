@@ -52,11 +52,11 @@ const query = useScopedQuery({
 })
 
 const columns = computed<DkTableColumn[]>(() => [
-  { key: 'key', label: t('system.secrets.colKey'), width: '210px' },
-  { key: 'kind', label: t('system.secrets.colKind'), width: '130px' },
-  { key: 'status', label: t('system.secrets.colStatus'), width: '120px' },
-  { key: 'value', label: t('system.secrets.colValue') },
-  { key: 'actions', label: t('system.secrets.colActions'), width: '190px' },
+  { key: 'key', label: t('system.secrets.colKey'), width: '196px' },
+  { key: 'kind', label: t('system.secrets.colKind'), width: '116px' },
+  { key: 'status', label: t('system.secrets.colStatus'), width: '104px' },
+  { key: 'value', label: t('system.secrets.colValue'), minWidth: '140px' },
+  { key: 'actions', label: t('system.secrets.colActions'), width: '156px', align: 'right' },
 ])
 
 const rows = computed(() => query.data.value?.items ?? [])
@@ -189,6 +189,8 @@ async function confirmRotate() {
                 variant="tonal"
                 size="sm"
                 icon="external-link"
+                :title="t('system.secrets.manageDnsTooltip')"
+                :aria-label="t('system.secrets.manageDnsTooltip')"
                 @click="router.push('/web/sites?tab=tls')"
               >
                 {{ t('system.secrets.manageDnsAction') }}
@@ -228,8 +230,10 @@ async function confirmRotate() {
   color: var(--md-sys-color-on-surface-variant);
 }
 .nc-row-actions {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  white-space: nowrap;
 }
 </style>

@@ -449,15 +449,15 @@ function onKeyDown(ev: KeyboardEvent) {
   color: var(--md-sys-color-error);
 }
 
-/* Command palette full-bleed 44px KIRAKIRA search bar */
+/* Command palette full-bleed 52px KIRAKIRA search bar */
 .dk-field--search-bar {
   gap: 0;
-  --dk-field-action-size: 44px;
+  --dk-field-action-size: 52px;
 }
 
 .dk-field--search-bar .dk-field__surface {
-  block-size: 44px;
-  min-block-size: 44px;
+  block-size: 52px;
+  min-block-size: 52px;
   border-radius: var(--dk-search-field-radius, calc(6px * var(--dk-radius-scale)));
   background: light-dark(rgb(0 0 0 / 2%), rgb(255 255 255 / 5%));
   box-shadow: inset 0 4px 4px rgb(0 0 0 / 4%);
@@ -470,7 +470,7 @@ function onKeyDown(ev: KeyboardEvent) {
 
 .dk-field--search-bar .dk-field__control {
   block-size: 20px;
-  margin: 19px 8px 5px 12px;
+  margin: 23px 8px 9px 16px;
   padding: 0;
   font-size: var(--dk-text-subhead);
   line-height: 20px;
@@ -478,8 +478,8 @@ function onKeyDown(ev: KeyboardEvent) {
 
 .dk-field__search-label {
   position: absolute;
-  inset-inline-start: 12px;
-  top: 12px;
+  inset-inline-start: 16px;
+  top: 16px;
   font-size: var(--dk-text-subhead);
   line-height: 20px;
   color: var(--md-sys-color-on-surface-variant);
@@ -493,7 +493,7 @@ function onKeyDown(ev: KeyboardEvent) {
 }
 
 .dk-field__search-label--floated {
-  top: 5px;
+  top: 7px;
   font-size: var(--dk-text-3xs);
   line-height: 14px;
   color: var(--md-sys-color-primary);

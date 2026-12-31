@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reportApiErrorToast, useScopedQuery } from '~/platform/data'
+import { reportApiErrorToast, useFleetContext, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -19,7 +19,7 @@ import {
   useToast,
   type DkTableColumn,
 } from '~/ui'
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   fetchNetwork,
@@ -47,6 +47,12 @@ type UpstreamRow = {
 const { t } = useConsoleI18n()
 const router = useRouter()
 const toast = useToast()
+const { currentPeer } = useFleetContext()
+
+let disposed = false
+onBeforeUnmount(() => {
+  disposed = true
+})
 
 const networkQuery = useScopedQuery({
   queryKey: ['nodectl', 'network'],
@@ -242,6 +248,13 @@ async function confirmDelete() {
 const probingKeys = ref<Record<string, boolean>>({})
 const probeResults = ref<Record<string, EgressProbeResponse>>({})
 const probingAll = ref(false)
+let probeEpoch = 0
+
+watch([currentPeer, overview], () => {
+  probeEpoch += 1
+  probeResults.value = {}
+  probingKeys.value = {}
+})
 
 function latencyTone(result: EgressProbeResponse): 'success' | 'warning' | 'danger' {
   if (!result.reachable || result.tcp_latency_ms === null || result.tcp_latency_ms === undefined) {
@@ -267,38 +280,50 @@ function isBuiltinProbeable(tag: string): boolean {
 }
 
 async function runBuiltinProbe(tag: string) {
-  if (!isBuiltinProbeable(tag)) return
+  if (disposed || !isBuiltinProbeable(tag)) return
+  const epoch = probeEpoch
   const key = `builtin:${tag}`
   probingKeys.value = { ...probingKeys.value, [key]: true }
   try {
     const res = await probeEgress({
       target: { kind: 'builtin', tag },
     })
+    if (disposed || epoch !== probeEpoch) return
     probeResults.value = { ...probeResults.value, [key]: res }
   } catch (err) {
-    reportApiErrorToast(err)
+    if (!disposed && epoch === probeEpoch) {
+      reportApiErrorToast(err)
+    }
   } finally {
-    probingKeys.value = { ...probingKeys.value, [key]: false }
+    if (!disposed && epoch === probeEpoch) {
+      probingKeys.value = { ...probingKeys.value, [key]: false }
+    }
   }
 }
 
 async function runProbe(row: UpstreamRow) {
-  if (row.upstream.protocol === 'round-robin') return
+  if (disposed || row.upstream.protocol === 'round-robin') return
+  const epoch = probeEpoch
   probingKeys.value = { ...probingKeys.value, [row.id]: true }
   try {
     const res = await probeEgress({
       target: { kind: 'upstream', id: row.id },
     })
+    if (disposed || epoch !== probeEpoch) return
     probeResults.value = { ...probeResults.value, [row.id]: res }
   } catch (err) {
-    reportApiErrorToast(err)
+    if (!disposed && epoch === probeEpoch) {
+      reportApiErrorToast(err)
+    }
   } finally {
-    probingKeys.value = { ...probingKeys.value, [row.id]: false }
+    if (!disposed && epoch === probeEpoch) {
+      probingKeys.value = { ...probingKeys.value, [row.id]: false }
+    }
   }
 }
 
 async function runProbeAll() {
-  if (probingAll.value) return
+  if (disposed || probingAll.value) return
   const tasks: Array<() => Promise<void>> = []
   for (const item of builtinOutbounds.value) {
     if (item.enabled && isBuiltinProbeable(item.tag)) {
@@ -312,12 +337,13 @@ async function runProbeAll() {
   }
   if (tasks.length === 0) return
 
+  const epoch = probeEpoch
   probingAll.value = true
   try {
     const concurrency = Math.min(4, tasks.length)
     let cursor = 0
     const workers = Array.from({ length: concurrency }, async () => {
-      while (cursor < tasks.length) {
+      while (!disposed && epoch === probeEpoch && cursor < tasks.length) {
         const idx = cursor
         cursor += 1
         await tasks[idx]!()
@@ -325,7 +351,9 @@ async function runProbeAll() {
     })
     await Promise.allSettled(workers)
   } finally {
-    probingAll.value = false
+    if (!disposed) {
+      probingAll.value = false
+    }
   }
 }
 
