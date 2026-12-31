@@ -5,6 +5,7 @@ import {
   DkBanner,
   DkButton,
   DkCheckbox,
+  DkCollapse,
   DkDrawer,
   DkField,
   DkGrid,
@@ -21,9 +22,19 @@ import type {
   CatalogueCommitResponse,
   CatalogueEdit,
   EgressProtocol,
+  OutboundSecurity,
+  OutboundTransport,
   Upstream,
+  UpstreamStreamSettings,
+  VlessFlow,
+  XhttpMode,
 } from '../api/trafficApi.ts'
-import { protocolUsesTls } from '../composables/useTrafficCatalogue.ts'
+import {
+  hasNonDefaultStream,
+  parseOutboundUri,
+  type SingleEgressProtocol,
+} from '../composables/parseOutboundUri.ts'
+import { isPoolProtocol, protocolUsesTls } from '../composables/useTrafficCatalogue.ts'
 
 const props = defineProps<{
   open: boolean
@@ -43,7 +54,8 @@ const emit = defineEmits<{
 const { t } = useConsoleI18n()
 const toast = useToast()
 
-type SingleProtocol = Exclude<EgressProtocol, 'round-robin'>
+type SingleProtocol = SingleEgressProtocol
+type PoolStrategy = 'round-robin' | 'least-ping'
 type CredMode = 'keep' | 'set' | 'clear'
 
 const SINGLE_PROTOCOLS: ReadonlyArray<{ value: SingleProtocol; label: string }> = [
@@ -59,6 +71,7 @@ const SINGLE_PROTOCOLS: ReadonlyArray<{ value: SingleProtocol; label: string }> 
 ]
 
 const mode = ref<'single' | 'pool'>('single')
+const poolStrategy = ref<PoolStrategy>('round-robin')
 const name = ref('')
 const enabled = ref(true)
 const protocol = ref<SingleProtocol>('vless')
@@ -67,6 +80,20 @@ const port = ref('443')
 const serverName = ref('')
 const via = ref('')
 const members = ref<string[]>([])
+
+const quickImportUri = ref('')
+const streamSectionOpen = ref(false)
+const streamTransport = ref<'' | OutboundTransport>('')
+const streamSecurity = ref<'' | OutboundSecurity>('')
+const streamPath = ref('')
+const streamHost = ref('')
+const streamXhttpMode = ref<'' | XhttpMode>('')
+const streamFlow = ref<'' | VlessFlow>('')
+const streamFingerprint = ref('')
+const streamAlpn = ref('')
+const streamRealityPublicKey = ref('')
+const streamRealityShortId = ref('')
+const streamAllowInsecure = ref(false)
 
 const credMode = ref<CredMode>('set')
 const credUuid = ref('')
@@ -77,11 +104,61 @@ const credSecret = ref('')
 const dryRunResult = ref<CatalogueCommitResponse | null>(null)
 
 const isEditing = computed(() => Boolean(props.editingId))
-const usesTls = computed(() => mode.value === 'single' && protocolUsesTls(protocol.value))
+const usesTls = computed(() => {
+  if (mode.value !== 'single') return false
+  if (streamSecurity.value === 'none') return false
+  if (streamSecurity.value === 'tls' || streamSecurity.value === 'reality') return true
+  return protocolUsesTls(protocol.value)
+})
+
+const showFlowField = computed(() => {
+  if (protocol.value !== 'vless') return false
+  const isRaw = !streamTransport.value || streamTransport.value === 'raw'
+  const isTlsOrReality =
+    streamSecurity.value === 'tls'
+    || streamSecurity.value === 'reality'
+    || (!streamSecurity.value && protocolUsesTls(protocol.value))
+  return isRaw && isTlsOrReality
+})
 
 const modeOptions = computed<DkSegmentOption[]>(() => [
   { value: 'single', label: t('traffic.egress.drawer.modeSingle') },
   { value: 'pool', label: t('traffic.egress.drawer.modePool') },
+])
+
+const poolStrategyOptions = computed<DkSegmentOption[]>(() => [
+  { value: 'round-robin', label: t('traffic.egress.drawer.poolStrategyRoundRobin') },
+  { value: 'least-ping', label: t('traffic.egress.drawer.poolStrategyLeastPing') },
+])
+
+const transportOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('traffic.egress.drawer.streamDefault') },
+  { value: 'raw', label: 'RAW (TCP)' },
+  { value: 'ws', label: 'WebSocket (ws)' },
+  { value: 'grpc', label: 'gRPC' },
+  { value: 'xhttp', label: 'XHTTP' },
+  { value: 'httpupgrade', label: 'HTTPUpgrade' },
+])
+
+const securityOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('traffic.egress.drawer.streamDefault') },
+  { value: 'none', label: t('traffic.egress.drawer.securityNone') },
+  { value: 'tls', label: 'TLS' },
+  { value: 'reality', label: 'REALITY' },
+])
+
+const xhttpModeOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('traffic.egress.drawer.streamDefault') },
+  { value: 'auto', label: 'auto' },
+  { value: 'packet-up', label: 'packet-up' },
+  { value: 'stream-up', label: 'stream-up' },
+  { value: 'stream-one', label: 'stream-one' },
+])
+
+const flowOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('traffic.egress.drawer.streamDefault') },
+  { value: 'none', label: 'none' },
+  { value: 'vision', label: 'xtls-rprx-vision (vision)' },
 ])
 
 const protocolOptions = computed<DkSelectOption[]>(() =>
@@ -92,7 +169,7 @@ function storedCredentialKind(proto: EgressProtocol): 'vless' | 'vmess' | 'passw
   if (proto === 'vless') return 'vless'
   if (proto === 'vmess') return 'vmess'
   if (proto === 'socks5' || proto === 'socks5-tls' || proto === 'https-connect') return 'password'
-  if (proto === 'round-robin') return 'none'
+  if (isPoolProtocol(proto)) return 'none'
   return 'secret'
 }
 
@@ -137,7 +214,7 @@ const viaOptions = computed<DkSelectOption[]>(() => {
   ]
   for (const [id, up] of Object.entries(props.upstreams)) {
     if (id === props.editingId) continue
-    if (up.protocol === 'round-robin') continue
+    if (isPoolProtocol(up.protocol)) continue
     if (wouldFormCycle(id)) continue
     opts.push({
       value: id,
@@ -149,15 +226,62 @@ const viaOptions = computed<DkSelectOption[]>(() => {
 
 const poolMemberCandidates = computed(() =>
   Object.entries(props.upstreams)
-    .filter(([id, up]) => id !== props.editingId && up.protocol !== 'round-robin')
+    .filter(([id, up]) => id !== props.editingId && !isPoolProtocol(up.protocol))
     .map(([id, up]) => ({ id, upstream: up })),
 )
+
+function resetStreamFields() {
+  streamTransport.value = ''
+  streamSecurity.value = ''
+  streamPath.value = ''
+  streamHost.value = ''
+  streamXhttpMode.value = ''
+  streamFlow.value = ''
+  streamFingerprint.value = ''
+  streamAlpn.value = ''
+  streamRealityPublicKey.value = ''
+  streamRealityShortId.value = ''
+  streamAllowInsecure.value = false
+  streamSectionOpen.value = false
+}
+
+function hydrateStreamFields(stream: UpstreamStreamSettings | null | undefined) {
+  if (!stream) {
+    resetStreamFields()
+    return
+  }
+  streamTransport.value = stream.transport ?? ''
+  streamSecurity.value = stream.security ?? ''
+  streamPath.value = stream.path ?? ''
+  streamHost.value = stream.host ?? ''
+  streamXhttpMode.value = stream.xhttp_mode ?? ''
+  streamFlow.value = stream.flow ?? ''
+  streamFingerprint.value = stream.fingerprint ?? ''
+  streamAlpn.value = (stream.alpn ?? []).join(', ')
+  streamRealityPublicKey.value = stream.reality_public_key ?? ''
+  streamRealityShortId.value = stream.reality_short_id ?? ''
+  streamAllowInsecure.value = Boolean(stream.allow_insecure)
+  streamSectionOpen.value = Boolean(
+    stream.transport
+    || stream.security
+    || stream.path
+    || stream.host
+    || stream.xhttp_mode
+    || stream.flow
+    || stream.fingerprint
+    || (stream.alpn && stream.alpn.length > 0)
+    || stream.reality_public_key
+    || stream.reality_short_id
+    || stream.allow_insecure,
+  )
+}
 
 watch(
   () => [props.open, props.editingId, props.initialValue] as const,
   ([isOpen]) => {
     if (!isOpen) return
     dryRunResult.value = null
+    quickImportUri.value = ''
     credUuid.value = ''
     credUsername.value = ''
     credPassword.value = ''
@@ -167,8 +291,9 @@ watch(
     if (init) {
       name.value = init.name
       enabled.value = init.enabled
-      if (init.protocol === 'round-robin') {
+      if (isPoolProtocol(init.protocol)) {
         mode.value = 'pool'
+        poolStrategy.value = init.protocol as PoolStrategy
         protocol.value = 'vless'
         address.value = ''
         port.value = '443'
@@ -176,18 +301,22 @@ watch(
         via.value = ''
         members.value = [...(init.members ?? [])]
         credMode.value = 'keep'
+        resetStreamFields()
       } else {
         mode.value = 'single'
-        protocol.value = init.protocol
+        poolStrategy.value = 'round-robin'
+        protocol.value = init.protocol as SingleProtocol
         address.value = init.address
         port.value = String(init.port || 443)
         serverName.value = init.server_name
         via.value = init.via ?? ''
         members.value = []
         credMode.value = props.hasStoredCredential ? 'keep' : 'set'
+        hydrateStreamFields(init.stream)
       }
     } else {
       mode.value = 'single'
+      poolStrategy.value = 'round-robin'
       name.value = ''
       enabled.value = true
       protocol.value = 'vless'
@@ -197,6 +326,7 @@ watch(
       via.value = ''
       members.value = []
       credMode.value = 'set'
+      resetStreamFields()
     }
   },
   { immediate: true },
@@ -213,9 +343,125 @@ watch(protocol, (nextProto) => {
   }
 })
 
-watch([mode, name, enabled, protocol, address, port, serverName, via, members, credMode, credUuid, credUsername, credPassword, credSecret], () => {
-  dryRunResult.value = null
-}, { deep: true })
+watch(
+  [
+    mode,
+    poolStrategy,
+    name,
+    enabled,
+    protocol,
+    address,
+    port,
+    serverName,
+    via,
+    members,
+    credMode,
+    credUuid,
+    credUsername,
+    credPassword,
+    credSecret,
+    streamTransport,
+    streamSecurity,
+    streamPath,
+    streamHost,
+    streamXhttpMode,
+    streamFlow,
+    streamFingerprint,
+    streamAlpn,
+    streamRealityPublicKey,
+    streamRealityShortId,
+    streamAllowInsecure,
+  ],
+  () => {
+    dryRunResult.value = null
+  },
+  { deep: true },
+)
+
+function handleQuickImport() {
+  const parsed = parseOutboundUri(quickImportUri.value)
+  if (!parsed) {
+    toast.warning(t('traffic.egress.drawer.quickImportInvalid'))
+    return
+  }
+  protocol.value = parsed.protocol
+  address.value = parsed.address
+  port.value = String(parsed.port)
+  serverName.value = parsed.serverName
+  if (parsed.name) {
+    name.value = parsed.name
+  }
+  if (parsed.credential) {
+    credMode.value = 'set'
+    if (parsed.protocol === 'vless' || parsed.protocol === 'vmess') {
+      credUuid.value = parsed.credential
+    } else {
+      credSecret.value = parsed.credential
+    }
+  }
+  streamTransport.value = parsed.stream.transport
+  streamSecurity.value = parsed.stream.security
+  streamPath.value = parsed.stream.path
+  streamHost.value = parsed.stream.host
+  streamXhttpMode.value = parsed.stream.xhttp_mode
+  streamFlow.value = parsed.stream.flow
+  streamFingerprint.value = parsed.stream.fingerprint
+  streamAlpn.value = parsed.stream.alpn
+  streamRealityPublicKey.value = parsed.stream.reality_public_key
+  streamRealityShortId.value = parsed.stream.reality_short_id
+  streamAllowInsecure.value = parsed.stream.allow_insecure
+  if (hasNonDefaultStream(parsed.stream)) {
+    streamSectionOpen.value = true
+  }
+  quickImportUri.value = ''
+  toast.success(t('traffic.egress.drawer.quickImportSuccess', { protocol: parsed.protocol.toUpperCase() }))
+}
+
+function buildStreamSettings(): UpstreamStreamSettings | null {
+  const transport = streamTransport.value || null
+  const security = streamSecurity.value || null
+  const path = streamPath.value.trim() || null
+  const host = streamHost.value.trim() || null
+  const xhttp_mode = transport === 'xhttp' ? (streamXhttpMode.value || null) : null
+  const flow = showFlowField.value ? (streamFlow.value || null) : null
+  const fingerprint = security === 'none' ? null : (streamFingerprint.value.trim() || null)
+  const alpnList = security === 'none'
+    ? []
+    : streamAlpn.value.split(',').map(s => s.trim()).filter(Boolean)
+  const alpn = alpnList.length > 0 ? alpnList : null
+  const reality_public_key = security === 'reality' ? (streamRealityPublicKey.value.trim() || null) : null
+  const reality_short_id = security === 'reality' ? (streamRealityShortId.value.trim() || null) : null
+  const allow_insecure = security === 'none' ? false : streamAllowInsecure.value
+
+  const isAllDefault =
+    transport === null
+    && security === null
+    && path === null
+    && host === null
+    && xhttp_mode === null
+    && flow === null
+    && fingerprint === null
+    && alpn === null
+    && reality_public_key === null
+    && reality_short_id === null
+    && !allow_insecure
+
+  if (isAllDefault) return null
+
+  return {
+    transport,
+    security,
+    path,
+    host,
+    xhttp_mode,
+    flow,
+    fingerprint,
+    alpn,
+    reality_public_key,
+    reality_short_id,
+    allow_insecure,
+  }
+}
 
 function togglePoolMember(id: string, checked: boolean) {
   if (checked) {
@@ -255,7 +501,7 @@ function buildEditPayload(): CatalogueEdit | null {
       value: {
         name: trimmedName,
         enabled: enabled.value,
-        protocol: 'round-robin',
+        protocol: poolStrategy.value,
         address: '',
         port: 0,
         server_name: '',
@@ -316,19 +562,27 @@ function buildEditPayload(): CatalogueEdit | null {
     }
   }
 
+  const builtStream = buildStreamSettings()
+  const upstreamValue: Upstream = {
+    name: trimmedName,
+    enabled: enabled.value,
+    protocol: protocol.value,
+    address: trimmedAddr,
+    port: parsedPort,
+    server_name: trimmedSni,
+    via: via.value || null,
+    members: [],
+  }
+  if (builtStream !== null) {
+    upstreamValue.stream = builtStream
+  } else if (props.initialValue?.stream) {
+    upstreamValue.stream = null
+  }
+
   return {
     kind: 'upstream',
     id: props.editingId ?? null,
-    value: {
-      name: trimmedName,
-      enabled: enabled.value,
-      protocol: protocol.value,
-      address: trimmedAddr,
-      port: parsedPort,
-      server_name: trimmedSni,
-      via: via.value || null,
-      members: [],
-    },
+    value: upstreamValue,
     credential: credentialPayload as unknown as Record<string, never> | null,
     clear_credential: clearCredential,
   }
@@ -381,6 +635,27 @@ async function handleCommit() {
 
       <!-- SINGLE ENDPOINT MODE -->
       <template v-if="mode === 'single'">
+        <!-- QUICK IMPORT URI -->
+        <div class="nc-quick-import-box">
+          <div class="nc-cred-gen-row">
+            <DkField
+              v-model="quickImportUri"
+              :label="t('traffic.egress.drawer.quickImportLabel')"
+              :placeholder="t('traffic.egress.drawer.quickImportPlaceholder')"
+              @enter="handleQuickImport"
+            />
+            <DkButton
+              variant="tonal"
+              size="sm"
+              icon="download"
+              :disabled="!quickImportUri.trim()"
+              @click="handleQuickImport"
+            >
+              {{ t('traffic.egress.drawer.quickImportAction') }}
+            </DkButton>
+          </div>
+        </div>
+
         <DkSelect
           :model-value="protocol"
           :label="t('traffic.egress.drawer.protocolLabel')"
@@ -414,6 +689,108 @@ async function handleCommit() {
           :label="t('traffic.egress.drawer.viaLabel')"
           :options="viaOptions"
         />
+
+        <!-- COLLAPSIBLE TRANSPORT & TLS/REALITY SECTION -->
+        <div class="nc-stream-box">
+          <div class="nc-stream-header">
+            <DkButton
+              variant="text"
+              size="sm"
+              :icon="streamSectionOpen ? 'chevron-down' : 'chevron-right'"
+              :aria-expanded="streamSectionOpen"
+              @click="streamSectionOpen = !streamSectionOpen"
+            >
+              {{ t('traffic.egress.drawer.streamSectionTitle') }}
+            </DkButton>
+            <DkText variant="caption" tone="muted" as="span">
+              {{ t('traffic.egress.drawer.streamSectionHint') }}
+            </DkText>
+          </div>
+
+          <DkCollapse :open="streamSectionOpen">
+            <div class="nc-stream-body">
+              <DkGrid :cols="2" gap="md">
+                <DkSelect
+                  :model-value="streamTransport"
+                  :label="t('traffic.egress.drawer.streamTransportLabel')"
+                  :options="transportOptions"
+                  @update:model-value="v => { streamTransport = v as '' | OutboundTransport }"
+                />
+                <DkSelect
+                  :model-value="streamSecurity"
+                  :label="t('traffic.egress.drawer.streamSecurityLabel')"
+                  :options="securityOptions"
+                  @update:model-value="v => { streamSecurity = v as '' | OutboundSecurity }"
+                />
+              </DkGrid>
+
+              <DkGrid v-if="streamTransport !== 'raw'" :cols="2" gap="md">
+                <DkField
+                  v-model="streamPath"
+                  :label="t('traffic.egress.drawer.streamPathLabel')"
+                  placeholder="/ws"
+                />
+                <DkField
+                  v-model="streamHost"
+                  :label="t('traffic.egress.drawer.streamHostLabel')"
+                  placeholder="cdn.example.com"
+                />
+              </DkGrid>
+
+              <DkSelect
+                v-if="streamTransport === 'xhttp'"
+                :model-value="streamXhttpMode"
+                :label="t('traffic.egress.drawer.streamXhttpModeLabel')"
+                :options="xhttpModeOptions"
+                @update:model-value="v => { streamXhttpMode = v as '' | XhttpMode }"
+              />
+
+              <DkSelect
+                v-if="showFlowField"
+                :model-value="streamFlow"
+                :label="t('traffic.egress.drawer.streamFlowLabel')"
+                :options="flowOptions"
+                @update:model-value="v => { streamFlow = v as '' | VlessFlow }"
+              />
+
+              <template v-if="streamSecurity !== 'none'">
+                <DkGrid :cols="2" gap="md">
+                  <DkField
+                    v-model="streamFingerprint"
+                    :label="t('traffic.egress.drawer.streamFingerprintLabel')"
+                    placeholder="chrome"
+                  />
+                  <DkField
+                    v-model="streamAlpn"
+                    :label="t('traffic.egress.drawer.streamAlpnLabel')"
+                    placeholder="h2, http/1.1"
+                  />
+                </DkGrid>
+
+                <DkGrid v-if="streamSecurity === 'reality'" :cols="2" gap="md">
+                  <DkField
+                    v-model="streamRealityPublicKey"
+                    :label="t('traffic.egress.drawer.streamRealityPbkLabel')"
+                    placeholder="REALITY Public Key"
+                  />
+                  <DkField
+                    v-model="streamRealityShortId"
+                    :label="t('traffic.egress.drawer.streamRealitySidLabel')"
+                    placeholder="01ab23cd"
+                  />
+                </DkGrid>
+
+                <div class="nc-switch-inline">
+                  <DkSwitch
+                    v-model="streamAllowInsecure"
+                    :aria-label="t('traffic.egress.drawer.streamAllowInsecureLabel')"
+                  />
+                  <DkText variant="body">{{ t('traffic.egress.drawer.streamAllowInsecureLabel') }}</DkText>
+                </div>
+              </template>
+            </div>
+          </DkCollapse>
+        </div>
 
         <!-- WRITE-ONLY CREDENTIAL SECTION -->
         <div class="nc-cred-box">
@@ -484,12 +861,19 @@ async function handleCommit() {
         </div>
       </template>
 
-      <!-- ROUND-ROBIN POOL MODE -->
+      <!-- LOAD-BALANCE POOL MODE -->
       <template v-else>
+        <DkSegmentedControl
+          :model-value="poolStrategy"
+          name="upstream-pool-strategy"
+          :label="t('traffic.egress.drawer.poolStrategyLabel')"
+          :options="poolStrategyOptions"
+          @update:model-value="v => { poolStrategy = v as PoolStrategy }"
+        />
         <DkBanner
           tone="info"
-          :title="t('traffic.egress.drawer.poolTitle')"
-          :description="t('traffic.egress.drawer.poolDesc')"
+          :title="poolStrategy === 'least-ping' ? t('traffic.egress.drawer.poolLeastPingTitle') : t('traffic.egress.drawer.poolTitle')"
+          :description="poolStrategy === 'least-ping' ? t('traffic.egress.drawer.poolLeastPingDesc') : t('traffic.egress.drawer.poolDesc')"
         />
         <div v-if="poolMemberCandidates.length === 0" class="nc-empty-hint">
           <DkText variant="caption" tone="muted">{{ t('traffic.egress.drawer.poolNoCandidates') }}</DkText>
@@ -583,6 +967,38 @@ async function handleCommit() {
   border-radius: var(--dk-radius-md);
   background: var(--md-sys-color-surface-container-low);
   border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.nc-quick-import-box {
+  padding: 10px 12px;
+  border-radius: var(--dk-radius-md);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px dashed var(--md-sys-color-outline-variant);
+}
+
+.nc-stream-box {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--dk-radius-md);
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.nc-stream-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px 6px 6px;
+}
+
+.nc-stream-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 14px 14px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
 }
 
 .nc-cred-box__head {

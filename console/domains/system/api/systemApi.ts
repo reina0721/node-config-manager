@@ -16,6 +16,8 @@ export type ConfigResponse = ApiSchemas['ConfigResponse']
 export type ConfigPreviewRequest = ApiSchemas['ConfigPreviewRequest']
 export type ConfigPreviewResponse = ApiSchemas['ConfigPreviewResponse']
 export type ConfigApplyRequest = ApiSchemas['ConfigApplyRequest']
+export type Distribution = ApiSchemas['Distribution']
+export type SubDefaultFormat = ApiSchemas['SubDefaultFormat']
 export type DiagnosticActionRequest = ApiSchemas['DiagnosticActionRequest']
 export type SafeAdminActionResult = ApiSchemas['SafeAdminActionResult']
 export type XrayRuntimeConfig = ApiSchemas['XrayRuntimeConfig']
@@ -94,11 +96,23 @@ export function fetchNodeConfigForXray(): Promise<ConfigResponse> {
   return useApiClient().get<ConfigResponse>('/config')
 }
 
+export function fetchNodeConfig(): Promise<ConfigResponse> {
+  return useApiClient().get<ConfigResponse>('/config')
+}
+
 export function previewXrayConfig(req: ConfigPreviewRequest): Promise<ConfigPreviewResponse> {
   return useApiClient().post<ConfigPreviewResponse>('/config/preview', req, { injectUnlock: true })
 }
 
+export function previewNodeConfig(req: ConfigPreviewRequest): Promise<ConfigPreviewResponse> {
+  return useApiClient().post<ConfigPreviewResponse>('/config/preview', req, { injectUnlock: true })
+}
+
 export function applyXrayConfig(req: ConfigApplyRequest): Promise<TaskResponse> {
+  return useApiClient().post<TaskResponse>('/config/apply', req)
+}
+
+export function applyNodeConfig(req: ConfigApplyRequest): Promise<TaskResponse> {
   return useApiClient().post<TaskResponse>('/config/apply', req)
 }
 

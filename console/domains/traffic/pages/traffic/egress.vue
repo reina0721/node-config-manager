@@ -32,6 +32,7 @@ import {
 import UpstreamEditorDrawer from '../../components/UpstreamEditorDrawer.vue'
 import WarpConfigDrawer, { type WarpDrawerMode } from '../../components/WarpConfigDrawer.vue'
 import {
+  isPoolProtocol,
   upstreamOutboundTag,
   useTrafficCatalogue,
 } from '../../composables/useTrafficCatalogue.ts'
@@ -164,10 +165,11 @@ const PROTOCOL_LABELS: Record<EgressProtocol, string> = {
   'shadowsocks-2022': 'SS-2022',
   hysteria2: 'Hysteria2',
   'round-robin': 'Round-Robin',
+  'least-ping': 'Least-Ping',
 }
 
 function protocolTone(protocol: EgressProtocol): 'primary' | 'info' | 'neutral' {
-  if (protocol === 'round-robin') return 'info'
+  if (isPoolProtocol(protocol)) return 'info'
   if (protocol === 'vless' || protocol === 'hysteria2' || protocol === 'shadowsocks-2022') return 'primary'
   return 'neutral'
 }
@@ -301,7 +303,7 @@ async function runBuiltinProbe(tag: string) {
 }
 
 async function runProbe(row: UpstreamRow) {
-  if (disposed || row.upstream.protocol === 'round-robin') return
+  if (disposed || isPoolProtocol(row.upstream.protocol)) return
   const epoch = probeEpoch
   probingKeys.value = { ...probingKeys.value, [row.id]: true }
   try {
@@ -330,7 +332,7 @@ async function runProbeAll() {
     }
   }
   for (const row of upstreamRows.value) {
-    if (row.upstream.enabled && row.upstream.protocol !== 'round-robin') {
+    if (row.upstream.enabled && !isPoolProtocol(row.upstream.protocol)) {
       tasks.push(() => runProbe(row))
     }
   }
@@ -523,7 +525,7 @@ function openWarpDrawer(mode: WarpDrawerMode) {
                 {{ PROTOCOL_LABELS[row.upstream.protocol] ?? row.upstream.protocol }}
               </DkBadge>
               <DkBadge
-                v-if="row.upstream.protocol !== 'round-robin' && row.hasCredential"
+                v-if="!isPoolProtocol(row.upstream.protocol) && row.hasCredential"
                 tone="success"
                 size="sm"
               >
@@ -533,7 +535,7 @@ function openWarpDrawer(mode: WarpDrawerMode) {
           </template>
 
           <template #cell-endpoint="{ row }">
-            <div v-if="row.upstream.protocol === 'round-robin'" class="nc-cell-stack">
+            <div v-if="isPoolProtocol(row.upstream.protocol)" class="nc-cell-stack">
               <DkBadge tone="info" size="sm">
                 {{ t('traffic.egress.poolMemberCount', { count: row.upstream.members?.length ?? 0 }) }}
               </DkBadge>
@@ -566,7 +568,7 @@ function openWarpDrawer(mode: WarpDrawerMode) {
           </template>
 
           <template #cell-probe="{ row }">
-            <div v-if="row.upstream.protocol === 'round-robin'" class="nc-probe-cell">
+            <div v-if="isPoolProtocol(row.upstream.protocol)" class="nc-probe-cell">
               <DkText as="span" variant="caption" tone="muted">{{ t('traffic.egress.probePoolNa') }}</DkText>
             </div>
             <div v-else class="nc-probe-cell">
