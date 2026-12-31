@@ -17,9 +17,10 @@
     "nav": {
       "workspace": "Routing & Outbounds",
       "nodes": "Topology & Weights",
-      "routing": "Routing Rules",
-      "egress": "Outbounds & WARP",
-      "dns": "Domains & TLS"
+      "routing": "Routing",
+      "egress": "Outbounds",
+      "dns": "Domains & TLS",
+      "sitesTls": "Sites & TLS"
     },
     "tabs": {
       "routing": "Routing Rules",
@@ -144,8 +145,9 @@
       "httpPort": "HTTP Port",
       "httpsPort": "HTTPS Port",
       "realityPort": "REALITY Port",
-      "tunnelTitle": "Built-In System Outbounds & Tunnels",
-      "tunnelDesc": "Includes direct, block, and isolated WARP tunnels that never hijack the host default route",
+      "tunnelTitle": "Built-In Outbounds & WARP",
+      "tunnelDesc": "System outbounds (direct, block) and isolated WARP tunnels that never hijack the host default route.",
+      "listeningPorts": "Listening Ports (HTTP / HTTPS / REALITY)",
       "builtinDirectLabel": "Direct Egress (direct)",
       "builtinDirectDesc": "Sends traffic directly via the host public interface",
       "builtinBlockLabel": "Blackhole (block)",
@@ -205,8 +207,20 @@
       }
     },
     "dns": {
-      "title": "Domain DNS & TLS Certificates",
-      "description": "Verify Cloudflare API Token permissions, sync A/AAAA records, and issue production ACME TLS certificates.",
+      "title": "Sites & TLS Certificates",
+      "description": "Manage domain DNS sync, ACME TLS certificates, 443 camouflage web services, and host node configuration.",
+      "quickLinksTitle": "443 Camouflage, Web Services & Host Config",
+      "quickLinksDesc": "Jump to the visual 443 web services overview, host node.toml editor, or deployment presets.",
+      "webServicesCardTitle": "443 Camouflage & Web Services",
+      "webServicesCardDesc": "Manage Nginx 443 entry, Network Lab landing page, LibreSpeed speedtest, and OpenList file portal.",
+      "openWebServicesAction": "Manage Web Services",
+      "openPresetsAction": "Presets & Policy",
+      "nodeConfigCardTitle": "Host Engine Config (node.toml)",
+      "nodeConfigCardDesc": "Adjust TLS/HTTP3 flags, listening ports, transport paths, isolated WARP tunnels, and release rollbacks.",
+      "openNodeConfigAction": "Open Node Config",
+      "openRevisionsAction": "Release Rollbacks",
+      "cfTokenConfiguredBadge": "Saved",
+      "cfTokenNotConfiguredBadge": "Not set",
       "statusTitle": "Domain & Certificate Status",
       "statusDesc": "Live inspection of saved DNS credentials and host production TLS certificates",
       "primaryDomain": "Primary Domain",

@@ -94,6 +94,18 @@
       "warn": "Action Needed"
     },
     "quick": {
+      "inboundsTitle": "Inbounds",
+      "inboundsDesc": "Manage XHTTP, WS, REALITY, and multi-protocol listeners",
+      "inboundsAction": "Manage Inbounds",
+      "clientsTitle": "Clients & Subscriptions",
+      "clientsDesc": "Issue user credentials, quotas, groups, and client exports",
+      "clientsAction": "Manage Clients",
+      "outboundsTitle": "Outbounds & WARP",
+      "outboundsDesc": "Configure WARP tunnels, upstream proxies, and egress policies",
+      "outboundsAction": "Manage Outbounds",
+      "upgradeTitle": "Version & Upgrade",
+      "upgradeDesc": "Inspect active release versions and run verified online upgrades",
+      "upgradeAction": "Check Updates",
       "nodeConfigTitle": "Node Configuration",
       "nodeConfigDesc": "Edit domains, ports, traffic weights, WARP, and companion services",
       "nodeConfigAction": "Open Config",

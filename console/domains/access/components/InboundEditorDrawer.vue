@@ -5,26 +5,31 @@ import {
   DkBadge,
   DkBanner,
   DkButton,
+  DkCheckbox,
+  DkCodeBlock,
   DkDrawer,
   DkField,
   DkSection,
   DkSelect,
   DkSwitch,
+  DkTabs,
+  DkTonalRow,
   useToast,
   type DkSelectOption,
+  type DkTabItem,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
 import type {
-  BuiltinInboundKind,
-  BuiltinInboundPatch,
-  BuiltinInboundView,
   CatalogueCapabilitiesResponse,
   CatalogueCommitResponse,
   CatalogueOverviewResponse,
+  CatalogueTransport,
   Host,
   Inbound,
   InboundStackCapability,
+  Listener,
   Protocol,
+  Security,
   TunnelNetwork,
   VlessFlow,
   XhttpMode,
@@ -35,7 +40,7 @@ const props = defineProps<{
   open: boolean
   inboundId: string | null
   initialInbound: Inbound | null
-  builtinInbound?: BuiltinInboundView | null
+  isClone?: boolean
   overview: CatalogueOverviewResponse
   capabilities: CatalogueCapabilitiesResponse | null
 }>()
@@ -49,39 +54,25 @@ const { t } = useConsoleI18n()
 const toast = useToast()
 const { commitEdits } = useAccessCatalogueMutations()
 
+const activeTab = ref<string>('basic')
 const busy = ref(false)
 const dryRunResult = ref<CatalogueCommitResponse | null>(null)
 
-// Builtin inbound form state
-const isBuiltinMode = computed(() => Boolean(props.builtinInbound))
-const builtinKind = computed<BuiltinInboundKind | null>(() => {
-  const id = props.builtinInbound?.id
-  if (id === 'xhttp' || id === 'ws' || id === 'reality') return id
-  return null
-})
-const builtinPath = ref('')
-const builtinPort = ref('8443')
-const builtinRealityDomain = ref('')
-const builtinXhttpMode = ref<string>('auto')
-const builtinWeightXhttp = ref('80')
-const builtinWeightWs = ref('15')
-const builtinWeightReality = ref('5')
-const builtinRotateUuid = ref(false)
-const builtinRotateRealityKeys = ref(false)
-
-// Custom inbound form state
+// Tab 1: Basic
 const remark = ref('')
-const protocol = ref<Protocol>('hysteria2')
-const stackKey = ref('')
+const tag = ref('')
+const enabled = ref(true)
+const listen = ref('')
+const listener = ref<Listener>('dedicated')
 const port = ref('8444')
-const path = ref('')
-const fallbackParent = ref('')
-const xhttpMode = ref<string>('')
+const expiresDate = ref('')
+const createDefaultHost = ref(true)
+
+// Tab 2: Protocol
+const protocol = ref<Protocol>('vless')
 const flow = ref<string>('')
 const vlessEncryption = ref(false)
-const sniffing = ref(true)
-const enabled = ref(true)
-const createDefaultHost = ref(true)
+const fallbackParent = ref('')
 
 // Tunnel fields
 const tunnelListen = ref('127.0.0.1')
@@ -97,14 +88,46 @@ const tunGateway = ref('10.200.0.1/24')
 const tunSources = ref('10.200.0.0/24')
 const tunDestinations = ref('0.0.0.0/0')
 
-function makeStackKey(cap: InboundStackCapability): string {
-  return `${cap.transport}|${cap.security}|${cap.listener}`
-}
+// Tab 3: Transport
+const transport = ref<CatalogueTransport>('xhttp')
+const path = ref('')
+const xhttpMode = ref<string>('')
+const udsSocket = ref('')
+
+// Tab 4: Security
+const security = ref<Security>('tls')
+const realityTarget = ref('')
+const realityServerNames = ref('')
+const xver = ref<string>('0')
+
+// Tab 5: Sniffing
+const sniffing = ref(true)
+const sniffingOverride = ref<string[]>(['http', 'tls', 'quic'])
+const routeOnly = ref(false)
+
+// Tab 6: Advanced JSON
+const streamExtra = ref('')
+
+const SNIFFING_PROTOCOLS = ['http', 'tls', 'quic', 'fakedns'] as const
+const STREAM_EXTRA_MAX_BYTES = 4096
+
+const tabs = computed<DkTabItem[]>(() => [
+  { id: 'basic', label: t('access.inbounds.tabBasic'), icon: 'sliders' },
+  { id: 'protocol', label: t('access.inbounds.tabProtocol'), icon: 'cpu' },
+  { id: 'transport', label: t('access.inbounds.tabTransport'), icon: 'cable' },
+  { id: 'security', label: t('access.inbounds.tabSecurity'), icon: 'shield-check' },
+  { id: 'sniffing', label: t('access.inbounds.tabSniffing'), icon: 'radar' },
+  { id: 'advanced', label: t('access.inbounds.tabAdvanced'), icon: 'code' },
+])
+
+const combinations = computed<InboundStackCapability[]>(() =>
+  props.capabilities?.combinations ?? [],
+)
 
 const protocolOptions = computed<DkSelectOption[]>(() => {
   const seen = new Set<Protocol>()
   const opts: DkSelectOption[] = []
-  for (const cap of props.capabilities?.combinations ?? []) {
+  for (const cap of combinations.value) {
     if (seen.has(cap.protocol)) continue
     seen.add(cap.protocol)
     opts.push({ value: cap.protocol, label: `${cap.protocol} (${cap.runtime})` })
@@ -112,20 +135,60 @@ const protocolOptions = computed<DkSelectOption[]>(() => {
   return opts
 })
 
-const stacksForProtocol = computed<InboundStackCapability[]>(() =>
-  (props.capabilities?.combinations ?? []).filter(c => c.protocol === protocol.value),
+const capsForProtocol = computed<InboundStackCapability[]>(() =>
+  combinations.value.filter(c => c.protocol === protocol.value),
 )
 
-const stackOptions = computed<DkSelectOption[]>(() =>
-  stacksForProtocol.value.map(cap => ({
-    value: makeStackKey(cap),
-    label: `${cap.transport} / ${cap.security} / ${cap.listener}`,
-  })),
+const transportOptions = computed<DkSelectOption[]>(() => {
+  const seen = new Set<CatalogueTransport>()
+  const opts: DkSelectOption[] = []
+  for (const cap of capsForProtocol.value) {
+    if (seen.has(cap.transport)) continue
+    seen.add(cap.transport)
+    opts.push({ value: cap.transport, label: cap.transport })
+  }
+  return opts
+})
+
+const capsForProtocolTransport = computed<InboundStackCapability[]>(() =>
+  capsForProtocol.value.filter(c => c.transport === transport.value),
 )
 
-const selectedStack = computed<InboundStackCapability | undefined>(() =>
-  stacksForProtocol.value.find(c => makeStackKey(c) === stackKey.value) ?? stacksForProtocol.value[0],
-)
+const securityOptions = computed<DkSelectOption[]>(() => {
+  const seen = new Set<Security>()
+  const opts: DkSelectOption[] = []
+  for (const cap of capsForProtocolTransport.value) {
+    if (seen.has(cap.security)) continue
+    seen.add(cap.security)
+    opts.push({ value: cap.security, label: securityOptionLabel(cap.security) })
+  }
+  return opts
+})
+
+const listenerOptions = computed<DkSelectOption[]>(() => {
+  const seen = new Set<Listener>()
+  const opts: DkSelectOption[] = []
+  // Show all listeners supported by the current protocol so Basic tab can switch dedicated <-> shared-https directly
+  for (const cap of capsForProtocol.value) {
+    if (seen.has(cap.listener)) continue
+    seen.add(cap.listener)
+    opts.push({ value: cap.listener, label: listenerOptionLabel(cap.listener) })
+  }
+  return opts
+})
+
+function securityOptionLabel(sec: Security): string {
+  if (sec === 'reality') return t('access.hosts.securityReality')
+  if (sec === 'tls') return t('access.hosts.securityTls')
+  return t('access.hosts.securityNone')
+}
+
+function listenerOptionLabel(lis: Listener): string {
+  if (lis === 'shared-https') return t('access.inbounds.listenerSharedHttps')
+  if (lis === 'fallback') return t('access.inbounds.listenerFallback')
+  if (lis === 'namespace') return t('access.inbounds.listenerNamespace')
+  return t('access.inbounds.listenerDedicated')
+}
 
 const fallbackParentOptions = computed<DkSelectOption[]>(() => {
   const opts: DkSelectOption[] = []
@@ -138,31 +201,32 @@ const fallbackParentOptions = computed<DkSelectOption[]>(() => {
   return opts
 })
 
-const needsPort = computed(() => selectedStack.value?.listener === 'dedicated')
-const needsPath = computed(() => {
-  const st = selectedStack.value
-  if (!st) return false
-  return st.listener === 'shared-https' || st.transport === 'xhttp' || st.transport === 'ws' || st.transport === 'httpupgrade' || st.transport === 'grpc'
-})
-const needsFallbackParent = computed(() => selectedStack.value?.listener === 'fallback')
-const isXhttp = computed(() => selectedStack.value?.transport === 'xhttp')
+const needsPort = computed(() => listener.value === 'dedicated')
+const isSharedHttps = computed(() => listener.value === 'shared-https')
+const needsPath = computed(() =>
+  listener.value === 'shared-https'
+  || transport.value === 'xhttp'
+  || transport.value === 'ws'
+  || transport.value === 'httpupgrade'
+  || transport.value === 'grpc',
+)
+const needsFallbackParent = computed(() => listener.value === 'fallback')
+const isXhttp = computed(() => transport.value === 'xhttp')
 const isVless = computed(() => protocol.value === 'vless')
 const isTunnel = computed(() => protocol.value === 'tunnel')
 const isTun = computed(() => protocol.value === 'tun')
+const isReality = computed(() => security.value === 'reality')
+const isTls = computed(() => security.value === 'tls')
 const canCreateDefaultHost = computed(() =>
-  !isBuiltinMode.value && !props.inboundId && !isTunnel.value && !isTun.value,
+  !props.inboundId && !isTunnel.value && !isTun.value,
 )
 
 const xhttpModeOptions: DkSelectOption[] = [
+  { value: '', label: 'auto' },
   { value: 'auto', label: 'auto' },
   { value: 'stream-one', label: 'stream-one' },
   { value: 'stream-up', label: 'stream-up' },
   { value: 'packet-up', label: 'packet-up' },
-]
-
-const customXhttpModeOptions: DkSelectOption[] = [
-  { value: '', label: 'auto' },
-  ...xhttpModeOptions,
 ]
 
 const flowOptions: DkSelectOption[] = [
@@ -177,38 +241,138 @@ const tunnelNetworkOptions: DkSelectOption[] = [
   { value: 'both', label: 'TCP + UDP' },
 ]
 
+const xverOptions: DkSelectOption[] = [
+  { value: '0', label: '0 (Off)' },
+  { value: '1', label: '1 (PROXY v1)' },
+  { value: '2', label: '2 (PROXY v2)' },
+]
+
 const drawerTitle = computed(() => {
-  if (props.builtinInbound) {
-    return t('access.inbounds.drawerBuiltinTitle', { remark: props.builtinInbound.remark })
-  }
-  return props.inboundId ? t('access.inbounds.drawerEditTitle') : t('access.inbounds.drawerCreateTitle')
+  if (props.inboundId) return t('access.inbounds.drawerEditTitle')
+  if (props.isClone) return t('access.inbounds.drawerCloneTitle')
+  return t('access.inbounds.drawerCreateTitle')
 })
 
-const drawerSubtitle = computed(() =>
-  props.builtinInbound
-    ? t('access.inbounds.drawerBuiltinSubtitle')
-    : t('access.inbounds.drawerSubtitle'),
-)
+// Live JSON validation for stream_extra
+const streamExtraValidation = computed(() => {
+  const raw = streamExtra.value.trim()
+  if (!raw) {
+    return { bytes: 0, valid: true, error: '', warning: '' }
+  }
+  const bytes = new TextEncoder().encode(raw).length
+  if (bytes > STREAM_EXTRA_MAX_BYTES) {
+    return {
+      bytes,
+      valid: false,
+      error: t('access.inbounds.streamExtraTooLarge', { bytes }),
+      warning: '',
+    }
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {
+        bytes,
+        valid: false,
+        error: t('access.inbounds.streamExtraInvalidJson'),
+        warning: '',
+      }
+    }
+    const obj = parsed as Record<string, unknown>
+    const hasReserved = 'network' in obj || 'security' in obj
+    return {
+      bytes,
+      valid: true,
+      error: '',
+      warning: hasReserved ? t('access.inbounds.streamExtraReservedKeys') : '',
+    }
+  } catch {
+    return {
+      bytes,
+      valid: false,
+      error: t('access.inbounds.streamExtraInvalidJson'),
+      warning: '',
+    }
+  }
+})
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+function unixToDateInput(ts?: number | null): string {
+  if (!ts) return ''
+  const d = new Date(ts * 1000)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+}
+
+function dateInputToUnix(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const ms = Date.parse(`${trimmed}T23:59:59Z`)
+  if (!Number.isFinite(ms) || ms <= 0) return null
+  return Math.floor(ms / 1000)
+}
+
+function splitList(raw: string): string[] {
+  return raw
+    .split(/[\n,]+/)
+    .map(s => s.trim())
+    .filter(Boolean)
+}
+
+function toggleSniffingOverride(proto: string, checked: boolean) {
+  if (checked) {
+    if (!sniffingOverride.value.includes(proto)) {
+      sniffingOverride.value = [...sniffingOverride.value, proto]
+    }
+  } else {
+    sniffingOverride.value = sniffingOverride.value.filter(item => item !== proto)
+  }
+}
+
+function snapToValidCombination(prefer?: { listener?: Listener }) {
+  const caps = capsForProtocol.value
+  if (caps.length === 0) return
+
+  if (prefer?.listener) {
+    const exact = caps.find(
+      c => c.listener === prefer.listener && c.transport === transport.value && c.security === security.value,
+    )
+    if (exact) return
+    const byListenerTransport = caps.find(c => c.listener === prefer.listener && c.transport === transport.value)
+    if (byListenerTransport) {
+      security.value = byListenerTransport.security
+      return
+    }
+    const byListener = caps.find(c => c.listener === prefer.listener)
+    if (byListener) {
+      transport.value = byListener.transport
+      security.value = byListener.security
+      return
+    }
+  }
+
+  // Ensure transport is valid for protocol
+  if (!caps.some(c => c.transport === transport.value)) {
+    transport.value = caps[0]!.transport
+  }
+  const byTr = caps.filter(c => c.transport === transport.value)
+  // Ensure security is valid for (protocol, transport)
+  if (!byTr.some(c => c.security === security.value)) {
+    security.value = byTr[0]!.security
+  }
+  const byTrSec = byTr.filter(c => c.security === security.value)
+  // Ensure listener is valid for (protocol, transport, security)
+  if (!byTrSec.some(c => c.listener === listener.value)) {
+    listener.value = byTrSec[0]!.listener
+  }
+}
 
 function resetForm() {
+  activeTab.value = 'basic'
   dryRunResult.value = null
-
-  const bi = props.builtinInbound
-  if (bi) {
-    const xh = props.overview.builtin_inbounds.find(item => item.id === 'xhttp')
-    const ws = props.overview.builtin_inbounds.find(item => item.id === 'ws')
-    const re = props.overview.builtin_inbounds.find(item => item.id === 'reality')
-    builtinPath.value = bi.path || ''
-    builtinPort.value = String(bi.port || 8443)
-    builtinRealityDomain.value = bi.reality_domain || props.overview.reality_domain || ''
-    builtinXhttpMode.value = bi.xhttp_mode || 'auto'
-    builtinWeightXhttp.value = String(xh?.weight_percent ?? 80)
-    builtinWeightWs.value = String(ws?.weight_percent ?? 15)
-    builtinWeightReality.value = String(re?.weight_percent ?? 5)
-    builtinRotateUuid.value = false
-    builtinRotateRealityKeys.value = false
-    return
-  }
 
   tunnelListen.value = '127.0.0.1'
   tunnelNetwork.value = 'tcp'
@@ -224,23 +388,37 @@ function resetForm() {
   const ib = props.initialInbound
   if (ib) {
     remark.value = ib.remark
+    tag.value = ib.tag ?? ''
+    enabled.value = ib.enabled
+    listen.value = ib.listen ?? ''
     protocol.value = ib.protocol
-    const matched = (props.capabilities?.combinations ?? []).find(
+    const matched = combinations.value.find(
       c => c.protocol === ib.protocol
         && (!ib.transport || c.transport === ib.transport)
         && (!ib.security || c.security === ib.security)
         && (!ib.listener || c.listener === ib.listener),
     )
-    stackKey.value = matched ? makeStackKey(matched) : ''
+    transport.value = ib.transport ?? matched?.transport ?? 'raw'
+    security.value = ib.security ?? matched?.security ?? 'none'
+    listener.value = ib.listener ?? matched?.listener ?? 'dedicated'
     port.value = String(ib.port || 0)
+    expiresDate.value = unixToDateInput(ib.expires)
     path.value = ib.path || ''
+    udsSocket.value = ib.uds_socket ?? ''
     fallbackParent.value = ib.fallback_parent || ''
     xhttpMode.value = ib.xhttp_mode || ''
     flow.value = ib.flow || ''
     vlessEncryption.value = Boolean(ib.vless_encryption)
+    realityTarget.value = ib.reality_target ?? ''
+    realityServerNames.value = (ib.reality_server_names ?? []).join(', ')
+    xver.value = String(ib.xver ?? 0)
     sniffing.value = ib.sniffing !== false
-    enabled.value = ib.enabled
-    createDefaultHost.value = false
+    sniffingOverride.value = ib.sniffing_override && ib.sniffing_override.length > 0
+      ? [...ib.sniffing_override]
+      : ['http', 'tls', 'quic']
+    routeOnly.value = Boolean(ib.route_only)
+    streamExtra.value = ib.stream_extra ?? ''
+    createDefaultHost.value = Boolean(props.isClone)
     if (ib.tunnel) {
       tunnelListen.value = ib.tunnel.listen
       tunnelNetwork.value = ib.tunnel.network
@@ -258,97 +436,95 @@ function resetForm() {
     return
   }
 
+  // Fresh create defaults
+  const firstCap = combinations.value[0]
   remark.value = ''
-  const firstCap = props.capabilities?.combinations[0]
-  protocol.value = firstCap?.protocol ?? 'hysteria2'
-  stackKey.value = firstCap ? makeStackKey(firstCap) : ''
+  tag.value = ''
+  enabled.value = true
+  listen.value = ''
+  protocol.value = firstCap?.protocol ?? 'vless'
+  transport.value = firstCap?.transport ?? 'xhttp'
+  security.value = firstCap?.security ?? 'tls'
+  listener.value = firstCap?.listener ?? 'dedicated'
   port.value = '8444'
+  expiresDate.value = ''
   path.value = ''
+  udsSocket.value = ''
   fallbackParent.value = ''
   xhttpMode.value = ''
   flow.value = ''
   vlessEncryption.value = false
+  realityTarget.value = props.overview.reality_domain ? `${props.overview.reality_domain}:443` : ''
+  realityServerNames.value = props.overview.reality_domain || ''
+  xver.value = '0'
   sniffing.value = true
-  enabled.value = true
-  createDefaultHost.value = (firstCap?.listener ?? 'dedicated') === 'dedicated'
+  sniffingOverride.value = ['http', 'tls', 'quic']
+  routeOnly.value = false
+  streamExtra.value = ''
+  createDefaultHost.value = true
 }
 
-watch(() => [props.open, props.inboundId, props.initialInbound, props.builtinInbound], ([isOpen]) => {
-  if (isOpen) resetForm()
-}, { immediate: true })
-
 watch(
-  [protocol, stacksForProtocol],
-  ([, stacks]) => {
-    if (isBuiltinMode.value || stacks.length === 0) return
-    if (stacks.some(s => makeStackKey(s) === stackKey.value)) return
-    const ib = props.initialInbound
-    if (ib && ib.protocol === protocol.value) {
-      const matched = stacks.find(
-        c => (!ib.transport || c.transport === ib.transport)
-          && (!ib.security || c.security === ib.security)
-          && (!ib.listener || c.listener === ib.listener),
-      )
-      if (matched) {
-        stackKey.value = makeStackKey(matched)
-        return
-      }
-    }
-    stackKey.value = makeStackKey(stacks[0]!)
+  () => [props.open, props.inboundId, props.initialInbound, props.isClone],
+  ([isOpen]) => {
+    if (isOpen) resetForm()
   },
   { immediate: true },
 )
 
-watch(selectedStack, (stack) => {
-  if (!isBuiltinMode.value && !props.inboundId && stack) {
-    createDefaultHost.value = stack.listener === 'dedicated'
-  }
-})
-
-function splitList(raw: string): string[] {
-  return raw
-    .split(/[\n,]+/)
-    .map(s => s.trim())
-    .filter(Boolean)
+function onProtocolChange(next: string) {
+  protocol.value = next as Protocol
+  snapToValidCombination()
 }
 
-function buildBuiltinPatch(): BuiltinInboundPatch {
-  const kind = builtinKind.value
-  const xw = Number.parseInt(builtinWeightXhttp.value, 10)
-  const ww = Number.parseInt(builtinWeightWs.value, 10)
-  const rw = Number.parseInt(builtinWeightReality.value, 10)
-  const weightsValid = Number.isFinite(xw) && Number.isFinite(ww) && Number.isFinite(rw)
-
-  return {
-    path: kind === 'xhttp' || kind === 'ws' ? (builtinPath.value.trim() || null) : null,
-    port: kind === 'reality' ? (Number.parseInt(builtinPort.value, 10) || null) : null,
-    reality_domain: kind === 'reality' ? (builtinRealityDomain.value.trim() || null) : null,
-    xhttp_mode: kind === 'xhttp' && builtinXhttpMode.value ? (builtinXhttpMode.value as XhttpMode) : null,
-    weights: weightsValid
-      ? { xhttp_weight: xw, ws_weight: ww, reality_weight: rw }
-      : null,
-    rotate_client_uuid: builtinRotateUuid.value,
-    rotate_reality_keys: kind === 'reality' ? builtinRotateRealityKeys.value : false,
-  }
+function onTransportChange(next: string) {
+  transport.value = next as CatalogueTransport
+  snapToValidCombination()
 }
 
-function buildCustomPayload(): Inbound {
-  const st = selectedStack.value
+function onSecurityChange(next: string) {
+  security.value = next as Security
+  snapToValidCombination()
+}
+
+function onListenerChange(next: string) {
+  listener.value = next as Listener
+  snapToValidCombination({ listener: listener.value })
+}
+
+function buildPayload(): Inbound {
+  const parsedXver = Number.parseInt(xver.value, 10)
+  const serverNames = splitList(realityServerNames.value)
+  const trimmedExtra = streamExtra.value.trim()
+  const trimmedTag = tag.value.trim()
+  const trimmedListen = listen.value.trim()
+  const trimmedUds = udsSocket.value.trim()
+  const trimmedRealityTarget = realityTarget.value.trim()
+
   return {
     remark: remark.value.trim(),
+    tag: trimmedTag || null,
     protocol: protocol.value,
-    transport: st?.transport ?? null,
-    security: st?.security ?? null,
-    listener: st?.listener ?? null,
+    transport: transport.value,
+    security: security.value,
+    listener: listener.value,
+    listen: trimmedListen || null,
     port: needsPort.value ? (Number.parseInt(port.value, 10) || 0) : 0,
     path: needsPath.value ? path.value.trim() : '',
+    uds_socket: isSharedHttps.value && trimmedUds ? trimmedUds : null,
     fallback_parent: needsFallbackParent.value && fallbackParent.value ? fallbackParent.value : null,
     xhttp_mode: isXhttp.value && xhttpMode.value ? (xhttpMode.value as XhttpMode) : null,
     flow: isVless.value && flow.value ? (flow.value as VlessFlow) : null,
     vless_encryption: isVless.value ? vlessEncryption.value : null,
+    reality_target: isReality.value && trimmedRealityTarget ? trimmedRealityTarget : null,
+    reality_server_names: isReality.value && serverNames.length > 0 ? serverNames : null,
+    xver: (isReality.value || isTls.value) && Number.isFinite(parsedXver) && parsedXver > 0 ? parsedXver : null,
     sniffing: sniffing.value,
+    sniffing_override: sniffing.value && sniffingOverride.value.length > 0 ? [...sniffingOverride.value] : null,
+    route_only: sniffing.value ? routeOnly.value : null,
+    stream_extra: trimmedExtra || null,
     enabled: enabled.value,
-    expires: props.initialInbound?.expires ?? null,
+    expires: dateInputToUnix(expiresDate.value),
     tunnel: isTunnel.value
       ? {
           listen: tunnelListen.value.trim(),
@@ -369,6 +545,8 @@ function buildCustomPayload(): Inbound {
       : null,
   }
 }
+
+const configPreviewJson = computed(() => JSON.stringify(buildPayload(), null, 2))
 
 function buildDefaultHostForInbound(inboundUuid: string, ib: Inbound): Host {
   const maxOrder = Object.values(props.overview.catalogue.hosts).reduce(
@@ -402,25 +580,13 @@ function buildDefaultHostForInbound(inboundUuid: string, ib: Inbound): Host {
 }
 
 async function runSubmit(dryRun: boolean) {
+  if (!streamExtraValidation.value.valid) {
+    activeTab.value = 'advanced'
+    return
+  }
   busy.value = true
   try {
-    if (isBuiltinMode.value && builtinKind.value && props.builtinInbound) {
-      const patch = buildBuiltinPatch()
-      const res = await commitEdits(
-        [{ kind: 'builtin_inbound', target: builtinKind.value, patch }],
-        { dryRun, baseRevision: props.overview.revision },
-      )
-      if (dryRun) {
-        dryRunResult.value = res
-      } else {
-        toast.success(t('access.inbounds.savedToast', { remark: props.builtinInbound.remark }))
-        emit('saved')
-        emit('update:open', false)
-      }
-      return
-    }
-
-    const value = buildCustomPayload()
+    const value = buildPayload()
     const res = await commitEdits(
       [{ kind: 'inbound', id: props.inboundId, value }],
       { dryRun, baseRevision: props.overview.revision },
@@ -464,7 +630,7 @@ async function runSubmit(dryRun: boolean) {
   <DkDrawer
     :open="open"
     :title="drawerTitle"
-    :subtitle="drawerSubtitle"
+    :subtitle="t('access.inbounds.drawerSubtitle')"
     width="lg"
     @update:open="v => emit('update:open', v)"
   >
@@ -482,86 +648,40 @@ async function runSubmit(dryRun: boolean) {
         </div>
       </DkBanner>
 
-      <template v-if="isBuiltinMode && builtinInbound">
-        <DkSection :title="t('access.inbounds.builtinTransportSection')">
-          <div v-if="builtinKind === 'xhttp' || builtinKind === 'ws'" class="nc-grid-2">
-            <DkField
-              v-model="builtinPath"
-              :label="t('access.inbounds.pathLabelInput')"
-              placeholder="/api/v1/stream"
-            />
-            <DkSelect
-              v-if="builtinKind === 'xhttp'"
-              v-model="builtinXhttpMode"
-              :label="t('access.inbounds.xhttpModeLabel')"
-              :options="xhttpModeOptions"
-            />
-          </div>
+      <DkTabs v-model="activeTab" :items="tabs" :label="drawerTitle" />
 
-          <div v-if="builtinKind === 'reality'" class="nc-grid-2">
-            <DkField
-              v-model="builtinPort"
-              type="number"
-              :label="t('access.inbounds.realityPort')"
-              required
-            />
-            <DkField
-              v-model="builtinRealityDomain"
-              :label="t('access.inbounds.realityDomain')"
-              placeholder="www.microsoft.com"
-              required
-            />
-          </div>
-        </DkSection>
-
-        <DkSection :title="t('access.inbounds.builtinWeightsSection')">
-          <div class="nc-grid-3">
-            <DkField v-model="builtinWeightXhttp" type="number" :label="t('access.inbounds.weightXhttpLabel')" />
-            <DkField v-model="builtinWeightWs" type="number" :label="t('access.inbounds.weightWsLabel')" />
-            <DkField v-model="builtinWeightReality" type="number" :label="t('access.inbounds.weightRealityLabel')" />
-          </div>
-        </DkSection>
-
-        <DkSection :title="t('access.inbounds.builtinRotateSection')">
-          <DkSwitch
-            v-model="builtinRotateUuid"
-            justify="between"
-            :label="t('access.inbounds.rotateUuidLabel')"
-            :description="t('access.inbounds.rotateUuidDesc')"
-          />
-          <DkSwitch
-            v-if="builtinKind === 'reality'"
-            v-model="builtinRotateRealityKeys"
-            justify="between"
-            :label="t('access.inbounds.rotateRealityKeysLabel')"
-            :description="t('access.inbounds.rotateRealityKeysDesc')"
-          />
-        </DkSection>
-      </template>
-
-      <template v-else>
-        <DkField
-          v-model="remark"
-          :label="t('access.inbounds.remarkLabel')"
-          :placeholder="t('access.inbounds.remarkPlaceholder')"
-          required
-        />
-
+      <!-- Tab 1: Basic -->
+      <div v-show="activeTab === 'basic'" class="nc-tab-pane">
         <div class="nc-grid-2">
-          <DkSelect
-            :model-value="protocol"
-            :label="t('access.inbounds.protocolLabel')"
-            :options="protocolOptions"
-            @update:model-value="v => { protocol = v as Protocol }"
+          <DkField
+            v-model="remark"
+            :label="t('access.inbounds.remarkLabel')"
+            :placeholder="t('access.inbounds.remarkPlaceholder')"
+            required
           />
-          <DkSelect
-            v-model="stackKey"
-            :label="t('access.inbounds.stackLabel')"
-            :options="stackOptions"
+          <DkField
+            v-model="tag"
+            :label="t('access.inbounds.tagLabel')"
+            :placeholder="t('access.inbounds.tagPlaceholder')"
+            :supporting-text="t('access.inbounds.tagHint')"
           />
         </div>
 
-        <div v-if="needsPort || needsPath" class="nc-grid-2">
+        <div class="nc-grid-2">
+          <DkSelect
+            :model-value="listener"
+            :label="t('access.inbounds.listenerLabel')"
+            :options="listenerOptions"
+            @update:model-value="onListenerChange"
+          />
+          <DkField
+            v-model="listen"
+            :label="t('access.inbounds.listenLabel')"
+            :placeholder="t('access.inbounds.listenPlaceholder')"
+          />
+        </div>
+
+        <div class="nc-grid-2">
           <DkField
             v-if="needsPort"
             v-model="port"
@@ -571,41 +691,51 @@ async function runSubmit(dryRun: boolean) {
             required
           />
           <DkField
-            v-if="needsPath"
-            v-model="path"
-            :label="t('access.inbounds.pathLabelInput')"
-            placeholder="/api/v1/stream"
-            :supporting-text="t('access.inbounds.pathHint')"
+            v-model="expiresDate"
+            type="date"
+            :label="t('access.inbounds.expiresLabel')"
+            :supporting-text="t('access.inbounds.expiresHint')"
           />
         </div>
+
+        <DkSwitch v-model="enabled" justify="between" :label="t('access.inbounds.enabledLabel')" />
+
+        <DkSwitch
+          v-if="canCreateDefaultHost"
+          v-model="createDefaultHost"
+          justify="between"
+          :label="t('access.inbounds.createDefaultHostLabel')"
+          :description="t('access.inbounds.createDefaultHostDesc')"
+        />
+      </div>
+
+      <!-- Tab 2: Protocol -->
+      <div v-show="activeTab === 'protocol'" class="nc-tab-pane">
+        <DkSelect
+          :model-value="protocol"
+          :label="t('access.inbounds.protocolLabel')"
+          :options="protocolOptions"
+          @update:model-value="onProtocolChange"
+        />
+
+        <template v-if="isVless">
+          <DkSelect
+            v-model="flow"
+            :label="t('access.inbounds.flowLabel')"
+            :options="flowOptions"
+          />
+          <DkSwitch
+            v-model="vlessEncryption"
+            justify="between"
+            :label="t('access.inbounds.vlessEncLabel')"
+          />
+        </template>
 
         <DkSelect
           v-if="needsFallbackParent"
           v-model="fallbackParent"
           :label="t('access.inbounds.fallbackParentLabel')"
           :options="fallbackParentOptions"
-        />
-
-        <div v-if="isXhttp || isVless" class="nc-grid-2">
-          <DkSelect
-            v-if="isXhttp"
-            v-model="xhttpMode"
-            :label="t('access.inbounds.xhttpModeLabel')"
-            :options="customXhttpModeOptions"
-          />
-          <DkSelect
-            v-if="isVless"
-            v-model="flow"
-            :label="t('access.inbounds.flowLabel')"
-            :options="flowOptions"
-          />
-        </div>
-
-        <DkSwitch
-          v-if="isVless"
-          v-model="vlessEncryption"
-          justify="between"
-          :label="t('access.inbounds.vlessEncLabel')"
         />
 
         <DkSection v-if="isTunnel" :title="t('access.inbounds.tunnelSection')">
@@ -637,7 +767,92 @@ async function runSubmit(dryRun: boolean) {
           <DkField v-model="tunSources" :label="t('access.inbounds.tunSourcesLabel')" />
           <DkField v-model="tunDestinations" :label="t('access.inbounds.tunDestinationsLabel')" />
         </DkSection>
+      </div>
 
+      <!-- Tab 3: Transport -->
+      <div v-show="activeTab === 'transport'" class="nc-tab-pane">
+        <div class="nc-grid-2">
+          <DkSelect
+            :model-value="transport"
+            :label="t('access.inbounds.transportLabel')"
+            :options="transportOptions"
+            @update:model-value="onTransportChange"
+          />
+          <DkSelect
+            v-if="isXhttp"
+            v-model="xhttpMode"
+            :label="t('access.inbounds.xhttpModeLabel')"
+            :options="xhttpModeOptions"
+          />
+        </div>
+
+        <DkField
+          v-if="needsPath"
+          v-model="path"
+          :label="t('access.inbounds.pathLabelInput')"
+          placeholder="/api/v1/stream"
+          :supporting-text="t('access.inbounds.pathHint')"
+        />
+
+        <DkField
+          v-if="isSharedHttps"
+          v-model="udsSocket"
+          :label="t('access.inbounds.udsSocketLabel')"
+          :placeholder="t('access.inbounds.udsSocketPlaceholder')"
+          :supporting-text="t('access.inbounds.udsSocketHint')"
+        />
+      </div>
+
+      <!-- Tab 4: Security -->
+      <div v-show="activeTab === 'security'" class="nc-tab-pane">
+        <div class="nc-grid-2">
+          <DkSelect
+            :model-value="security"
+            :label="t('access.inbounds.securityLabel')"
+            :options="securityOptions"
+            @update:model-value="onSecurityChange"
+          />
+          <DkSelect
+            v-if="isReality || isTls"
+            v-model="xver"
+            :label="t('access.inbounds.xverLabel')"
+            :options="xverOptions"
+          />
+        </div>
+
+        <template v-if="isReality">
+          <DkField
+            v-model="realityTarget"
+            :label="t('access.inbounds.realityTargetLabel')"
+            :placeholder="t('access.inbounds.realityTargetPlaceholder')"
+          />
+          <DkField
+            v-model="realityServerNames"
+            type="textarea"
+            :rows="2"
+            :label="t('access.inbounds.realityServerNamesLabel')"
+            :placeholder="t('access.inbounds.realityServerNamesPlaceholder')"
+            :supporting-text="t('access.inbounds.realityServerNamesHint')"
+          />
+          <DkTonalRow
+            :label="t('access.inbounds.realityKeyStatusTitle')"
+            :description="t('access.inbounds.realityKeyStatusDesc')"
+          >
+            <DkBadge tone="info" size="sm">{{ t('access.inbounds.pqSafeBadge') }}</DkBadge>
+          </DkTonalRow>
+        </template>
+
+        <DkTonalRow
+          v-else-if="isTls"
+          :label="t('access.inbounds.tlsCertStatusTitle')"
+          :description="t('access.inbounds.tlsCertStatusDesc', { domain: overview.domain || '-' })"
+        >
+          <DkBadge tone="success" size="sm">{{ t('access.hosts.securityTls') }}</DkBadge>
+        </DkTonalRow>
+      </div>
+
+      <!-- Tab 5: Sniffing -->
+      <div v-show="activeTab === 'sniffing'" class="nc-tab-pane">
         <DkSwitch
           v-model="sniffing"
           justify="between"
@@ -645,26 +860,82 @@ async function runSubmit(dryRun: boolean) {
           :description="t('access.inbounds.sniffingDesc')"
         />
 
-        <DkSwitch
-          v-if="canCreateDefaultHost"
-          v-model="createDefaultHost"
-          justify="between"
-          :label="t('access.inbounds.createDefaultHostLabel')"
-          :description="t('access.inbounds.createDefaultHostDesc')"
+        <template v-if="sniffing">
+          <DkSection :title="t('access.inbounds.sniffingOverrideLabel')">
+            <p class="nc-muted">{{ t('access.inbounds.sniffingOverrideHint') }}</p>
+            <div class="nc-check-row">
+              <DkCheckbox
+                v-for="proto in SNIFFING_PROTOCOLS"
+                :key="proto"
+                :model-value="sniffingOverride.includes(proto)"
+                :label="proto"
+                @update:model-value="checked => toggleSniffingOverride(proto, checked)"
+              />
+            </div>
+          </DkSection>
+
+          <DkSwitch
+            v-model="routeOnly"
+            justify="between"
+            :label="t('access.inbounds.routeOnlyLabel')"
+            :description="t('access.inbounds.routeOnlyDesc')"
+          />
+        </template>
+      </div>
+
+      <!-- Tab 6: Advanced JSON -->
+      <div v-show="activeTab === 'advanced'" class="nc-tab-pane">
+        <div class="nc-json-header">
+          <span class="nc-muted">{{ t('access.inbounds.streamExtraHint') }}</span>
+          <DkBadge
+            :tone="streamExtraValidation.valid ? 'neutral' : 'danger'"
+            size="sm"
+          >
+            {{ t('access.inbounds.streamExtraBytes', { bytes: streamExtraValidation.bytes }) }}
+          </DkBadge>
+        </div>
+
+        <DkField
+          v-model="streamExtra"
+          type="textarea"
+          :rows="5"
+          :label="t('access.inbounds.streamExtraLabel')"
+          :placeholder="t('access.inbounds.streamExtraPlaceholder')"
+          :error="streamExtraValidation.error || undefined"
         />
 
-        <DkSwitch v-model="enabled" justify="between" :label="t('access.inbounds.enabledLabel')" />
-      </template>
+        <DkBanner
+          v-if="streamExtraValidation.warning"
+          tone="warning"
+          :title="streamExtraValidation.warning"
+        />
+
+        <DkSection :title="t('access.inbounds.configPreviewTitle')">
+          <DkCodeBlock :code="configPreviewJson" language="json" />
+        </DkSection>
+      </div>
     </div>
 
     <template #footer>
       <DkButton variant="text" :disabled="busy" @click="emit('update:open', false)">
         {{ t('access.common.cancel') }}
       </DkButton>
-      <DkButton variant="tonal" icon="shield-check" :loading="busy" @click="runSubmit(true)">
+      <DkButton
+        variant="tonal"
+        icon="shield-check"
+        :loading="busy"
+        :disabled="!streamExtraValidation.valid"
+        @click="runSubmit(true)"
+      >
         {{ t('access.common.dryRun') }}
       </DkButton>
-      <DkButton variant="filled" icon="check" :loading="busy" @click="runSubmit(false)">
+      <DkButton
+        variant="filled"
+        icon="check"
+        :loading="busy"
+        :disabled="!streamExtraValidation.valid"
+        @click="runSubmit(false)"
+      >
         {{ t('access.common.save') }}
       </DkButton>
     </template>
@@ -677,14 +948,14 @@ async function runSubmit(dryRun: boolean) {
   flex-direction: column;
   gap: 16px;
 }
+.nc-tab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 .nc-grid-2 {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
-}
-.nc-grid-3 {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 12px;
 }
 .nc-impact-badges {
@@ -692,5 +963,22 @@ async function runSubmit(dryRun: boolean) {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 4px;
+}
+.nc-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding-top: 4px;
+}
+.nc-json-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nc-muted {
+  margin: 0;
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
 }
 </style>

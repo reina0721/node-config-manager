@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { HighSecSessionBanner, useAuth } from '~/platform/auth'
+import { useAuth } from '~/platform/auth'
 import { reportApiErrorToast, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
@@ -219,10 +219,31 @@ const sudoModeOptions = computed(() => [
 ])
 
 function formatDurationSeconds(secs: number): string {
-  if (secs % 86_400 === 0 && secs >= 86_400) return `${secs / 86_400}d`
-  if (secs % 3600 === 0 && secs >= 3600) return `${secs / 3600}h`
-  if (secs % 60 === 0 && secs >= 60) return `${secs / 60}m`
-  return `${secs}s`
+  if (!Number.isFinite(secs) || secs <= 0) return t('shell.duration.seconds', { n: 0 })
+  if (secs % 86_400 === 0 && secs >= 86_400) {
+    return t('shell.duration.days', { n: secs / 86_400 })
+  }
+  if (secs % 3600 === 0 && secs >= 3600) {
+    return t('shell.duration.hours', { n: secs / 3600 })
+  }
+  if (secs % 60 === 0 && secs >= 60) {
+    return t('shell.duration.minutes', { n: secs / 60 })
+  }
+  if (secs > 86_400) {
+    const days = Math.floor(secs / 86_400)
+    const hours = Math.floor((secs % 86_400) / 3600)
+    return hours > 0
+      ? `${t('shell.duration.days', { n: days })} ${t('shell.duration.hours', { n: hours })}`
+      : t('shell.duration.days', { n: days })
+  }
+  if (secs > 3600) {
+    const hours = Math.floor(secs / 3600)
+    const mins = Math.floor((secs % 3600) / 60)
+    return mins > 0
+      ? `${t('shell.duration.hours', { n: hours })} ${t('shell.duration.minutes', { n: mins })}`
+      : t('shell.duration.hours', { n: hours })
+  }
+  return t('shell.duration.seconds', { n: secs })
 }
 
 function buildDurationOptions(presets: readonly number[], currentValue: number): DkSelectOption[] {
@@ -379,8 +400,6 @@ function refreshAll() {
     </template>
 
     <SystemWorkspaceTabs active="panel" />
-
-    <HighSecSessionBanner />
 
     <DkAsyncBoundary
       :loading="query.isFetching.value"
@@ -650,6 +669,11 @@ function refreshAll() {
         :title="t('system.panel.passwordTitle')"
         :description="t('system.panel.passwordDesc')"
       >
+        <template #badge>
+          <DkBadge :tone="query.data.value?.administrator_configured ? 'success' : 'warning'" size="sm">
+            {{ query.data.value?.administrator_configured ? t('system.common.configured') : t('system.common.notConfigured') }}
+          </DkBadge>
+        </template>
         <DkSettingRow :title="t('system.panel.usernameLabel')">
           <DkField
             v-model="username"
@@ -662,7 +686,7 @@ function refreshAll() {
             v-model="currentPassword"
             type="password"
             :placeholder="t('system.panel.currentPasswordPlaceholder')"
-            autocomplete="off"
+            autocomplete="current-password"
           />
         </DkSettingRow>
         <DkSettingRow :title="t('system.panel.newPasswordLabel')">

@@ -15,10 +15,8 @@ import {
   DkField,
   DkIcon,
   DkIconButton,
-  DkKeyValue,
   DkSection,
   DkSelect,
-  DkSettingGroup,
   DkSettingRow,
   DkSpinner,
   DkSwitch,
@@ -29,6 +27,7 @@ import {
   type DkTableColumn,
 } from '~/ui'
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   fetchDeviceLinks,
   fetchDeviceProfile,
@@ -41,13 +40,13 @@ import {
   type ProxyDeviceSummary,
   type ShareLinksResponse,
 } from '../../api/accessApi.ts'
-import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
 import {
   useAccessCatalogueMutations,
   useCatalogueOverviewQuery,
 } from '../../composables/useAccessCatalogue.ts'
 
 const { t } = useConsoleI18n()
+const router = useRouter()
 const toast = useToast()
 const queryClient = useQueryClient()
 const { resetStats } = useAccessCatalogueMutations()
@@ -150,14 +149,29 @@ const tableRows = computed<ClientTableRow[]>(() => {
   return out
 })
 
+// Compact 1440px-safe column budget (total min <= 800px -> zero horizontal overflow with expanded sidebar)
 const columns = computed<DkTableColumn<ClientTableRow>[]>(() => [
-  { key: 'account', label: t('access.clients.colAccount'), minWidth: '210px' },
-  { key: 'status', label: t('access.clients.colStatus'), width: '130px' },
-  { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '215px' },
-  { key: 'expiry', label: t('access.clients.colExpiry'), width: '125px' },
-  { key: 'devices', label: t('access.clients.colDevices'), width: '115px' },
-  { key: 'actions', label: t('access.clients.colActions'), width: '164px', align: 'right' },
+  { key: 'account', label: t('access.clients.colAccount'), minWidth: '175px' },
+  { key: 'status', label: t('access.clients.colStatus'), width: '108px' },
+  { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '168px' },
+  { key: 'expiry', label: t('access.clients.colExpiry'), width: '102px' },
+  { key: 'devices', label: t('access.clients.colDevices'), width: '100px' },
+  { key: 'actions', label: t('access.clients.colActions'), width: '144px', align: 'right' },
 ])
+
+function formatHumanTtl(seconds?: number | null): string {
+  const s = seconds ?? 604800
+  if (s >= 86_400 && s % 86_400 === 0) {
+    return t('access.clients.ttlShortDays', { count: Math.round(s / 86_400) })
+  }
+  if (s >= 3_600 && s % 3_600 === 0) {
+    return t('access.clients.ttlShortHours', { count: Math.round(s / 3_600) })
+  }
+  if (s >= 60 && s % 60 === 0) {
+    return t('access.clients.ttlShortMinutes', { count: Math.round(s / 60) })
+  }
+  return t('access.clients.ttlShortSeconds', { count: s })
+}
 
 const busy = ref(false)
 const exportingAccounts = ref(false)
@@ -558,13 +572,6 @@ async function onConfirmRevokeDevice() {
       </DkButton>
     </template>
 
-    <AccessWorkspaceTabs
-      workspace="clients"
-      active-tab="clients"
-      :clients-count="accounts.length || undefined"
-      :groups-count="availableGroups.length || undefined"
-    />
-
     <DkAsyncBoundary
       :loading="query.isFetching.value"
       :has-data="Boolean(query.data.value)"
@@ -573,26 +580,38 @@ async function onConfirmRevokeDevice() {
       show-progress
       @retry="query.refetch()"
     >
-      <DkSettingGroup
-        icon="users"
-        :title="t('access.clients.gatewayTitle')"
-        :description="t('access.clients.gatewayDesc')"
-      >
-        <template #badge>
+      <div class="nc-gateway-strip">
+        <div class="nc-gateway-strip__info">
+          <span
+            class="nc-online-dot"
+            :class="payload?.enabled ? 'nc-online-dot--on' : 'nc-online-dot--off'"
+          />
+          <strong class="nc-gateway-strip__title">{{ t('access.clients.gatewayStripLabel') }}</strong>
           <DkBadge :tone="payload?.enabled ? 'success' : 'neutral'" size="sm">
-            {{ payload?.enabled ? t('access.common.enabled') : t('access.common.disabled') }}
+            {{ payload?.enabled ? t('access.clients.gatewayRunning') : t('access.clients.gatewayStopped') }}
           </DkBadge>
-        </template>
-        <DkKeyValue
-          :columns="2"
-          :items="[
-            { key: 'enabled', label: t('access.clients.gatewayStatus'), value: payload?.enabled ? t('access.clients.gatewayRunning') : t('access.clients.gatewayStopped') },
-            { key: 'ttl', label: t('access.clients.ttlLabel'), value: `${payload?.ttl_seconds ?? 604800}s`, mono: true },
-            { key: 'users', label: t('access.clients.usersCountLabel'), value: String(accounts.length), tabular: true },
-            { key: 'sessions', label: t('access.clients.sessionsCountLabel'), value: String(payload?.active_session_count ?? 0), tabular: true },
-          ]"
-        />
-      </DkSettingGroup>
+          <span class="nc-gateway-strip__sep" aria-hidden="true">·</span>
+          <span class="nc-gateway-strip__metric">
+            {{ t('access.clients.ttlLabel') }}: <strong>{{ formatHumanTtl(payload?.ttl_seconds) }}</strong>
+          </span>
+          <span class="nc-gateway-strip__sep" aria-hidden="true">·</span>
+          <span class="nc-gateway-strip__metric dk-tabular">
+            {{ t('access.clients.usersCountLabel') }}: <strong>{{ accounts.length }}</strong>
+          </span>
+          <span class="nc-gateway-strip__sep" aria-hidden="true">·</span>
+          <span class="nc-gateway-strip__metric dk-tabular">
+            {{ t('access.clients.sessionsCountLabel') }}: <strong>{{ payload?.active_session_count ?? 0 }}</strong>
+          </span>
+        </div>
+        <div class="nc-gateway-strip__links">
+          <DkButton variant="text" size="sm" icon="share-2" @click="router.push('/access/share')">
+            {{ t('access.clients.quickShareAction') }}
+          </DkButton>
+          <DkButton variant="text" size="sm" icon="download" @click="router.push('/access/clients-export')">
+            {{ t('access.clients.quickExportAction') }}
+          </DkButton>
+        </div>
+      </div>
 
       <div class="nc-filter-toolbar">
         <DkField
@@ -727,22 +746,26 @@ async function onConfirmRevokeDevice() {
         <template #cell-actions="{ row }">
           <div v-if="row.rowType === 'account'" class="nc-action-cell">
             <DkIconButton
+              size="sm"
               icon="plus"
               :label="t('access.clients.addDeviceAction')"
               @click.stop="deviceDialogAccount = row.account"
             />
             <DkIconButton
+              size="sm"
               icon="sliders"
               :label="t('access.common.edit')"
               @click.stop="openEditAccount(row.account)"
             />
             <DkIconButton
+              size="sm"
               icon="rotate-ccw"
               :label="t('access.clients.resetTrafficAction')"
               :disabled="busy || row.accountDevices.length === 0"
               @click.stop="onResetAccountTraffic(row.account)"
             />
             <DkIconButton
+              size="sm"
               icon="trash"
               :label="t('access.clients.deleteAction')"
               @click.stop="deleteAccountTarget = row.account"
@@ -751,6 +774,7 @@ async function onConfirmRevokeDevice() {
           <div v-else-if="row.device" class="nc-action-cell">
             <DkIconButton
               v-if="row.device.active"
+              size="sm"
               icon="copy"
               :label="t('access.clients.copySubUrlAction')"
               :disabled="busy"
@@ -758,6 +782,7 @@ async function onConfirmRevokeDevice() {
             />
             <DkIconButton
               v-if="row.device.active"
+              size="sm"
               icon="link"
               :label="t('access.clients.linksAction')"
               :disabled="busy"
@@ -765,6 +790,7 @@ async function onConfirmRevokeDevice() {
             />
             <DkIconButton
               v-if="row.device.active"
+              size="sm"
               icon="download"
               label="Mihomo"
               :disabled="busy"
@@ -772,6 +798,7 @@ async function onConfirmRevokeDevice() {
             />
             <DkIconButton
               v-if="row.device.active"
+              size="sm"
               icon="x"
               :label="t('access.clients.revokeAction')"
               @click.stop="revokeDeviceTarget = row.device"
@@ -964,6 +991,45 @@ async function onConfirmRevokeDevice() {
 </template>
 
 <style scoped>
+.nc-gateway-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 8px 14px;
+  border-radius: var(--dk-radius-lg);
+  background: var(--dk-surface-card);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+.nc-gateway-strip__info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.nc-gateway-strip__title {
+  font-size: var(--dk-text-sm);
+  font-weight: var(--dk-weight-semibold);
+}
+.nc-gateway-strip__metric {
+  font-size: var(--dk-text-xs);
+  color: var(--md-sys-color-on-surface-variant);
+}
+.nc-gateway-strip__metric strong {
+  color: var(--md-sys-color-on-surface);
+  font-weight: var(--dk-weight-semibold);
+}
+.nc-gateway-strip__sep {
+  color: var(--md-sys-color-outline);
+}
+.nc-gateway-strip__links {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+}
 .nc-filter-toolbar {
   display: flex;
   flex-wrap: wrap;

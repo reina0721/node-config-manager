@@ -1184,9 +1184,9 @@ impl HostDiagnosticsRunner {
                 && files_ok;
         }
 
-        // 5. Dedicated TCP inbound listener reachability checks on loopback
+        // 5. Dedicated TCP inbound listener reachability checks
         let cat = nodectl_contracts::catalogue::adapt_legacy_v1_to_catalogue(cfg);
-        let mut dedicated_tcp_ports = std::collections::BTreeSet::new();
+        let mut dedicated_tcp_targets = std::collections::BTreeSet::new();
         for ib in cat.inbounds.values() {
             if !ib.enabled || ib.port == 0 {
                 continue;
@@ -1195,33 +1195,30 @@ impl HostDiagnosticsRunner {
                 continue;
             };
             if stack.listener == nodectl_contracts::catalogue::Listener::Dedicated
-                && !matches!(
-                    ib.protocol,
-                    nodectl_contracts::catalogue::Protocol::Hysteria2
-                        | nodectl_contracts::catalogue::Protocol::Tuic
-                        | nodectl_contracts::catalogue::Protocol::Wireguard
-                        | nodectl_contracts::catalogue::Protocol::Amneziawg
-                        | nodectl_contracts::catalogue::Protocol::Masque
-                )
+                && !stack.uses_udp_socket()
             {
-                dedicated_tcp_ports.insert(ib.port);
+                let addr: std::net::IpAddr = ib
+                    .listen
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|listen| !listen.is_empty() && *listen != "0.0.0.0" && *listen != "::")
+                    .and_then(|listen| listen.parse::<std::net::IpAddr>().ok())
+                    .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+                dedicated_tcp_targets.insert(std::net::SocketAddr::new(addr, ib.port));
             }
         }
         let mut dedicated_tcp_ok = true;
-        if dedicated_tcp_ports.is_empty() {
+        if dedicated_tcp_targets.is_empty() {
             out.push_str("=== Dedicated TCP inbounds: none enabled ===\n");
         } else {
-            for port in &dedicated_tcp_ports {
-                let reachable = std::net::TcpStream::connect_timeout(
-                    &std::net::SocketAddr::from(([127, 0, 0, 1], *port)),
-                    Duration::from_secs(2),
-                )
-                .is_ok();
+            for target in &dedicated_tcp_targets {
+                let reachable =
+                    std::net::TcpStream::connect_timeout(target, Duration::from_secs(2)).is_ok();
                 if !reachable {
                     dedicated_tcp_ok = false;
                 }
                 out.push_str(&format!(
-                    "=== Dedicated TCP 127.0.0.1:{port} (reachable={reachable}) ===\n"
+                    "=== Dedicated TCP {target} (reachable={reachable}) ===\n"
                 ));
             }
         }
@@ -1244,7 +1241,7 @@ impl HostDiagnosticsRunner {
                 } else {
                     "failed"
                 },
-                if dedicated_tcp_ports.is_empty() {
+                if dedicated_tcp_targets.is_empty() {
                     "none"
                 } else if dedicated_tcp_ok {
                     "ok"

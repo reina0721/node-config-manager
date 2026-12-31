@@ -1,1 +1,75 @@
-{}
+{
+  "infra": {
+    "nav": {
+      "outbounds": "Outbounds",
+      "routing": "Routing",
+      "sitesTls": "Sites & TLS",
+      "nodes": "Nodes",
+      "ops": "Ops"
+    },
+    "xray": {
+      "title": "Xray Configuration",
+      "description": "Inspect the rendered runtime xray.json by section, copy or download JSON, and jump directly to resource editors.",
+      "sliceComplete": "Complete",
+      "sliceInbounds": "Inbounds",
+      "sliceOutbounds": "Outbounds",
+      "sliceRouting": "Routing",
+      "downloadAction": "Download JSON",
+      "downloadedToast": "Downloaded {filename}",
+      "jumpInbounds": "Inbounds",
+      "jumpOutbounds": "Outbounds",
+      "jumpRouting": "Routing Rules",
+      "editSection": "Edit in {target}",
+      "inboundsCount": "Inbounds",
+      "outboundsCount": "Outbounds",
+      "rulesCount": "Routing Rules",
+      "sliceTabsLabel": "Xray JSON sections",
+      "emptySlice": "No entries in this section."
+    },
+    "sites": {
+      "title": "Sites & TLS Certificates",
+      "description": "Manage domain DNS sync, ACME TLS certificates, 443 camouflage web services, and host node configuration.",
+      "quickLinksTitle": "443 Camouflage, Web Services & Host Config",
+      "quickLinksDesc": "Jump to the visual 443 web services overview, host node.toml editor, or deployment presets.",
+      "webServicesCardTitle": "443 Camouflage & Web Services",
+      "webServicesCardDesc": "Manage Nginx 443 entry, Network Lab landing page, LibreSpeed speedtest, and OpenList file portal.",
+      "openWebServicesAction": "Manage Web Services",
+      "openPresetsAction": "Presets & Policy",
+      "nodeConfigCardTitle": "Host Engine Config (node.toml)",
+      "nodeConfigCardDesc": "Adjust TLS/HTTP3 flags, listening ports, transport paths, isolated WARP tunnels, and release rollbacks.",
+      "openNodeConfigAction": "Open Node Config",
+      "openRevisionsAction": "Release Rollbacks",
+      "cfTokenConfiguredBadge": "Saved",
+      "cfTokenNotConfiguredBadge": "Not set"
+    },
+    "egress": {
+      "builtinTitle": "Built-In Outbounds & WARP",
+      "builtinDesc": "System outbounds (direct, block) and isolated WARP tunnels that never hijack the host default route.",
+      "listeningPorts": "Listening Ports (HTTP / HTTPS / REALITY)"
+    },
+    "services": {
+      "stateDeactivating": "Stopping",
+      "stateExited": "Exited",
+      "subState": {
+        "running": "Running",
+        "exited": "Exited",
+        "dead": "Stopped",
+        "listening": "Listening",
+        "waiting": "Waiting",
+        "auto-restart": "Auto-restarting",
+        "failed": "Failed",
+        "start-pre": "Starting",
+        "start": "Starting",
+        "stop": "Stopping",
+        "reload": "Reloading"
+      }
+    },
+    "jobs": {
+      "kindCatalogueCommit": "Catalogue Commit",
+      "kindOutboundTest": "Outbound Probe",
+      "kindSecretRotate": "Credential Rotation",
+      "kindFleetCopy": "Fleet Config Copy",
+      "kindPresetApply": "Preset Apply"
+    }
+  }
+}

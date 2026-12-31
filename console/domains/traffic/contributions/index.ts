@@ -2,12 +2,29 @@ import type { CommandContribution, NavContribution } from '~/sdk'
 
 export const trafficNavContributions: readonly NavContribution[] = [
   {
+    id: 'traffic.egress',
+    group: 'proxy',
+    labelKey: 'traffic.nav.egress',
+    icon: 'waypoints',
+    to: '/traffic/egress',
+    order: 50,
+  },
+  {
     id: 'traffic.routing',
-    group: 'traffic',
-    labelKey: 'traffic.nav.workspace',
+    group: 'proxy',
+    labelKey: 'traffic.nav.routing',
     icon: 'git-branch',
     to: '/traffic/routing',
-    order: 30,
+    order: 60,
+  },
+  {
+    id: 'traffic.dns',
+    group: 'infra',
+    labelKey: 'traffic.nav.sitesTls',
+    icon: 'globe',
+    to: '/traffic/dns',
+    order: 20,
+    matchPaths: ['/traffic/dns', '/config/node', '/config/presets'],
   },
 ]
 

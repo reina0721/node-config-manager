@@ -504,6 +504,154 @@ async fn exec_seed_defaults(
     }
 }
 
+fn build_share_links(
+    cfg: &Config,
+    secrets: &Secrets,
+    domain: &CatalogueDomain,
+    req: &ShareLinksRequest,
+) -> Result<ShareLinksResponse, DomainError> {
+    let (identity, client_label) = match req.device_id {
+        None => (ShareClientIdentity::NodeDefault, "node-default".to_owned()),
+        Some(dev_id) => {
+            let Some(lookup) = &domain.clients else {
+                return Err(DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "proxy-access module is not enabled in this build",
+                ));
+            };
+            let client = lookup.get_client(dev_id)?.ok_or_else(|| {
+                DomainError::new(ErrorCode::NotFound, "proxy-access device not found")
+            })?;
+            if !client.active {
+                return Err(DomainError::new(
+                    ErrorCode::Forbidden,
+                    "proxy-access device or account is revoked",
+                ));
+            }
+            let label = format!("{}/{}", client.username, client.label);
+            (
+                ShareClientIdentity::Device {
+                    device_id: client.device_id.to_string(),
+                    label: client.label,
+                    transit_uuid: client.transit_uuid.to_string(),
+                },
+                label,
+            )
+        }
+    };
+
+    let explicit_host_filter: BTreeSet<Uuid> = req.host_ids.iter().copied().collect();
+    let inbound_filter: BTreeSet<&str> = req.inbounds.iter().map(String::as_str).collect();
+
+    let cat = adapt_legacy_v1_to_catalogue(cfg);
+
+    let group_filter: Option<(BTreeSet<Uuid>, BTreeSet<String>)> = match req.group_id {
+        None => None,
+        Some(gid) => {
+            let group = cat.groups.get(&gid).ok_or_else(|| {
+                DomainError::new(ErrorCode::NotFound, "catalogue group not found")
+            })?;
+            let ib_strs = group.inbounds.iter().map(Uuid::to_string).collect();
+            Some((group.hosts.clone(), ib_strs))
+        }
+    };
+
+    let mut list: Vec<(Uuid, &Host)> = cat
+        .hosts
+        .iter()
+        .filter(|(id, h)| (h.enabled && !h.hidden) || explicit_host_filter.contains(id))
+        .map(|(id, h)| (*id, h))
+        .collect();
+    match cat.sub_sort_mode {
+        SubSortMode::HostOrder => list.sort_by_key(|(id, h)| (h.order, *id)),
+        SubSortMode::InboundGrouped => {
+            list.sort_by_key(|(id, h)| (h.inbound.as_str(), h.order, *id));
+        }
+    }
+    let raw_hosts: Vec<(Option<Uuid>, Host)> = list
+        .into_iter()
+        .map(|(id, h)| (Some(id), h.clone()))
+        .collect();
+
+    let device_scoped = matches!(identity, ShareClientIdentity::Device { .. });
+    let selected_hosts: Vec<(Option<Uuid>, Host)> = raw_hosts
+        .into_iter()
+        .filter(|(hid, h)| {
+            if !explicit_host_filter.is_empty()
+                && !hid.is_some_and(|id| explicit_host_filter.contains(&id))
+            {
+                return false;
+            }
+            if !inbound_filter.is_empty() && !inbound_filter.contains(h.inbound.as_str()) {
+                return false;
+            }
+            if let Some((g_hosts, g_inbounds)) = &group_filter {
+                let in_hosts = hid.is_some_and(|id| g_hosts.contains(&id));
+                let in_inbounds = g_inbounds.contains(&h.inbound);
+                if !in_hosts && !in_inbounds {
+                    return false;
+                }
+            }
+            let Some(target) = Catalogue::resolve_inbound_target(cfg, &h.inbound) else {
+                return false;
+            };
+            if !target.enabled {
+                return false;
+            }
+            if explicit_host_filter.is_empty() {
+                if !target_supports_share_uri(&target) {
+                    return false;
+                }
+                if device_scoped && !target_supports_device_scoped_share(&target) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    let total_addresses: usize = selected_hosts.iter().map(|(_, h)| h.addresses.len()).sum();
+    if req.include_qr && total_addresses > MAX_QR_LINKS {
+        return Err(DomainError::validation(format!(
+            "QR code generation supports at most {MAX_QR_LINKS} links per request"
+        )));
+    }
+
+    let mut links = Vec::with_capacity(total_addresses);
+    let mut uris = Vec::with_capacity(total_addresses);
+    for (host_id, host) in selected_hosts {
+        let compiled = compile_host_share_links(cfg, secrets, &host, &identity, req.include_qr)?;
+        for item in compiled {
+            uris.push(item.uri.clone());
+            links.push(ShareLinkItem {
+                host_id,
+                inbound: item.inbound,
+                remark: item.remark,
+                scheme: item.scheme,
+                address: item.address,
+                port: item.port,
+                security: item.security,
+                transport: item.transport,
+                uri: item.uri,
+                qr_svg: item.qr_svg,
+            });
+        }
+    }
+
+    let bundle_base64 = BASE64_STANDARD.encode(uris.join("\n").as_bytes());
+    let subscription_url = cfg
+        .distributes()
+        .then(|| format!("https://{}/nodes/", cfg.node.domain));
+
+    Ok(ShareLinksResponse {
+        client_label,
+        device_id: req.device_id,
+        subscription_url,
+        bundle_base64,
+        links,
+    })
+}
+
 async fn exec_share_links(state: DomainState<CatalogueDomain>, req: ShareLinksRequest) -> Response {
     let http = Arc::clone(&state.http);
     let domain = Arc::clone(&state.domain);
@@ -512,149 +660,7 @@ async fn exec_share_links(state: DomainState<CatalogueDomain>, req: ShareLinksRe
         .blocking
         .run(move || {
             let validated = http.store.load_validated_inputs()?;
-            let cfg = validated.config();
-            let secrets = validated.secrets();
-
-            let (identity, client_label) = match req.device_id {
-                None => (ShareClientIdentity::NodeDefault, "node-default".to_owned()),
-                Some(dev_id) => {
-                    let Some(lookup) = &domain.clients else {
-                        return Err(DomainError::new(
-                            ErrorCode::DependencyMissing,
-                            "proxy-access module is not enabled in this build",
-                        ));
-                    };
-                    let client = lookup.get_client(dev_id)?.ok_or_else(|| {
-                        DomainError::new(ErrorCode::NotFound, "proxy-access device not found")
-                    })?;
-                    if !client.active {
-                        return Err(DomainError::new(
-                            ErrorCode::Forbidden,
-                            "proxy-access device or account is revoked",
-                        ));
-                    }
-                    let label = format!("{}/{}", client.username, client.label);
-                    (
-                        ShareClientIdentity::Device {
-                            device_id: client.device_id.to_string(),
-                            label: client.label,
-                            transit_uuid: client.transit_uuid.to_string(),
-                        },
-                        label,
-                    )
-                }
-            };
-
-            let explicit_host_filter: BTreeSet<Uuid> = req.host_ids.iter().copied().collect();
-            let inbound_filter: BTreeSet<&str> = req.inbounds.iter().map(String::as_str).collect();
-
-            let cat = adapt_legacy_v1_to_catalogue(cfg);
-
-            let group_filter: Option<(BTreeSet<Uuid>, BTreeSet<String>)> = match req.group_id {
-                None => None,
-                Some(gid) => {
-                    let group = cat.groups.get(&gid).ok_or_else(|| {
-                        DomainError::new(ErrorCode::NotFound, "catalogue group not found")
-                    })?;
-                    let ib_strs = group.inbounds.iter().map(Uuid::to_string).collect();
-                    Some((group.hosts.clone(), ib_strs))
-                }
-            };
-
-            let mut list: Vec<(Uuid, &Host)> = cat
-                .hosts
-                .iter()
-                .filter(|(id, h)| (h.enabled && !h.hidden) || explicit_host_filter.contains(id))
-                .map(|(id, h)| (*id, h))
-                .collect();
-            match cat.sub_sort_mode {
-                SubSortMode::HostOrder => list.sort_by_key(|(id, h)| (h.order, *id)),
-                SubSortMode::InboundGrouped => {
-                    list.sort_by_key(|(id, h)| (h.inbound.as_str(), h.order, *id));
-                }
-            }
-            let raw_hosts: Vec<(Option<Uuid>, Host)> = list
-                .into_iter()
-                .map(|(id, h)| (Some(id), h.clone()))
-                .collect();
-
-            let device_scoped = matches!(identity, ShareClientIdentity::Device { .. });
-            let selected_hosts: Vec<(Option<Uuid>, Host)> = raw_hosts
-                .into_iter()
-                .filter(|(hid, h)| {
-                    if !explicit_host_filter.is_empty()
-                        && !hid.is_some_and(|id| explicit_host_filter.contains(&id))
-                    {
-                        return false;
-                    }
-                    if !inbound_filter.is_empty() && !inbound_filter.contains(h.inbound.as_str()) {
-                        return false;
-                    }
-                    if let Some((g_hosts, g_inbounds)) = &group_filter {
-                        let in_hosts = hid.is_some_and(|id| g_hosts.contains(&id));
-                        let in_inbounds = g_inbounds.contains(&h.inbound);
-                        if !in_hosts && !in_inbounds {
-                            return false;
-                        }
-                    }
-                    if explicit_host_filter.is_empty() {
-                        let Some(target) = Catalogue::resolve_inbound_target(cfg, &h.inbound)
-                        else {
-                            return false;
-                        };
-                        if !target_supports_share_uri(&target) {
-                            return false;
-                        }
-                        if device_scoped && !target_supports_device_scoped_share(&target) {
-                            return false;
-                        }
-                    }
-                    true
-                })
-                .collect();
-
-            let total_addresses: usize =
-                selected_hosts.iter().map(|(_, h)| h.addresses.len()).sum();
-            if req.include_qr && total_addresses > MAX_QR_LINKS {
-                return Err(DomainError::validation(format!(
-                    "QR code generation supports at most {MAX_QR_LINKS} links per request"
-                )));
-            }
-
-            let mut links = Vec::with_capacity(total_addresses);
-            let mut uris = Vec::with_capacity(total_addresses);
-            for (host_id, host) in selected_hosts {
-                let compiled =
-                    compile_host_share_links(cfg, secrets, &host, &identity, req.include_qr)?;
-                for item in compiled {
-                    uris.push(item.uri.clone());
-                    links.push(ShareLinkItem {
-                        host_id,
-                        inbound: item.inbound,
-                        remark: item.remark,
-                        scheme: item.scheme,
-                        address: item.address,
-                        port: item.port,
-                        security: item.security,
-                        transport: item.transport,
-                        uri: item.uri,
-                        qr_svg: item.qr_svg,
-                    });
-                }
-            }
-
-            let bundle_base64 = BASE64_STANDARD.encode(uris.join("\n").as_bytes());
-            let subscription_url = cfg
-                .distributes()
-                .then(|| format!("https://{}/nodes/", cfg.node.domain));
-
-            Ok(ShareLinksResponse {
-                client_label,
-                device_id: req.device_id,
-                subscription_url,
-                bundle_base64,
-                links,
-            })
+            build_share_links(validated.config(), validated.secrets(), &domain, &req)
         })
         .await;
     match res {
@@ -954,7 +960,7 @@ async fn handle_catalogue_copy_source(
             let cat = store
                 .load_raw_inputs()
                 .ok()
-                .and_then(|(c, _)| c.management)
+                .map(|(c, _)| adapt_legacy_v1_to_catalogue(&c))
                 .unwrap_or_default();
             Ok(GenericPayloadResponse {
                 data: serde_json::to_value(cat).unwrap_or_else(|_| json!({})),
@@ -1206,5 +1212,129 @@ impl DomainHttpContributor for CatalogueHttpContributor {
 
     fn openapi(&self) -> utoipa::openapi::OpenApi {
         CatalogueApiDoc::openapi()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodectl_contracts::{
+        catalogue::{materialize_legacy_v1_into_catalogue, seed_inbound_uuid},
+        config::{
+            Clients, Node, Ports, Reality, Runtime, Tls, Transport as CfgTransport, Warp, Website,
+            Ws, Xhttp,
+        },
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn share_links_omits_hosts_targeting_disabled_inbound() {
+        let mut fp = BTreeMap::new();
+        fp.insert("chrome".into(), 5);
+        let mut cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec![],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: fp,
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: None,
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+        };
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
+        };
+
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+        let ws_id = seed_inbound_uuid("ws");
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&ws_id)
+            .unwrap()
+            .enabled = false;
+
+        let domain = CatalogueDomain::new();
+        let req = ShareLinksRequest {
+            device_id: None,
+            group_id: None,
+            host_ids: Vec::new(),
+            inbounds: Vec::new(),
+            include_qr: false,
+        };
+        let resp = build_share_links(&cfg, &secrets, &domain, &req).unwrap();
+        assert!(!resp.links.is_empty());
+        assert!(
+            resp.links.iter().all(|l| l.inbound != ws_id.to_string()),
+            "disabled ws inbound must be omitted from exec_share_links"
+        );
     }
 }

@@ -67,11 +67,20 @@ function syncTopbarScroll() {
 
 let narrowMql: MediaQueryList | null = null
 let phoneMql: MediaQueryList | null = null
+let desktopMql: MediaQueryList | null = null
+let wasNarrow = false
 let stopAfterEach: (() => void) | null = null
 
 function onMediaChange() {
-  narrow.value = Boolean(narrowMql?.matches)
-  phone.value = Boolean(phoneMql?.matches)
+  const nextNarrow = Boolean(narrowMql?.matches)
+  const nextPhone = Boolean(phoneMql?.matches)
+  const isDesktop = Boolean(desktopMql?.matches)
+  narrow.value = nextNarrow
+  phone.value = nextPhone
+  if (!nextNarrow && (wasNarrow || isDesktop)) {
+    shellUi.autoExpandForDesktop()
+  }
+  wasNarrow = nextNarrow
 }
 
 function onGlobalKeydown(ev: KeyboardEvent) {
@@ -84,9 +93,11 @@ onMounted(() => {
   isMac.value = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent)
   narrowMql = window.matchMedia('(max-width: 1024px)')
   phoneMql = window.matchMedia('(max-width: 700px)')
+  desktopMql = window.matchMedia('(min-width: 1280px)')
   onMediaChange()
   narrowMql.addEventListener('change', onMediaChange)
   phoneMql.addEventListener('change', onMediaChange)
+  desktopMql.addEventListener('change', onMediaChange)
   window.addEventListener('scroll', syncTopbarScroll, { passive: true })
   window.addEventListener('keydown', onGlobalKeydown)
   syncTopbarScroll()
@@ -105,24 +116,32 @@ onMounted(() => {
 onBeforeUnmount(() => {
   narrowMql?.removeEventListener('change', onMediaChange)
   phoneMql?.removeEventListener('change', onMediaChange)
+  desktopMql?.removeEventListener('change', onMediaChange)
   window.removeEventListener('scroll', syncTopbarScroll)
   window.removeEventListener('keydown', onGlobalKeydown)
   stopAfterEach?.()
 })
 
-const NAV_GROUP_ORDER: readonly NavGroup[] = [
+type CanonicalNavGroup = 'workspace' | 'proxy' | 'infra'
+
+const NAV_GROUP_ORDER: readonly CanonicalNavGroup[] = [
   'workspace',
-  'access',
-  'traffic',
-  'operations',
-  'config',
-  'system',
+  'proxy',
+  'infra',
 ]
 
+function normalizeNavGroup(group: NavGroup): CanonicalNavGroup {
+  if (group === 'workspace') return 'workspace'
+  if (group === 'proxy' || group === 'access' || group === 'traffic') return 'proxy'
+  return 'infra'
+}
+
 const groupedNav = computed(() => {
-  const groups: Array<{ group: NavGroup; label: string; items: NavContribution[] }> = []
+  const groups: Array<{ group: CanonicalNavGroup; label: string; items: NavContribution[] }> = []
   for (const g of NAV_GROUP_ORDER) {
-    const items = navItems.filter(i => i.group === g)
+    const items = navItems
+      .filter(i => normalizeNavGroup(i.group) === g)
+      .toSorted((a, b) => (a.order !== b.order ? a.order - b.order : a.id.localeCompare(b.id)))
     if (items.length > 0) {
       groups.push({ group: g, label: t(`shell.group.${g}`), items })
     }
@@ -130,45 +149,62 @@ const groupedNav = computed(() => {
   return groups
 })
 
-function isActiveRoute(item: NavContribution, group?: NavGroup, isOnlyItemInGroup = false): boolean {
+function matchScoreForNavItem(item: NavContribution): number {
   const [targetPath = '/', targetQuery] = item.to.split('?')
-  if (targetPath === '/') return route.path === '/'
+  if (targetPath === '/') return route.path === '/' ? 1000 : 0
   if (targetQuery) {
-    if (route.path !== targetPath) return false
+    if (route.path !== targetPath) return 0
     const params = new URLSearchParams(targetQuery)
     for (const [k, v] of params.entries()) {
       const actual = route.query[k]
-      if (Array.isArray(actual) ? !actual.includes(v) : actual !== v) return false
+      if (Array.isArray(actual) ? !actual.includes(v) : actual !== v) return 0
     }
-    return true
+    return 2000 + targetPath.length
   }
-  if (route.path === targetPath || route.path.startsWith(`${targetPath}/`)) return true
-  if (item.matchPaths?.some(p => route.path === p || route.path.startsWith(`${p}/`))) {
-    return true
+  if (route.path === targetPath) return 1500 + targetPath.length
+  if (route.path.startsWith(`${targetPath}/`)) return 1200 + targetPath.length
+  if (item.matchPaths) {
+    let best = 0
+    for (const p of item.matchPaths) {
+      if (route.path === p) best = Math.max(best, 1400 + p.length)
+      else if (route.path.startsWith(`${p}/`)) best = Math.max(best, 1100 + p.length)
+    }
+    if (best > 0) return best
   }
-  if (isOnlyItemInGroup && group && group !== 'workspace' && route.path.startsWith(`/${group}/`)) {
-    return true
-  }
-  return false
+  return 0
 }
 
-const activeGroup = computed(() =>
-  groupedNav.value.find(group =>
-    group.items.some(item => isActiveRoute(item, group.group, group.items.length === 1)),
-  ),
-)
-const activeNavItem = computed(() => {
-  const group = activeGroup.value
-  if (!group) return undefined
-  const matches = group.items.filter(item => isActiveRoute(item, group.group, group.items.length === 1))
-  if (matches.length <= 1) return matches[0]
-  return matches.toSorted((a, b) => {
-    const aHasQuery = a.to.includes('?') ? 1 : 0
-    const bHasQuery = b.to.includes('?') ? 1 : 0
-    if (aHasQuery !== bHasQuery) return bHasQuery - aHasQuery
-    return b.to.length - a.to.length
-  })[0]
+const activeNavMatch = computed(() => {
+  let best: { group: { group: CanonicalNavGroup; label: string; items: NavContribution[] }; item: NavContribution; score: number } | null = null
+  for (const group of groupedNav.value) {
+    for (const item of group.items) {
+      const score = matchScoreForNavItem(item)
+      if (score > 0 && (!best || score > best.score)) {
+        best = { group, item, score }
+      }
+    }
+  }
+  if (best) return best
+
+  // Fallback: match by first route segment (e.g. /config/presets -> /config/node, /operations/* -> operations nav)
+  const firstSegment = route.path.split('/').filter(Boolean)[0]
+  if (!firstSegment) return null
+  const prefix = `/${firstSegment}/`
+  const exactPrefix = `/${firstSegment}`
+  for (const group of groupedNav.value) {
+    const fallbackItem = group.items.find((item) => {
+      const [targetPath = '/'] = item.to.split('?')
+      return targetPath === exactPrefix || targetPath.startsWith(prefix)
+    })
+    if (fallbackItem) {
+      return { group, item: fallbackItem, score: 100 }
+    }
+  }
+  return null
 })
+
+const activeGroup = computed(() => activeNavMatch.value?.group)
+const activeNavItem = computed(() => activeNavMatch.value?.item)
 
 const topbarCrumbs = computed<DkBreadcrumbItem[]>(() => {
   if (route.path.startsWith('/settings')) {
@@ -176,11 +212,15 @@ const topbarCrumbs = computed<DkBreadcrumbItem[]>(() => {
   }
   if (!activeGroup.value) return []
   if (!activeNavItem.value) return [{ label: activeGroup.value.label }]
-  const itemLabel = t(activeNavItem.value.labelKey)
-  if (activeGroup.value.items.length === 1 || itemLabel === activeGroup.value.label) {
+  const groupLabel = activeGroup.value.label.trim()
+  const itemLabel = t(activeNavItem.value.labelKey).trim()
+  if (
+    activeGroup.value.items.length === 1
+    || groupLabel.toLowerCase() === itemLabel.toLowerCase()
+  ) {
     return [{ label: itemLabel }]
   }
-  return [{ label: activeGroup.value.label }, { label: itemLabel }]
+  return [{ label: groupLabel }, { label: itemLabel }]
 })
 
 const SETTINGS_PALETTE_SECTIONS = [
@@ -206,7 +246,7 @@ const paletteCommands = computed<DkPaletteCommand[]>(() => {
     const groupLabel = c.subtitleKey
       ? t(c.subtitleKey)
       : matchedNav
-        ? t(`shell.group.${matchedNav.group}`)
+        ? t(`shell.group.${normalizeNavGroup(matchedNav.group)}`)
         : undefined
     return {
       id: c.id,
@@ -224,7 +264,7 @@ const paletteCommands = computed<DkPaletteCommand[]>(() => {
     .map(item => ({
       id: `nav:${item.id}`,
       label: t(item.labelKey),
-      group: t(`shell.group.${item.group}`),
+      group: t(`shell.group.${normalizeNavGroup(item.group)}`),
       icon: item.icon,
       keywords: [item.group, item.id, ...item.to.split('/').filter(Boolean)],
     }))

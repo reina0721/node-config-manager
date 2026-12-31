@@ -1,1 +1,75 @@
-{}
+{
+  "infra": {
+    "nav": {
+      "outbounds": "出站代理",
+      "routing": "路由规则",
+      "sitesTls": "站点与证书",
+      "nodes": "节点集群",
+      "ops": "运维中心"
+    },
+    "xray": {
+      "title": "Xray 运行配置",
+      "description": "按模块分片查看当前生效的 xray.json 渲染配置，一键复制或下载，并快速跳转至对应可视化编辑器。",
+      "sliceComplete": "完整配置",
+      "sliceInbounds": "入站 (Inbounds)",
+      "sliceOutbounds": "出站 (Outbounds)",
+      "sliceRouting": "路由 (Routing)",
+      "downloadAction": "下载 JSON",
+      "downloadedToast": "已下载 {filename}",
+      "jumpInbounds": "入站管理",
+      "jumpOutbounds": "出站代理",
+      "jumpRouting": "路由规则",
+      "editSection": "前往「{target}」编辑",
+      "inboundsCount": "入站数量",
+      "outboundsCount": "出站数量",
+      "rulesCount": "路由规则",
+      "sliceTabsLabel": "Xray JSON 配置分片",
+      "emptySlice": "当前分片暂无配置条目。"
+    },
+    "sites": {
+      "title": "站点与证书",
+      "description": "集中管理域名 DNS 同步、ACME TLS 证书签发，以及 443 伪装站点与宿主机引擎配置入口。",
+      "quickLinksTitle": "443 伪装站点与宿主机配置",
+      "quickLinksDesc": "快速前往 443 伪装与伴生站点总览、node.toml 底层引擎编辑器或部署预设。",
+      "webServicesCardTitle": "443 伪装与伴生站点",
+      "webServicesCardDesc": "统一管理 Nginx 443 入口、Network Lab 伪装首页、LibreSpeed 测速与 OpenList 文件空间。",
+      "openWebServicesAction": "管理伴生站点",
+      "openPresetsAction": "预设与策略",
+      "nodeConfigCardTitle": "宿主机引擎配置 (node.toml)",
+      "nodeConfigCardDesc": "调整 TLS / HTTP3 参数、监听端口、传输路径、独立 WARP 隧道与历史快照回滚。",
+      "openNodeConfigAction": "打开节点配置",
+      "openRevisionsAction": "快照回滚",
+      "cfTokenConfiguredBadge": "已保存",
+      "cfTokenNotConfiguredBadge": "未配置"
+    },
+    "egress": {
+      "builtinTitle": "内置出站与 WARP 隧道",
+      "builtinDesc": "包含直连 (direct)、黑洞 (block) 以及严格隔离、绝不接管宿主机默认路由的 WARP 策略隧道。",
+      "listeningPorts": "监听端口（HTTP / HTTPS / REALITY）"
+    },
+    "services": {
+      "stateDeactivating": "停止中",
+      "stateExited": "已退出",
+      "subState": {
+        "running": "运行中",
+        "exited": "已退出",
+        "dead": "已停止",
+        "listening": "监听中",
+        "waiting": "等待中",
+        "auto-restart": "自动重启中",
+        "failed": "异常失败",
+        "start-pre": "启动准备中",
+        "start": "启动中",
+        "stop": "停止中",
+        "reload": "重载中"
+      }
+    },
+    "jobs": {
+      "kindCatalogueCommit": "配置目录提交",
+      "kindOutboundTest": "出站连通性测速",
+      "kindSecretRotate": "凭据轮换",
+      "kindFleetCopy": "跨节点配置复制",
+      "kindPresetApply": "应用部署预设"
+    }
+  }
+}

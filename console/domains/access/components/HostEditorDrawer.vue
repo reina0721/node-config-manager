@@ -94,17 +94,6 @@ interface TargetInboundMeta {
 
 const targetInbounds = computed<TargetInboundMeta[]>(() => {
   const list: TargetInboundMeta[] = []
-  for (const bi of props.overview.builtin_inbounds) {
-    list.push({
-      id: bi.id,
-      label: `${bi.remark} (${bi.protocol.toUpperCase()} · ${bi.transport})`,
-      transport: bi.transport,
-      security: bi.security,
-      defaultPort: bi.port,
-      defaultSni: bi.sni,
-      defaultPath: bi.path,
-    })
-  }
   for (const [id, ib] of Object.entries(props.overview.catalogue.inbounds)) {
     if (ib.protocol === 'tunnel' || ib.protocol === 'tun') continue
     const cap = props.capabilities?.combinations.find(
@@ -271,11 +260,12 @@ function resetFromProps() {
     (max, item) => Math.max(max, item.order ?? 0),
     0,
   )
+  const firstTarget = targetInbounds.value[0]
   remark.value = ''
   description.value = ''
-  inbound.value = 'xhttp'
+  inbound.value = firstTarget?.id ?? ''
   addressesText.value = props.overview.domain || ''
-  port.value = String(props.overview.builtin_inbounds[0]?.port ?? 443)
+  port.value = String(firstTarget?.defaultPort ?? 443)
   order.value = String(maxOrder + 10)
   weight.value = '10'
   tagsText.value = ''

@@ -2,7 +2,6 @@
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkBadge,
-  DkBanner,
   DkField,
   DkSettingGroup,
   DkSettingRow,
@@ -114,12 +113,12 @@ function setPolicyFlag(
   </DkSettingGroup>
 
   <!-- 12. web_services -->
-  <DkSettingGroup v-else-if="section === 'web_services'" icon="layers" :title="t('config.node.sec.web_services')">
-    <DkBanner
-      tone="info"
-      :title="t('config.node.webServicesCamouflageTitle')"
-      :description="t('config.node.webServicesCamouflageDesc', { domain: draft.node.domain, realityDomain: draft.node.reality_domain })"
-    />
+  <DkSettingGroup
+    v-else-if="section === 'web_services'"
+    icon="layers"
+    :title="t('config.node.sec.web_services')"
+    :description="t('config.node.webServicesCamouflageDesc', { domain: draft.node.domain, realityDomain: draft.node.reality_domain })"
+  >
     <DkSettingRow :title="t('config.node.field.webServicesEnabled')" :description="t('config.node.field.webServicesEnabledDesc')">
       <DkSwitch
         :model-value="Boolean(draft.web_services?.enabled)"

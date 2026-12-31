@@ -230,7 +230,8 @@ fn expand_explicit_mihomo_hosts(
         let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
             continue;
         };
-        if !protocol_supports_xray_host_export(target.protocol)
+        if !target.enabled
+            || !protocol_supports_xray_host_export(target.protocol)
             || target.stack.transport == Transport::Mkcp
         {
             continue;
@@ -262,7 +263,10 @@ fn expand_explicit_mihomo_hosts(
 }
 
 pub fn mihomo_nodes(c: &Config, s: &Secrets) -> Result<Vec<Value>, DomainError> {
-    if c.management.as_ref().is_some_and(|m| !m.hosts.is_empty()) {
+    if c.management
+        .as_ref()
+        .is_some_and(|m| m.materialized_builtins || !m.hosts.is_empty())
+    {
         return Ok(expand_explicit_mihomo_hosts(c, s)?
             .into_iter()
             .map(|(_, proxy, _)| proxy)
@@ -630,7 +634,11 @@ pub fn mihomo_weighted_doc(
     s: &Secrets,
     browser_login: Option<&str>,
 ) -> Result<Value, DomainError> {
-    let (proxies, manual, slots) = if c.management.as_ref().is_some_and(|m| !m.hosts.is_empty()) {
+    let (proxies, manual, slots) = if c
+        .management
+        .as_ref()
+        .is_some_and(|m| m.materialized_builtins || !m.hosts.is_empty())
+    {
         let expanded = expand_explicit_mihomo_hosts(c, s)?;
         let mut proxies = Vec::with_capacity(expanded.len());
         let mut manual = Vec::with_capacity(expanded.len());
@@ -1355,13 +1363,16 @@ mod tests {
 
     #[test]
     fn mihomo_export_respects_hidden_remark_template_and_sub_sort_mode() {
-        use nodectl_contracts::catalogue::{SubSortMode, seed_default_hosts, seed_host_uuid};
+        use nodectl_contracts::catalogue::{
+            SubSortMode, seed_default_hosts, seed_host_uuid, seed_inbound_uuid,
+        };
 
         let (mut cfg, secrets) = sample_config(false);
         seed_default_hosts(&mut cfg, false);
         let xhttp_id = seed_host_uuid("xhttp:chrome");
         let ws_id = seed_host_uuid("ws:default");
         let reality_id = seed_host_uuid("reality:default");
+        assert!(seed_inbound_uuid("xhttp").to_string() < seed_inbound_uuid("reality").to_string());
 
         {
             let m = cfg.management.as_mut().unwrap();
@@ -1374,9 +1385,9 @@ mod tests {
             }
             assert!(m.hosts[&ws_id].hidden);
             let xh = m.hosts.get_mut(&xhttp_id).unwrap();
-            xh.order = 10;
+            xh.order = 90;
             xh.remark_template = Some("[{PROTOCOL}] {REMARK}".into());
-            m.hosts.get_mut(&reality_id).unwrap().order = 90;
+            m.hosts.get_mut(&reality_id).unwrap().order = 10;
         }
 
         let nodes = mihomo_nodes(&cfg, &secrets).unwrap();
@@ -1385,12 +1396,61 @@ mod tests {
             2,
             "hidden hosts must be excluded from mihomo_nodes"
         );
-        assert_eq!(nodes[0]["name"], "reality");
-        assert_eq!(nodes[1]["name"], "[vless] xhttp-chrome");
+        assert_eq!(nodes[0]["name"], "[vless] xhttp-chrome");
+        assert_eq!(nodes[1]["name"], "reality");
 
         let weighted = mihomo_weighted_doc(&cfg, &secrets, None).unwrap();
         let proxies = weighted["proxies"].as_array().unwrap();
         assert_eq!(proxies.len(), 2);
-        assert_eq!(proxies[1]["name"], "[vless] xhttp-chrome");
+        assert_eq!(proxies[0]["name"], "[vless] xhttp-chrome");
+    }
+
+    #[test]
+    fn disabled_inbound_is_omitted_and_empty_materialized_hosts_do_not_resurrect() {
+        use nodectl_contracts::catalogue::{
+            materialize_legacy_v1_into_catalogue, seed_inbound_uuid,
+        };
+
+        let (mut cfg, secrets) = sample_config(false);
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+        let ws_id = seed_inbound_uuid("ws");
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&ws_id)
+            .unwrap()
+            .enabled = false;
+
+        let profiles = render_profiles(&cfg, &secrets).unwrap();
+        let prof_arr = profiles["profiles"].as_array().unwrap();
+        assert!(
+            prof_arr.iter().all(|p| p["name"] != "ws"),
+            "disabled ws inbound must be omitted from render_profiles"
+        );
+        assert!(!prof_arr.is_empty());
+
+        let nodes = mihomo_nodes(&cfg, &secrets).unwrap();
+        assert!(
+            nodes.iter().all(|p| p["name"] != "ws"),
+            "disabled ws inbound must be omitted from mihomo_nodes"
+        );
+        let weighted = mihomo_weighted_doc(&cfg, &secrets, None).unwrap();
+        assert!(
+            weighted["proxies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p["name"] != "ws")
+        );
+
+        // Clearing all hosts on a materialized catalogue must emit empty lists (no v1 resurrection)
+        cfg.management.as_mut().unwrap().hosts.clear();
+        let empty_profiles = render_profiles(&cfg, &secrets).unwrap();
+        assert!(empty_profiles["profiles"].as_array().unwrap().is_empty());
+        assert!(mihomo_nodes(&cfg, &secrets).unwrap().is_empty());
+        let empty_weighted = mihomo_weighted_doc(&cfg, &secrets, None).unwrap();
+        assert!(empty_weighted["proxies"].as_array().unwrap().is_empty());
+        assert!(compute_swrr_shares(&cfg, &secrets).unwrap().is_empty());
     }
 }

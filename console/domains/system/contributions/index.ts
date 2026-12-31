@@ -2,12 +2,21 @@ import type { CommandContribution, NavContribution } from '~/sdk'
 
 export const systemNavContributions: readonly NavContribution[] = [
   {
+    id: 'system.xray',
+    group: 'proxy',
+    labelKey: 'system.nav.xray',
+    icon: 'terminal',
+    to: '/system/xray',
+    order: 70,
+  },
+  {
     id: 'system.panel',
-    group: 'system',
+    group: 'infra',
     labelKey: 'system.nav.panel',
     icon: 'shield-check',
     to: '/system/panel',
-    order: 60,
+    matchPaths: ['/system/panel', '/system/secrets', '/system/openapi'],
+    order: 30,
   },
 ]
 

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reportApiErrorToast } from '~/platform/data'
+import { reportApiErrorToast, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
@@ -19,8 +19,13 @@ import {
 } from '~/ui'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import type { BuiltinInboundView, Host, Inbound, Security, TrafficCounterDto } from '../../api/accessApi.ts'
-import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
+import {
+  fetchProxyAccess,
+  type Host,
+  type Inbound,
+  type Security,
+  type TrafficCounterDto,
+} from '../../api/accessApi.ts'
 import HostShareLinksDialog from '../../components/HostShareLinksDialog.vue'
 import InboundEditorDrawer from '../../components/InboundEditorDrawer.vue'
 import {
@@ -37,6 +42,17 @@ const toast = useToast()
 const overviewQuery = useCatalogueOverviewQuery()
 const capabilitiesQuery = useCatalogueCapabilitiesQuery()
 const trafficStatsQuery = useTrafficStatsQuery()
+const proxyAccessQuery = useScopedQuery({
+  queryKey: ['nodectl', 'proxy-access'],
+  queryFn: async () => {
+    try {
+      return await fetchProxyAccess()
+    } catch {
+      return null
+    }
+  },
+  retry: false,
+})
 const { commitEdits, resetStats } = useAccessCatalogueMutations()
 
 const overview = computed(() => overviewQuery.data.value ?? null)
@@ -47,7 +63,7 @@ const busy = ref(false)
 const drawerOpen = ref(false)
 const editingInboundId = ref<string | null>(null)
 const editingInbound = ref<Inbound | null>(null)
-const editingBuiltin = ref<BuiltinInboundView | null>(null)
+const isCloneMode = ref(false)
 
 const shareOpen = ref(false)
 const shareInbounds = ref<string[]>([])
@@ -57,18 +73,14 @@ const expandedIds = ref<string[]>([])
 
 interface MountedHostEntry {
   id: string
-  implicit: boolean
   host: Host
 }
 
 interface UnifiedInboundTableRow extends Record<string, unknown> {
   rowId: string
   rowType: 'inbound' | 'host'
-  // Inbound fields
   id: string
-  isCore: boolean
-  builtin?: BuiltinInboundView
-  inbound?: Inbound
+  inbound: Inbound
   remark: string
   protocol: string
   transport: string
@@ -77,7 +89,8 @@ interface UnifiedInboundTableRow extends Record<string, unknown> {
   endpointLabel: string
   sniffing: boolean
   enabled: boolean
-  weightPercent?: number
+  clientsLabel: string
+  clientsCount: number | null
   trafficTag: string
   upBytes: number
   downBytes: number
@@ -85,55 +98,39 @@ interface UnifiedInboundTableRow extends Record<string, unknown> {
   groupCount: number
   ruleCount: number
   fallbackChildCount: number
-  // Child host fields
   hostEntry?: MountedHostEntry
 }
 
+const eligibleVlessClientCount = computed(() => {
+  const data = proxyAccessQuery.data.value?.data
+  if (!data) return 0
+  return data.devices.filter(d => d.active).length
+})
+
 function resolveTrafficCounter(
   id: string,
-  isCore: boolean,
-  remark: string,
+  ib: Inbound,
 ): { tag: string; counter: TrafficCounterDto | null } {
   const map = trafficStats.value?.inbounds ?? {}
-  if (isCore) {
-    const primaryTag = `vless-${id}`
-    if (map[primaryTag]) return { tag: primaryTag, counter: map[primaryTag] ?? null }
-    if (map[id]) return { tag: id, counter: map[id] ?? null }
-    return { tag: primaryTag, counter: null }
+  const candidates = [
+    ib.tag,
+    id,
+    `vless-${id}`,
+    `inbound-${id}`,
+    `managed-${id}`,
+    ib.remark,
+  ].filter((c): c is string => Boolean(c))
+  for (const candidate of candidates) {
+    if (map[candidate]) return { tag: candidate, counter: map[candidate] ?? null }
   }
-  const candidates = [id, `inbound-${id}`, `managed-${id}`, remark]
-  for (const tag of candidates) {
-    if (map[tag]) return { tag, counter: map[tag] ?? null }
-  }
-  return { tag: id, counter: null }
+  return { tag: ib.tag || id, counter: null }
 }
-
-const totalInboundCount = computed(() => {
-  const ov = overview.value
-  if (!ov) return undefined
-  return ov.builtin_inbounds.length + Object.keys(ov.catalogue.inbounds).length
-})
-
-const totalHostCount = computed(() => {
-  const ov = overview.value
-  if (!ov) return undefined
-  return ov.using_implicit_hosts
-    ? ov.implicit_hosts.length
-    : Object.keys(ov.catalogue.hosts).length
-})
 
 const allMountedHostEntries = computed<MountedHostEntry[]>(() => {
   const ov = overview.value
   if (!ov) return []
-  if (ov.using_implicit_hosts) {
-    return ov.implicit_hosts.map((host, idx) => ({
-      id: `implicit-${idx}`,
-      implicit: true,
-      host,
-    }))
-  }
   return Object.entries(ov.catalogue.hosts)
-    .map(([id, host]) => ({ id, implicit: false, host }))
+    .map(([id, host]) => ({ id, host }))
     .toSorted((a, b) => (a.host.order ?? 0) - (b.host.order ?? 0) || a.id.localeCompare(b.id))
 })
 
@@ -146,38 +143,7 @@ const parentRows = computed<UnifiedInboundTableRow[]>(() => {
   const caps = capabilities.value?.combinations ?? []
   const hostEntries = allMountedHostEntries.value
 
-  const coreRows: UnifiedInboundTableRow[] = ov.builtin_inbounds.map((bi) => {
-    const traffic = resolveTrafficCounter(bi.id, true, bi.remark)
-    const mounted = hostEntries.filter(h => h.host.inbound === bi.id)
-    const endpoint = bi.listener === 'shared-https'
-      ? `:${bi.port} · ${bi.path || '/'}`
-      : `:${bi.port}`
-    return {
-      rowId: `ib:${bi.id}`,
-      rowType: 'inbound',
-      id: bi.id,
-      isCore: true,
-      builtin: bi,
-      remark: bi.remark,
-      protocol: bi.protocol,
-      transport: bi.transport,
-      security: bi.security,
-      listener: bi.listener,
-      endpointLabel: endpoint,
-      sniffing: bi.sniffing,
-      enabled: true,
-      weightPercent: bi.weight_percent,
-      trafficTag: traffic.tag,
-      upBytes: traffic.counter?.up_bytes ?? 0,
-      downBytes: traffic.counter?.down_bytes ?? 0,
-      mountedHosts: mounted,
-      groupCount: groups.filter(g => g.inbounds.includes(bi.id)).length,
-      ruleCount: rules.filter(r => r.inbounds.includes(bi.id)).length,
-      fallbackChildCount: 0,
-    }
-  })
-
-  const customRows: UnifiedInboundTableRow[] = inboundEntries.map(([id, ib]) => {
+  return inboundEntries.map(([id, ib]) => {
     const cap = caps.find(
       c => c.protocol === ib.protocol
         && (!ib.transport || c.transport === ib.transport)
@@ -186,19 +152,20 @@ const parentRows = computed<UnifiedInboundTableRow[]>(() => {
     const tr = ib.transport ?? cap?.transport ?? 'raw'
     const sec: Security = ib.security ?? cap?.security ?? 'none'
     const lis = ib.listener ?? cap?.listener ?? 'dedicated'
+    const listenPrefix = ib.listen ? `${ib.listen}:` : ':'
     const endpoint = lis === 'shared-https'
-      ? `:443 · ${ib.path || '/...'}`
+      ? `:443 · ${ib.path || '/'}`
       : ib.port > 0
-        ? `:${ib.port}`
+        ? `${listenPrefix}${ib.port}${ib.path ? ` · ${ib.path}` : ''}`
         : (ib.path || '-')
-    const traffic = resolveTrafficCounter(id, false, ib.remark)
+    const traffic = resolveTrafficCounter(id, ib)
     const mounted = hostEntries.filter(h => h.host.inbound === id)
+    const isVless = ib.protocol === 'vless'
 
     return {
       rowId: `ib:${id}`,
       rowType: 'inbound',
       id,
-      isCore: false,
       inbound: ib,
       remark: ib.remark,
       protocol: ib.protocol,
@@ -208,6 +175,10 @@ const parentRows = computed<UnifiedInboundTableRow[]>(() => {
       endpointLabel: endpoint,
       sniffing: ib.sniffing !== false,
       enabled: ib.enabled,
+      clientsLabel: isVless
+        ? t('access.inbounds.clientsEligible', { count: eligibleVlessClientCount.value })
+        : t('access.inbounds.clientsSingle'),
+      clientsCount: isVless ? eligibleVlessClientCount.value : null,
       trafficTag: traffic.tag,
       upBytes: traffic.counter?.up_bytes ?? 0,
       downBytes: traffic.counter?.down_bytes ?? 0,
@@ -217,8 +188,6 @@ const parentRows = computed<UnifiedInboundTableRow[]>(() => {
       fallbackChildCount: inboundEntries.filter(([otherId, otherIb]) => otherId !== id && otherIb.fallback_parent === id).length,
     }
   })
-
-  return [...coreRows, ...customRows]
 })
 
 const tableRows = computed<UnifiedInboundTableRow[]>(() => {
@@ -240,14 +209,14 @@ const tableRows = computed<UnifiedInboundTableRow[]>(() => {
   return out
 })
 
+// Compact 1440px-safe column budget (total min <= 740px -> zero horizontal overflow with expanded sidebar)
 const columns = computed<DkTableColumn<UnifiedInboundTableRow>[]>(() => [
-  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '150px' },
-  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '130px' },
-  { key: 'security', label: t('access.inbounds.colSecuritySniff'), width: '136px' },
-  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '165px' },
-  { key: 'hosts', label: t('access.inbounds.colHosts'), width: '88px' },
-  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '62px' },
-  { key: 'actions', label: t('access.inbounds.colActions'), width: '118px', align: 'right' },
+  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '56px' },
+  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '180px' },
+  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '140px' },
+  { key: 'clients', label: t('access.inbounds.colClients'), width: '82px' },
+  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '148px' },
+  { key: 'actions', label: t('access.inbounds.colActions'), width: '144px', align: 'right' },
 ])
 
 function isExpanded(inboundId: string): boolean {
@@ -263,26 +232,49 @@ function toggleExpand(inboundId: string) {
 }
 
 function openCreate() {
-  editingBuiltin.value = null
+  isCloneMode.value = false
   editingInboundId.value = null
   editingInbound.value = null
   drawerOpen.value = true
 }
 
 function openEdit(row: UnifiedInboundTableRow) {
-  if (row.isCore && row.builtin) {
-    editingBuiltin.value = row.builtin
-    editingInboundId.value = null
-    editingInbound.value = null
-    drawerOpen.value = true
-    return
+  isCloneMode.value = false
+  editingInboundId.value = row.id
+  editingInbound.value = row.inbound
+  drawerOpen.value = true
+}
+
+function openClone(row: UnifiedInboundTableRow) {
+  const ov = overview.value
+  const usedPorts = new Set(
+    Object.values(ov?.catalogue.inbounds ?? {})
+      .map(ib => ib.port)
+      .filter(p => p > 0),
+  )
+  let nextPort = row.inbound.port
+  if (row.listener === 'dedicated' && nextPort > 0) {
+    nextPort += 1
+    while (usedPorts.has(nextPort) && nextPort < 65535) {
+      nextPort += 1
+    }
   }
-  if (row.inbound) {
-    editingBuiltin.value = null
-    editingInboundId.value = row.id
-    editingInbound.value = row.inbound
-    drawerOpen.value = true
+  const suffix = t('access.inbounds.cloneSuffix')
+  const nextPath = row.inbound.path
+    ? `${row.inbound.path.replace(/\/+$/, '')}${suffix}`
+    : ''
+
+  isCloneMode.value = true
+  editingInboundId.value = null
+  editingInbound.value = {
+    ...row.inbound,
+    remark: `${row.inbound.remark}${suffix}`,
+    tag: null,
+    uds_socket: null,
+    port: nextPort,
+    path: nextPath,
   }
+  drawerOpen.value = true
 }
 
 function openShareInbound(inboundId: string) {
@@ -293,15 +285,12 @@ function openShareInbound(inboundId: string) {
 
 function openShareHost(entry: MountedHostEntry) {
   shareInbounds.value = []
-  shareHostIds.value = entry.implicit ? [] : [entry.id]
-  if (entry.implicit) {
-    shareInbounds.value = [entry.host.inbound]
-  }
+  shareHostIds.value = [entry.id]
   shareOpen.value = true
 }
 
 async function refreshAll() {
-  await Promise.all([overviewQuery.refetch(), trafficStatsQuery.refetch()])
+  await Promise.all([overviewQuery.refetch(), trafficStatsQuery.refetch(), proxyAccessQuery.refetch()])
 }
 
 async function onResetInboundTraffic(row: UnifiedInboundTableRow) {
@@ -317,7 +306,7 @@ async function onResetInboundTraffic(row: UnifiedInboundTableRow) {
 }
 
 async function onToggleEnabled(row: UnifiedInboundTableRow, nextEnabled: boolean) {
-  if (!overview.value || row.isCore || !row.inbound) return
+  if (!overview.value) return
   busy.value = true
   try {
     await commitEdits(
@@ -333,7 +322,6 @@ async function onToggleEnabled(row: UnifiedInboundTableRow, nextEnabled: boolean
 }
 
 function requestDelete(row: UnifiedInboundTableRow) {
-  if (row.isCore || !row.inbound) return
   const refs = {
     hosts: row.mountedHosts.length,
     groups: row.groupCount,
@@ -397,13 +385,6 @@ function securityLabel(sec: Security): string {
       </DkButton>
     </template>
 
-    <AccessWorkspaceTabs
-      workspace="network"
-      active-tab="inbounds"
-      :inbounds-count="totalInboundCount"
-      :hosts-count="totalHostCount"
-    />
-
     <DkAsyncBoundary
       :loading="overviewQuery.isFetching.value"
       :has-data="Boolean(overview)"
@@ -422,6 +403,23 @@ function securityLabel(sec: Security): string {
         :empty-title="t('access.inbounds.emptyManagedTitle')"
         :empty-description="t('access.inbounds.emptyManagedDesc')"
       >
+        <template #cell-enabled="{ row }">
+          <DkSwitch
+            v-if="row.rowType === 'inbound'"
+            :model-value="row.enabled"
+            :disabled="busy"
+            :aria-label="row.remark"
+            @update:model-value="val => onToggleEnabled(row, val)"
+          />
+          <DkBadge
+            v-else-if="row.hostEntry"
+            :tone="row.hostEntry.host.enabled !== false ? 'success' : 'neutral'"
+            size="sm"
+          >
+            {{ row.hostEntry.host.enabled !== false ? t('access.common.enabled') : t('access.common.disabled') }}
+          </DkBadge>
+        </template>
+
         <template #cell-remark="{ row }">
           <div v-if="row.rowType === 'inbound'" class="nc-remark-cell">
             <DkIconButton
@@ -433,15 +431,24 @@ function securityLabel(sec: Security): string {
             <span v-else class="nc-expand-spacer" aria-hidden="true" />
             <div class="nc-stack-cell">
               <div class="nc-inline-row">
-                <strong>{{ row.remark }}</strong>
-                <DkBadge v-if="row.isCore" tone="primary" size="sm">
-                  {{ t('access.inbounds.coreBadge') }}
-                </DkBadge>
+                <strong class="nc-ellipsis" :title="row.remark">{{ row.remark }}</strong>
                 <DkBadge tone="info" size="sm">{{ row.protocol.toUpperCase() }}</DkBadge>
+                <DkBadge
+                  v-if="row.mountedHosts.length > 0"
+                  tone="neutral"
+                  size="sm"
+                  class="nc-host-chip"
+                  @click.stop="toggleExpand(row.id)"
+                >
+                  {{ t('access.inbounds.hostsCount', { count: row.mountedHosts.length }) }}
+                </DkBadge>
               </div>
-              <span class="nc-muted">
+              <span
+                class="nc-muted"
+                :title="`${row.transport} · ${row.listener}${row.inbound.tag ? ` · ${row.inbound.tag}` : ''}`"
+              >
                 {{ row.transport }} · {{ row.listener }}
-                <template v-if="row.weightPercent !== undefined"> · {{ row.weightPercent }}%</template>
+                <template v-if="row.inbound.tag"> · {{ row.inbound.tag }}</template>
               </span>
             </div>
           </div>
@@ -449,16 +456,15 @@ function securityLabel(sec: Security): string {
             <DkIcon name="corner-down-right" :size="14" class="nc-subrow-icon" />
             <div class="nc-stack-cell">
               <div class="nc-inline-row">
-                <span class="nc-subrow-title">{{ row.hostEntry.host.remark }}</span>
-                <DkBadge v-if="row.hostEntry.implicit" tone="info" size="sm">
-                  {{ t('access.hosts.implicitBadge') }}
-                </DkBadge>
+                <span class="nc-subrow-title nc-ellipsis" :title="row.hostEntry.host.remark">
+                  {{ row.hostEntry.host.remark }}
+                </span>
                 <DkBadge v-if="row.hostEntry.host.hidden" tone="warning" size="sm">
                   {{ t('access.hosts.hiddenBadge') }}
                 </DkBadge>
               </div>
-              <span class="nc-muted">
-                {{ row.hostEntry.host.sni || row.builtin?.sni || overview.domain }}
+              <span class="nc-muted" :title="row.hostEntry.host.sni || overview.domain">
+                {{ row.hostEntry.host.sni || overview.domain }}
               </span>
             </div>
           </div>
@@ -466,63 +472,51 @@ function securityLabel(sec: Security): string {
 
         <template #cell-endpoint="{ row }">
           <div v-if="row.rowType === 'inbound'" class="nc-stack-cell">
-            <code class="nc-mono">{{ row.endpointLabel }}</code>
-            <span v-if="row.builtin?.sni" class="nc-muted">{{ row.builtin.sni }}</span>
+            <code class="nc-mono" :title="row.endpointLabel">{{ row.endpointLabel }}</code>
+            <div class="nc-inline-row">
+              <DkBadge :tone="securityBadgeTone(row.security)" size="sm">
+                {{ securityLabel(row.security) }}
+              </DkBadge>
+              <DkBadge :tone="row.sniffing ? 'success' : 'neutral'" size="sm">
+                {{ row.sniffing ? t('access.inbounds.sniffingOn') : t('access.inbounds.sniffingOff') }}
+              </DkBadge>
+            </div>
           </div>
-          <code v-else-if="row.hostEntry" class="nc-mono">
+          <code
+            v-else-if="row.hostEntry"
+            class="nc-mono"
+            :title="`${row.hostEntry.host.addresses[0] ?? '-'}:${row.hostEntry.host.port}`"
+          >
             {{ row.hostEntry.host.addresses[0] ?? '-' }}:{{ row.hostEntry.host.port }}
           </code>
         </template>
 
-        <template #cell-security="{ row }">
-          <div v-if="row.rowType === 'inbound'" class="nc-inline-row">
-            <DkBadge :tone="securityBadgeTone(row.security)" size="sm">
-              {{ securityLabel(row.security) }}
-            </DkBadge>
-            <DkBadge :tone="row.sniffing ? 'success' : 'neutral'" size="sm">
-              {{ row.sniffing ? t('access.inbounds.sniffingOn') : t('access.inbounds.sniffingOff') }}
-            </DkBadge>
-          </div>
-          <div v-else-if="row.hostEntry" class="nc-inline-row">
-            <DkBadge tone="neutral" size="sm">
-              {{ row.hostEntry.host.security ?? 'same' }}
-            </DkBadge>
-            <DkBadge v-if="row.hostEntry.host.fingerprint" tone="neutral" size="sm">
-              {{ row.hostEntry.host.fingerprint }}
-            </DkBadge>
-          </div>
+        <template #cell-clients="{ row }">
+          <DkBadge
+            v-if="row.rowType === 'inbound'"
+            :tone="row.clientsCount !== null && row.clientsCount > 0 ? 'info' : 'neutral'"
+            size="sm"
+          >
+            {{ row.clientsLabel }}
+          </DkBadge>
+          <DkBadge v-else-if="row.hostEntry" tone="neutral" size="sm">
+            {{ (row.hostEntry.host.weight ?? 1) > 0
+              ? t('access.hosts.weightBadge', { weight: row.hostEntry.host.weight ?? 1 })
+              : t('access.hosts.manualOnly') }}
+          </DkBadge>
         </template>
 
         <template #cell-traffic="{ row }">
           <div v-if="row.rowType === 'inbound'" class="nc-traffic-cell">
             <DkTrafficPill :up-bytes="row.upBytes" :down-bytes="row.downBytes" compact />
             <DkIconButton
+              size="sm"
               icon="rotate-ccw"
               :label="t('access.inbounds.resetTrafficAction')"
               :disabled="busy || (row.upBytes === 0 && row.downBytes === 0)"
               @click.stop="onResetInboundTraffic(row)"
             />
           </div>
-          <div v-else-if="row.hostEntry" class="nc-inline-row">
-            <DkBadge tone="neutral" size="sm">
-              {{ (row.hostEntry.host.weight ?? 1) > 0
-                ? t('access.hosts.weightBadge', { weight: row.hostEntry.host.weight ?? 1 })
-                : t('access.hosts.manualOnly') }}
-            </DkBadge>
-          </div>
-        </template>
-
-        <template #cell-hosts="{ row }">
-          <DkButton
-            v-if="row.rowType === 'inbound'"
-            variant="text"
-            size="sm"
-            @click.stop="row.mountedHosts.length > 0 ? toggleExpand(row.id) : router.push(`/access/hosts?inbound=${encodeURIComponent(row.id)}`)"
-          >
-            <DkBadge :tone="row.mountedHosts.length > 0 ? 'info' : 'neutral'" size="sm">
-              {{ t('access.inbounds.hostsCount', { count: row.mountedHosts.length }) }}
-            </DkBadge>
-          </DkButton>
           <div v-else-if="row.hostEntry" class="nc-inline-row">
             <DkBadge
               v-for="fmt in (row.hostEntry.host.formats ?? ['xray', 'mihomo'])"
@@ -535,57 +529,42 @@ function securityLabel(sec: Security): string {
           </div>
         </template>
 
-        <template #cell-enabled="{ row }">
-          <template v-if="row.rowType === 'inbound'">
-            <DkBadge v-if="row.isCore" tone="success" size="sm">
-              {{ t('access.common.enabled') }}
-            </DkBadge>
-            <DkSwitch
-              v-else
-              :model-value="row.enabled"
-              :disabled="busy"
-              :aria-label="row.remark"
-              @update:model-value="val => onToggleEnabled(row, val)"
-            />
-          </template>
-          <DkBadge
-            v-else-if="row.hostEntry"
-            :tone="row.hostEntry.host.enabled !== false ? 'success' : 'neutral'"
-            size="sm"
-          >
-            {{ row.hostEntry.host.enabled !== false ? t('access.common.enabled') : t('access.common.disabled') }}
-          </DkBadge>
-        </template>
-
         <template #cell-actions="{ row }">
           <div v-if="row.rowType === 'inbound'" class="nc-action-cell">
             <DkIconButton
-              icon="link"
-              :label="t('access.hosts.shareAction')"
-              @click.stop="openShareInbound(row.id)"
-            />
-            <DkIconButton
+              size="sm"
               icon="sliders"
               :label="t('access.common.edit')"
               @click.stop="openEdit(row)"
             />
             <DkIconButton
-              v-if="!row.isCore"
+              size="sm"
+              icon="copy"
+              :label="t('access.common.clone')"
+              @click.stop="openClone(row)"
+            />
+            <DkIconButton
+              size="sm"
+              icon="link"
+              :label="t('access.hosts.shareAction')"
+              @click.stop="openShareInbound(row.id)"
+            />
+            <DkIconButton
+              size="sm"
               icon="trash"
               :label="t('access.common.delete')"
               @click.stop="requestDelete(row)"
             />
           </div>
           <div v-else-if="row.hostEntry" class="nc-action-cell">
-            <DkButton
-              variant="tonal"
+            <DkIconButton
               size="sm"
               icon="link"
+              :label="t('access.hosts.shareAction')"
               @click.stop="openShareHost(row.hostEntry)"
-            >
-              {{ t('access.hosts.shareAction') }}
-            </DkButton>
+            />
             <DkIconButton
+              size="sm"
               icon="arrow-right"
               :label="t('access.inbounds.viewHostsAction')"
               @click.stop="router.push(`/access/hosts?inbound=${encodeURIComponent(row.id)}`)"
@@ -622,7 +601,7 @@ function securityLabel(sec: Security): string {
       :open="drawerOpen"
       :inbound-id="editingInboundId"
       :initial-inbound="editingInbound"
-      :builtin-inbound="editingBuiltin"
+      :is-clone="isCloneMode"
       :overview="overview"
       :capabilities="capabilities"
       @update:open="v => { drawerOpen = v }"
@@ -679,17 +658,29 @@ function securityLabel(sec: Security): string {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  overflow: hidden;
 }
 .nc-inline-row {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.nc-host-chip {
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.nc-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 .nc-traffic-cell {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
 }
 .nc-mono {
@@ -698,6 +689,7 @@ function securityLabel(sec: Security): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 .nc-muted {
   font-size: var(--dk-text-xs);
@@ -705,11 +697,13 @@ function securityLabel(sec: Security): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 .nc-action-cell {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
+  flex-shrink: 0;
 }
 </style>

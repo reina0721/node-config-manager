@@ -94,6 +94,18 @@
       "warn": "待处理"
     },
     "quick": {
+      "inboundsTitle": "入站监听",
+      "inboundsDesc": "管理 XHTTP、WS、REALITY 与多协议代理入站监听",
+      "inboundsAction": "管理入站",
+      "clientsTitle": "客户端与订阅",
+      "clientsDesc": "签发用户凭据、流量配额、分组与客户端订阅导出",
+      "clientsAction": "管理客户端",
+      "outboundsTitle": "出站链路与 WARP",
+      "outboundsDesc": "配置 WARP 隧道、上游代理与出站分流策略",
+      "outboundsAction": "管理出站",
+      "upgradeTitle": "版本与在线升级",
+      "upgradeDesc": "查看当前组件版本并执行签名校验的在线升级",
+      "upgradeAction": "检查更新",
       "nodeConfigTitle": "节点配置",
       "nodeConfigDesc": "修改域名、端口、分流权重、WARP 与伴生服务",
       "nodeConfigAction": "进入配置",

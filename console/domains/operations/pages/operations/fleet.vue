@@ -36,7 +36,6 @@ import {
   type FleetPeerSummary,
   type FleetProbeResponse,
 } from '../../api/operationsApi.ts'
-import OperationsWorkspaceTabs from '../../components/OperationsWorkspaceTabs.vue'
 
 const { t } = useConsoleI18n()
 const toast = useToast()
@@ -281,13 +280,12 @@ async function onConfirmRemove() {
       </DkButton>
     </template>
 
-    <OperationsWorkspaceTabs active="fleet" />
-
     <DkAsyncBoundary
-      :loading="query.isFetching.value"
+      :loading="query.isPending.value || query.isFetching.value"
       :has-data="Boolean(query.data.value)"
       :resolved="query.isSuccess.value"
       :error="query.error.value"
+      skeleton-variant="detail"
       show-progress
       @retry="query.refetch()"
     >

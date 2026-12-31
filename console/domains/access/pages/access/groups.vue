@@ -15,7 +15,6 @@ import {
 } from '~/ui'
 import { computed, ref } from 'vue'
 import { fetchProxyAccess, type Group } from '../../api/accessApi.ts'
-import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
 import GroupEditorDrawer from '../../components/GroupEditorDrawer.vue'
 import HostShareLinksDialog from '../../components/HostShareLinksDialog.vue'
 import {
@@ -129,7 +128,7 @@ async function onConfirmDelete() {
 </script>
 
 <template>
-  <DkWorkPage :title="t('access.groups.title')" :description="t('access.groups.description')">
+  <DkWorkPage :title="t('access.groups.title')" :description="t('access.groups.description')" wide>
     <template #actions>
       <DkButton variant="filled" icon="plus" @click="openCreate">
         {{ t('access.groups.newAction') }}
@@ -138,13 +137,6 @@ async function onConfirmDelete() {
         {{ t('access.common.refresh') }}
       </DkButton>
     </template>
-
-    <AccessWorkspaceTabs
-      workspace="clients"
-      active-tab="groups"
-      :clients-count="proxyAccessQuery.data.value?.data.accounts.length || undefined"
-      :groups-count="rows.length || undefined"
-    />
 
     <DkAsyncBoundary
       :loading="overviewQuery.isFetching.value"

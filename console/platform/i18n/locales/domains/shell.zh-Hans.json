@@ -1,1 +1,20 @@
-{}
+{
+  "system": {
+    "nav": {
+      "xray": "Xray",
+      "panel": "面板设置"
+    },
+    "panel": {
+      "description": "管理管理员凭据、会话有效期、高敏二次验证、两步验证与操作审计日志。",
+      "authPolicyDesc": "配置高敏二次验证策略、常规会话与“记住此设备”持久会话的空闲与最长有效期",
+      "sudoModeLabel": "高敏操作保护模式",
+      "sessionSudoBadge": "高敏已解锁",
+      "totpTitle": "两步验证 (2FA)",
+      "archHostState": "内核宿主状态",
+      "archManagedUnits": "受管系统服务单元"
+    },
+    "secrets": {
+      "lockedDesc": "为防止敏感凭据常驻内存，请先通过管理员二次验证解锁高安全会话。"
+    }
+  }
+}

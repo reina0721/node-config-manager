@@ -145,6 +145,46 @@ describe('Arch Guard 05: Bilingual (zh-Hans / en) i18n parity, duplicate-key & z
         }
       }
     }
+    const overlayDir = path.join(consoleDir, 'platform', 'i18n', 'locales', 'domains')
+    if (fs.existsSync(overlayDir)) {
+      const names = new Set<string>()
+      for (const file of fs.readdirSync(overlayDir)) {
+        const m = /^([a-z0-9-]+)\.(en|zh-Hans)\.json$/.exec(file)
+        if (m?.[1]) names.add(m[1])
+      }
+      for (const name of [...names].toSorted()) {
+        const loaded: Record<string, Record<string, string>> = {}
+        for (const loc of CONSOLE_LOCALES) {
+          const p = path.join(overlayDir, `${name}.${loc}.json`)
+          if (!fs.existsSync(p)) {
+            violations.push(`platform/i18n/locales/domains/${name}.${loc}.json: missing`)
+            continue
+          }
+          const raw = fs.readFileSync(p, 'utf8')
+          for (const dup of findDuplicateJsonKeys(raw)) {
+            violations.push(`platform/i18n/locales/domains/${name}.${loc}.json: duplicate JSON key "${dup}"`)
+          }
+          loaded[loc] = flattenKeys(JSON.parse(raw) as Record<string, unknown>)
+        }
+        const base = loaded.en
+        if (!base) continue
+        const baseKeys = Object.keys(base).toSorted()
+        for (const loc of CONSOLE_LOCALES) {
+          if (loc === 'en' || !loaded[loc]) continue
+          const locMap = loaded[loc]!
+          const locKeys = Object.keys(locMap).toSorted()
+          if (JSON.stringify(locKeys) !== JSON.stringify(baseKeys)) {
+            violations.push(`platform/i18n/locales/domains/${name}.${loc}.json key drift`)
+            continue
+          }
+          for (const key of baseKeys) {
+            if (JSON.stringify(extractPlaceholders(base[key]!)) !== JSON.stringify(extractPlaceholders(locMap[key]!))) {
+              violations.push(`platform/i18n/locales/domains/${name}.${loc}.json placeholder mismatch at "${key}"`)
+            }
+          }
+        }
+      }
+    }
     expect(violations).toEqual([])
   })
 
@@ -177,6 +217,14 @@ describe('Arch Guard 05: Bilingual (zh-Hans / en) i18n parity, duplicate-key & z
         const p = path.join(groupDir, entry.name, 'locales', 'en.json')
         if (!fs.existsSync(p)) continue
         const flat = flattenKeys(JSON.parse(fs.readFileSync(p, 'utf8')) as Record<string, unknown>)
+        for (const k of Object.keys(flat)) allKeys.add(k)
+      }
+    }
+    const overlayDir = path.join(consoleDir, 'platform', 'i18n', 'locales', 'domains')
+    if (fs.existsSync(overlayDir)) {
+      for (const file of fs.readdirSync(overlayDir)) {
+        if (!file.endsWith('.en.json')) continue
+        const flat = flattenKeys(JSON.parse(fs.readFileSync(path.join(overlayDir, file), 'utf8')) as Record<string, unknown>)
         for (const k of Object.keys(flat)) allKeys.add(k)
       }
     }

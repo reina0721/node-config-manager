@@ -338,10 +338,11 @@ const jobBadgeText = computed(() => {
     />
 
     <DkAsyncBoundary
-      :loading="query.isFetching.value"
+      :loading="query.isPending.value || query.isFetching.value"
       :has-data="Boolean(query.data.value)"
       :resolved="query.isSuccess.value"
       :error="query.error.value"
+      skeleton-variant="detail"
       show-progress
       @retry="query.refetch()"
     >

@@ -3,11 +3,26 @@ import type { CommandContribution, NavContribution } from '~/sdk'
 export const operationsNavContributions: readonly NavContribution[] = [
   {
     id: 'operations.fleet',
-    group: 'operations',
-    labelKey: 'operations.nav.workspace',
+    group: 'infra',
+    labelKey: 'operations.nav.nodes',
     icon: 'network',
     to: '/operations/fleet',
+    order: 10,
+  },
+  {
+    id: 'operations.services',
+    group: 'infra',
+    labelKey: 'operations.nav.ops',
+    icon: 'activity',
+    to: '/operations/services',
     order: 40,
+    matchPaths: [
+      '/operations/services',
+      '/operations/backups',
+      '/operations/diagnostics',
+      '/operations/versions',
+      '/operations/jobs',
+    ],
   },
 ]
 

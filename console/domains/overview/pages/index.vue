@@ -12,8 +12,6 @@ import {
   DkEmptyState,
   DkGrid,
   DkIcon,
-  DkKeyValue,
-  DkMeter,
   DkSegmentedControl,
   DkSettingGroup,
   DkSparkline,
@@ -246,9 +244,9 @@ const diskSummary = computed(() => {
   if (!s) return '—'
   return `${formatBytes(s.disk_used_bytes)} / ${formatBytes(s.disk_total_bytes)}`
 })
-const netSummary = computed(() => {
-  return `↓ ${formatBytes(netRxNow.value)}/s · ↑ ${formatBytes(netTxNow.value)}/s`
-})
+const nonServiceChecks = computed(() =>
+  (data.value?.checks ?? []).filter(chk => !chk.component.startsWith('service:')),
+)
 const uptimeFormatted = computed(() => {
   const secs = data.value?.telemetry.uptime_seconds ?? 0
   if (!secs) return '—'
@@ -564,27 +562,6 @@ function checkComponentLabel(component: string): string {
       <DkExtensionSlot point-id="overview.kpi.cards@1" layout="grid" />
 
       <div class="nc-overview-grid">
-        <DkSettingGroup
-          icon="activity"
-          :title="t('overview.detail.telemetryTitle')"
-          :description="t('overview.detail.telemetryDesc', { uptime: uptimeFormatted })"
-        >
-          <div class="nc-meters">
-            <DkMeter :label="t('overview.kpi.cpu')" :value="Math.round(cpuPct)" :value-text="`${cpuPct.toFixed(1)}%`" :max="100" />
-            <DkMeter :label="`${t('overview.kpi.memory')} (${memSummary})`" :value="Math.round(memPct)" :value-text="`${memPct.toFixed(1)}%`" :max="100" />
-            <DkMeter :label="`${t('overview.detail.disk')} (${diskSummary})`" :value="Math.round(diskPct)" :value-text="`${diskPct.toFixed(1)}%`" :max="100" />
-          </div>
-          <DkKeyValue
-            :columns="2"
-            :items="[
-              { key: 'version', label: t('overview.detail.version'), value: data?.version || '—', mono: true },
-              { key: 'preset', label: t('overview.kpi.preset'), value: data?.preset || 'generic', mono: true },
-              { key: 'release', label: t('overview.detail.release'), value: data?.deployed_release?.slice(0, 16) || t('overview.kpi.undeployed'), mono: true },
-              { key: 'network', label: t('overview.detail.network'), value: netSummary, tabular: true },
-            ]"
-          />
-        </DkSettingGroup>
-
         <DkSettingGroup icon="server" :title="t('overview.services.cardTitle')" :description="t('overview.services.cardDesc')">
           <template #actions>
             <DkButton variant="text" size="sm" @click="router.push('/operations/services')">
@@ -620,48 +597,48 @@ function checkComponentLabel(component: string): string {
             :description="t('overview.services.emptyDesc')"
           />
         </DkSettingGroup>
-      </div>
 
-      <DkSettingGroup
-        v-if="data?.checks?.length"
-        icon="shield-check"
-        :title="t('overview.checks.title')"
-        :description="t('overview.checks.desc')"
-      >
-        <div class="nc-svc-list">
-          <DkTonalRow
-            v-for="chk in data.checks"
-            :key="chk.component"
-            :label="checkComponentLabel(chk.component)"
-            :description="chk.summary"
-          >
-            <DkBadge :tone="chk.ok ? 'success' : 'warning'" size="sm">
-              {{ chk.ok ? t('overview.checks.pass') : t('overview.checks.warn') }}
-            </DkBadge>
-          </DkTonalRow>
-        </div>
-      </DkSettingGroup>
+        <DkSettingGroup
+          v-if="nonServiceChecks.length"
+          icon="shield-check"
+          :title="t('overview.checks.title')"
+          :description="t('overview.checks.desc')"
+        >
+          <div class="nc-svc-list">
+            <DkTonalRow
+              v-for="chk in nonServiceChecks"
+              :key="chk.component"
+              :label="checkComponentLabel(chk.component)"
+              :description="chk.summary"
+            >
+              <DkBadge :tone="chk.ok ? 'success' : 'warning'" size="sm">
+                {{ chk.ok ? t('overview.checks.pass') : t('overview.checks.warn') }}
+              </DkBadge>
+            </DkTonalRow>
+          </div>
+        </DkSettingGroup>
+      </div>
 
       <DkGrid :cols="4" gap="md">
         <DkElevatedCard padding="md" class="nc-quick-card">
-          <div class="nc-card-head"><DkIcon name="sliders" :size="18" /><h3>{{ t('overview.quick.nodeConfigTitle') }}</h3></div>
-          <p class="nc-quick-desc">{{ t('overview.quick.nodeConfigDesc') }}</p>
-          <DkButton variant="tonal" size="sm" @click="router.push('/config/node')">{{ t('overview.quick.nodeConfigAction') }}</DkButton>
+          <div class="nc-card-head"><DkIcon name="cable" :size="18" /><h3>{{ t('overview.quick.inboundsTitle') }}</h3></div>
+          <p class="nc-quick-desc">{{ t('overview.quick.inboundsDesc') }}</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/access/inbounds')">{{ t('overview.quick.inboundsAction') }}</DkButton>
         </DkElevatedCard>
         <DkElevatedCard padding="md" class="nc-quick-card">
-          <div class="nc-card-head"><DkIcon name="shield-check" :size="18" /><h3>{{ t('overview.quick.dnsTlsTitle') }}</h3></div>
-          <p class="nc-quick-desc">{{ t('overview.quick.dnsTlsDesc') }}</p>
-          <DkButton variant="tonal" size="sm" @click="router.push('/traffic/dns')">{{ t('overview.quick.dnsTlsAction') }}</DkButton>
+          <div class="nc-card-head"><DkIcon name="users" :size="18" /><h3>{{ t('overview.quick.clientsTitle') }}</h3></div>
+          <p class="nc-quick-desc">{{ t('overview.quick.clientsDesc') }}</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/access/clients')">{{ t('overview.quick.clientsAction') }}</DkButton>
         </DkElevatedCard>
         <DkElevatedCard padding="md" class="nc-quick-card">
-          <div class="nc-card-head"><DkIcon name="download" :size="18" /><h3>{{ t('overview.quick.exportTitle') }}</h3></div>
-          <p class="nc-quick-desc">{{ t('overview.quick.exportDesc') }}</p>
-          <DkButton variant="tonal" size="sm" @click="router.push('/access/clients-export')">{{ t('overview.quick.exportAction') }}</DkButton>
+          <div class="nc-card-head"><DkIcon name="shield" :size="18" /><h3>{{ t('overview.quick.outboundsTitle') }}</h3></div>
+          <p class="nc-quick-desc">{{ t('overview.quick.outboundsDesc') }}</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/traffic/egress')">{{ t('overview.quick.outboundsAction') }}</DkButton>
         </DkElevatedCard>
         <DkElevatedCard padding="md" class="nc-quick-card">
-          <div class="nc-card-head"><DkIcon name="activity" :size="18" /><h3>{{ t('overview.quick.servicesTitle') }}</h3></div>
-          <p class="nc-quick-desc">{{ t('overview.quick.servicesDesc') }}</p>
-          <DkButton variant="tonal" size="sm" @click="router.push('/operations/services')">{{ t('overview.quick.servicesAction') }}</DkButton>
+          <div class="nc-card-head"><DkIcon name="download" :size="18" /><h3>{{ t('overview.quick.upgradeTitle') }}</h3></div>
+          <p class="nc-quick-desc">{{ t('overview.quick.upgradeDesc') }}</p>
+          <DkButton variant="tonal" size="sm" @click="router.push('/operations/versions')">{{ t('overview.quick.upgradeAction') }}</DkButton>
         </DkElevatedCard>
       </DkGrid>
 
@@ -757,12 +734,6 @@ function checkComponentLabel(component: string): string {
   margin-top: 8px;
   font-size: var(--dk-text-xs);
   color: var(--md-sys-color-on-surface-variant);
-}
-.nc-meters {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-bottom: 14px;
 }
 .nc-card-head {
   display: flex;

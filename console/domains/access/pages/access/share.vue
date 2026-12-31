@@ -15,10 +15,11 @@ import {
   useToast,
 } from '~/ui'
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { fetchShareStatus, revokeShareToken, rotateShareToken } from '../../api/accessApi.ts'
-import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
 
 const { t } = useConsoleI18n()
+const router = useRouter()
 const toast = useToast()
 const queryClient = useQueryClient()
 
@@ -65,6 +66,9 @@ async function onConfirmRevoke() {
 <template>
   <DkWorkPage :title="t('access.share.title')" :description="t('access.share.description')">
     <template #actions>
+      <DkButton variant="text" icon="arrow-left" @click="router.push('/access/clients')">
+        {{ t('access.clients.backToClients') }}
+      </DkButton>
       <DkButton variant="filled" icon="key" :loading="busy" @click="onRotateToken">
         {{ t('access.share.rotateAction') }}
       </DkButton>
@@ -80,8 +84,6 @@ async function onConfirmRevoke() {
         {{ t('access.common.refresh') }}
       </DkButton>
     </template>
-
-    <AccessWorkspaceTabs workspace="clients" active-tab="share" />
 
     <HighSecSessionBanner />
 

@@ -73,6 +73,7 @@ export async function fetchCatalogueOverview(): Promise<CatalogueOverviewRespons
       upstreams: raw?.upstreams ?? {},
       rules: raw?.rules ?? {},
       sub_sort_mode: raw?.sub_sort_mode ?? 'host-order',
+      materialized_builtins: raw?.materialized_builtins ?? true,
     },
   }
 }

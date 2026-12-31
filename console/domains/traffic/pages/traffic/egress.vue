@@ -14,7 +14,6 @@ import {
   DkSettingGroup,
   DkSwitch,
   DkText,
-  DkTonalRow,
   DkTrafficPill,
   DkWorkPage,
   useToast,
@@ -31,7 +30,6 @@ import {
   type TrafficCounterDto,
   type Upstream,
 } from '../../api/trafficApi.ts'
-import TrafficWorkspaceTabs from '../../components/TrafficWorkspaceTabs.vue'
 import UpstreamEditorDrawer from '../../components/UpstreamEditorDrawer.vue'
 import {
   upstreamOutboundTag,
@@ -77,16 +75,6 @@ function lookupOutboundTraffic(tags: readonly string[]): { upBytes: number; down
   }
   return { upBytes: 0, downBytes: 0 }
 }
-
-const warpEnabled = computed(() =>
-  builtinOutbounds.value.some(b => b.tag === 'warp' && b.enabled)
-  || Boolean(networkPayload.value?.warp_enabled),
-)
-
-const cnWarpEnabled = computed(() =>
-  builtinOutbounds.value.some(b => b.tag === 'cn-warp' && b.enabled)
-  || Boolean(networkPayload.value?.cn_warp_enabled),
-)
 
 const networkPayload = computed(() => networkQuery.data.value?.data)
 const upstreamsMap = computed<Record<string, Upstream>>(
@@ -181,15 +169,14 @@ function protocolTone(protocol: EgressProtocol): 'primary' | 'info' | 'neutral' 
 }
 
 const columns = computed<DkTableColumn<UpstreamRow>[]>(() => [
-  { key: 'name', label: t('traffic.egress.colName'), minWidth: '160px' },
-  { key: 'protocol', label: t('traffic.egress.colProtocol'), width: '126px' },
-  { key: 'endpoint', label: t('traffic.egress.colEndpoint'), minWidth: '190px' },
-  { key: 'via', label: t('traffic.egress.colVia'), minWidth: '120px' },
-  { key: 'traffic', label: t('traffic.egress.colTraffic'), width: '150px' },
-  { key: 'credential', label: t('traffic.egress.colCredential'), width: '110px' },
-  { key: 'probe', label: t('traffic.egress.colProbe'), minWidth: '160px' },
-  { key: 'enabled', label: t('traffic.egress.colEnabled'), width: '84px' },
-  { key: 'actions', label: t('traffic.egress.colActions'), width: '104px', align: 'right' },
+  { key: 'name', label: t('traffic.egress.colName'), minWidth: '136px' },
+  { key: 'protocol', label: t('traffic.egress.colProtocol'), width: '108px' },
+  { key: 'endpoint', label: t('traffic.egress.colEndpoint'), minWidth: '164px' },
+  { key: 'via', label: t('traffic.egress.colVia'), width: '96px' },
+  { key: 'traffic', label: t('traffic.egress.colTraffic'), width: '132px' },
+  { key: 'probe', label: t('traffic.egress.colProbe'), width: '136px' },
+  { key: 'enabled', label: t('traffic.egress.colEnabled'), width: '72px' },
+  { key: 'actions', label: t('traffic.egress.colActions'), width: '88px', align: 'right' },
 ])
 
 // Editor drawer state
@@ -295,8 +282,8 @@ function refreshAll() {
 function builtinLabel(tag: string): string {
   if (tag === 'direct') return t('traffic.egress.builtinDirectLabel')
   if (tag === 'block') return t('traffic.egress.builtinBlockLabel')
-  if (tag === 'warp') return t('traffic.egress.warpLabel')
-  if (tag === 'cn-warp') return t('traffic.egress.cnWarpLabel')
+  if (tag === 'warp') return t('traffic.egress.warpCardTitle')
+  if (tag === 'cn-warp') return t('traffic.egress.cnWarpCardTitle')
   return tag
 }
 
@@ -307,6 +294,17 @@ function builtinDesc(tag: string, fallback: string): string {
   if (tag === 'cn-warp') return t('traffic.egress.cnWarpDesc')
   return fallback
 }
+
+function builtinConfigRoute(tag: string): string | null {
+  if (tag === 'warp') return '/config/node?section=warp'
+  if (tag === 'cn-warp') return '/config/node?section=cn_warp'
+  return null
+}
+
+const listeningPortsSummary = computed(() => {
+  const ports = networkPayload.value?.ports
+  return `${ports?.http ?? 80} / ${ports?.https ?? 443} / ${ports?.reality ?? 8443}`
+})
 </script>
 
 <template>
@@ -314,9 +312,6 @@ function builtinDesc(tag: string, fallback: string): string {
     <template #actions>
       <DkButton variant="filled" icon="plus" @click="openCreate">
         {{ t('traffic.egress.addOutbound') }}
-      </DkButton>
-      <DkButton variant="tonal" icon="sliders" @click="router.push('/config/node?section=warp')">
-        {{ t('traffic.egress.configureAction') }}
       </DkButton>
       <DkButton
         variant="tonal"
@@ -328,17 +323,59 @@ function builtinDesc(tag: string, fallback: string): string {
       </DkButton>
     </template>
 
-    <TrafficWorkspaceTabs active="egress" />
-
     <DkAsyncBoundary
-      :loading="networkQuery.isFetching.value && overviewQuery.isFetching.value"
+      :loading="(networkQuery.isPending.value && overviewQuery.isPending.value) || (networkQuery.isFetching.value && overviewQuery.isFetching.value)"
       :has-data="Boolean(networkQuery.data.value || overviewQuery.data.value)"
       :resolved="networkQuery.isSuccess.value || overviewQuery.isSuccess.value"
       :error="overviewQuery.error.value ?? networkQuery.error.value"
+      skeleton-variant="queue"
       show-progress
       @retry="refreshAll"
     >
-      <!-- 1. MANAGED OUTBOUNDS & LOAD-BALANCE POOLS -->
+      <!-- 1. BUILT-IN SYSTEM OUTBOUNDS & ISOLATED WARP -->
+      <DkSettingGroup
+        icon="shield"
+        :title="t('traffic.egress.tunnelTitle')"
+        :description="t('traffic.egress.tunnelDesc')"
+      >
+        <DkGrid :cols="2" gap="md">
+          <DkElevatedCard v-for="item in builtinOutbounds" :key="item.tag">
+            <div class="nc-builtin-card__head">
+              <div class="nc-builtin-card__title-group">
+                <h3>{{ builtinLabel(item.tag) }}</h3>
+                <DkText as="code" variant="mono" tone="muted">{{ item.tag }}</DkText>
+              </div>
+              <DkBadge :tone="item.enabled ? 'success' : 'neutral'" size="sm">
+                {{ item.enabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
+              </DkBadge>
+            </div>
+            <p class="nc-builtin-card__desc">{{ builtinDesc(item.tag, item.detail) }}</p>
+            <div class="nc-builtin-card__foot">
+              <div class="nc-builtin-card__meta">
+                <DkTrafficPill
+                  compact
+                  :up-bytes="lookupOutboundTraffic([item.tag]).upBytes"
+                  :down-bytes="lookupOutboundTraffic([item.tag]).downBytes"
+                />
+                <DkBadge v-if="item.tag === 'warp' || item.tag === 'cn-warp'" tone="info" size="sm">
+                  {{ t('traffic.egress.nonHijackingBadge') }}
+                </DkBadge>
+              </div>
+              <DkButton
+                v-if="builtinConfigRoute(item.tag)"
+                variant="text"
+                size="sm"
+                icon="sliders"
+                @click="router.push(builtinConfigRoute(item.tag)!)"
+              >
+                {{ item.tag === 'warp' ? t('traffic.egress.configureWarpAction') : t('traffic.egress.configureCnWarpAction') }}
+              </DkButton>
+            </div>
+          </DkElevatedCard>
+        </DkGrid>
+      </DkSettingGroup>
+
+      <!-- 2. MANAGED OUTBOUNDS & LOAD-BALANCE POOLS -->
       <DkSettingGroup
         icon="waypoints"
         :title="t('traffic.egress.managedTitle')"
@@ -368,9 +405,18 @@ function builtinDesc(tag: string, fallback: string): string {
           </template>
 
           <template #cell-protocol="{ row }">
-            <DkBadge :tone="protocolTone(row.upstream.protocol)" size="sm">
-              {{ PROTOCOL_LABELS[row.upstream.protocol] ?? row.upstream.protocol }}
-            </DkBadge>
+            <div class="nc-cell-stack">
+              <DkBadge :tone="protocolTone(row.upstream.protocol)" size="sm">
+                {{ PROTOCOL_LABELS[row.upstream.protocol] ?? row.upstream.protocol }}
+              </DkBadge>
+              <DkBadge
+                v-if="row.upstream.protocol !== 'round-robin' && row.hasCredential"
+                tone="success"
+                size="sm"
+              >
+                {{ t('traffic.egress.credConfigured') }}
+              </DkBadge>
+            </div>
           </template>
 
           <template #cell-endpoint="{ row }">
@@ -380,10 +426,10 @@ function builtinDesc(tag: string, fallback: string): string {
               </DkBadge>
             </div>
             <div v-else class="nc-cell-stack">
-              <DkText as="code" variant="mono">
+              <DkText as="code" variant="mono" class="nc-mono-break">
                 {{ row.upstream.address }}:{{ row.upstream.port }}
               </DkText>
-              <DkText v-if="row.upstream.server_name" as="span" variant="caption" tone="muted">
+              <DkText v-if="row.upstream.server_name" as="span" variant="caption" tone="muted" class="nc-mono-break">
                 SNI: {{ row.upstream.server_name }}
               </DkText>
             </div>
@@ -404,15 +450,6 @@ function builtinDesc(tag: string, fallback: string): string {
               :up-bytes="lookupOutboundTraffic([upstreamOutboundTag(row.id), `upstream-${row.id}`, row.id]).upBytes"
               :down-bytes="lookupOutboundTraffic([upstreamOutboundTag(row.id), `upstream-${row.id}`, row.id]).downBytes"
             />
-          </template>
-
-          <template #cell-credential="{ row }">
-            <DkText v-if="row.upstream.protocol === 'round-robin'" as="span" variant="caption" tone="muted">
-              —
-            </DkText>
-            <DkBadge v-else :tone="row.hasCredential ? 'success' : 'neutral'" size="sm">
-              {{ row.hasCredential ? t('traffic.egress.credConfigured') : t('traffic.egress.credUnconfigured') }}
-            </DkBadge>
           </template>
 
           <template #cell-probe="{ row }">
@@ -436,7 +473,7 @@ function builtinDesc(tag: string, fallback: string): string {
               >
                 {{
                   probeResults[row.id]!.reachable
-                    ? `${probeResults[row.id]!.latency_ms ?? 0} ms${probeResults[row.id]!.resolved_ip ? ` · ${probeResults[row.id]!.resolved_ip}` : ''}`
+                    ? `${probeResults[row.id]!.latency_ms ?? 0} ms`
                     : t('traffic.egress.probeUnreachable')
                 }}
               </DkBadge>
@@ -471,81 +508,6 @@ function builtinDesc(tag: string, fallback: string): string {
         </DkDataTable>
       </DkSettingGroup>
 
-      <!-- 2. ISOLATED WARP & CN-WARP STATUS CARDS -->
-      <DkGrid :cols="2" gap="md" class="nc-warp-cards">
-        <DkElevatedCard>
-          <div class="nc-warp-card__head">
-            <div class="nc-warp-card__title-group">
-              <h3>{{ t('traffic.egress.warpCardTitle') }}</h3>
-              <DkBadge :tone="warpEnabled ? 'success' : 'neutral'" size="sm">
-                {{ warpEnabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
-              </DkBadge>
-            </div>
-            <DkTrafficPill
-              compact
-              :up-bytes="lookupOutboundTraffic(['warp']).upBytes"
-              :down-bytes="lookupOutboundTraffic(['warp']).downBytes"
-            />
-          </div>
-          <p class="nc-warp-card__desc">{{ t('traffic.egress.warpCardDesc') }}</p>
-          <div class="nc-warp-card__foot">
-            <DkBadge tone="info" size="sm">{{ t('traffic.egress.nonHijackingBadge') }}</DkBadge>
-            <DkButton variant="text" size="sm" icon="sliders" @click="router.push('/config/node?section=warp')">
-              {{ t('traffic.egress.configureWarpAction') }}
-            </DkButton>
-          </div>
-        </DkElevatedCard>
-
-        <DkElevatedCard>
-          <div class="nc-warp-card__head">
-            <div class="nc-warp-card__title-group">
-              <h3>{{ t('traffic.egress.cnWarpCardTitle') }}</h3>
-              <DkBadge :tone="cnWarpEnabled ? 'success' : 'neutral'" size="sm">
-                {{ cnWarpEnabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
-              </DkBadge>
-            </div>
-            <DkTrafficPill
-              compact
-              :up-bytes="lookupOutboundTraffic(['cn-warp']).upBytes"
-              :down-bytes="lookupOutboundTraffic(['cn-warp']).downBytes"
-            />
-          </div>
-          <p class="nc-warp-card__desc">{{ t('traffic.egress.cnWarpCardDesc') }}</p>
-          <div class="nc-warp-card__foot">
-            <DkBadge tone="info" size="sm">{{ t('traffic.egress.nonHijackingBadge') }}</DkBadge>
-            <DkButton variant="text" size="sm" icon="sliders" @click="router.push('/config/node?section=cn_warp')">
-              {{ t('traffic.egress.configureCnWarpAction') }}
-            </DkButton>
-          </div>
-        </DkElevatedCard>
-      </DkGrid>
-
-      <!-- 3. BUILT-IN SYSTEM OUTBOUNDS -->
-      <DkSettingGroup
-        icon="shield"
-        :title="t('traffic.egress.tunnelTitle')"
-        :description="t('traffic.egress.tunnelDesc')"
-      >
-        <DkTonalRow
-          v-for="item in builtinOutbounds"
-          :key="item.tag"
-          :label="builtinLabel(item.tag)"
-          :description="builtinDesc(item.tag, item.detail)"
-        >
-          <div class="nc-builtin-badges">
-            <DkTrafficPill
-              compact
-              :up-bytes="lookupOutboundTraffic([item.tag]).upBytes"
-              :down-bytes="lookupOutboundTraffic([item.tag]).downBytes"
-            />
-            <DkText as="code" variant="mono" tone="muted">{{ item.tag }}</DkText>
-            <DkBadge :tone="item.enabled ? 'success' : 'neutral'" size="sm">
-              {{ item.enabled ? t('traffic.common.enabled') : t('traffic.common.disabled') }}
-            </DkBadge>
-          </div>
-        </DkTonalRow>
-      </DkSettingGroup>
-
       <!-- 3. HOST ADDRESSES & LISTENING PORTS -->
       <DkSettingGroup icon="network" :title="t('traffic.egress.hostTitle')">
         <DkKeyValue
@@ -553,9 +515,7 @@ function builtinDesc(tag: string, fallback: string): string {
           :items="[
             { key: 'ipv4', label: t('traffic.egress.publicIpv4'), value: networkPayload?.ipv4 || overview?.ipv4 || '—', mono: true },
             { key: 'ipv6', label: t('traffic.egress.publicIpv6'), value: networkPayload?.ipv6 || overview?.ipv6 || t('traffic.common.disabled'), mono: true },
-            { key: 'http', label: t('traffic.egress.httpPort'), value: String(networkPayload?.ports?.http ?? 80), mono: true },
-            { key: 'https', label: t('traffic.egress.httpsPort'), value: String(networkPayload?.ports?.https ?? 443), mono: true },
-            { key: 'reality', label: t('traffic.egress.realityPort'), value: String(networkPayload?.ports?.reality ?? 8443), mono: true },
+            { key: 'ports', label: t('traffic.egress.listeningPorts'), value: listeningPortsSummary, mono: true },
           ]"
         />
       </DkSettingGroup>
@@ -590,7 +550,13 @@ function builtinDesc(tag: string, fallback: string): string {
 .nc-cell-stack {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+
+.nc-mono-break {
+  word-break: break-all;
 }
 
 .nc-via-chain {
@@ -613,18 +579,7 @@ function builtinDesc(tag: string, fallback: string): string {
   gap: 4px;
 }
 
-.nc-builtin-badges {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.nc-warp-cards {
-  margin-block: 4px;
-}
-
-.nc-warp-card__head {
+.nc-builtin-card__head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -632,26 +587,27 @@ function builtinDesc(tag: string, fallback: string): string {
   gap: 8px;
 }
 
-.nc-warp-card__title-group {
+.nc-builtin-card__title-group {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
-.nc-warp-card__title-group h3 {
+.nc-builtin-card__title-group h3 {
   margin: 0;
   font-size: var(--dk-text-md);
   font-weight: var(--dk-weight-semibold);
 }
 
-.nc-warp-card__desc {
+.nc-builtin-card__desc {
   margin: 8px 0 12px;
   font-size: var(--dk-text-sm);
   color: var(--md-sys-color-on-surface-variant);
   line-height: 1.5;
 }
 
-.nc-warp-card__foot {
+.nc-builtin-card__foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -659,5 +615,12 @@ function builtinDesc(tag: string, fallback: string): string {
   gap: 8px;
   padding-top: 10px;
   border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.nc-builtin-card__meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 </style>

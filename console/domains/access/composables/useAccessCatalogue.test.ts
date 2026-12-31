@@ -37,10 +37,17 @@ describe('Wave 2 Access catalogue helpers & entity quick jump', () => {
     })
   })
 
-  it('exposes exactly 2 consolidated sidebar nav entries while preserving all 6 command routes', () => {
-    expect(accessNavContributions.map(n => n.to)).toEqual([
-      '/access/inbounds',
+  it('exposes 4 flat 1-click proxy sidebar nav entries while preserving all 6 command routes', () => {
+    expect(accessNavContributions.map(n => ({ to: n.to, group: n.group, order: n.order }))).toEqual([
+      { to: '/access/inbounds', group: 'proxy', order: 10 },
+      { to: '/access/clients', group: 'proxy', order: 20 },
+      { to: '/access/groups', group: 'proxy', order: 30 },
+      { to: '/access/hosts', group: 'proxy', order: 40 },
+    ])
+    expect(accessNavContributions[1]?.matchPaths).toEqual([
       '/access/clients',
+      '/access/share',
+      '/access/clients-export',
     ])
     expect(accessCommandContributions.map(c => c.to)).toEqual([
       '/access/inbounds',

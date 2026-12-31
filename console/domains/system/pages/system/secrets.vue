@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useQueryClient } from '@tanstack/vue-query'
-import { HighSecSessionBanner, useAuth } from '~/platform/auth'
+import { useAuth } from '~/platform/auth'
 import { reportApiErrorToast, useJobTracker, useScopedQuery } from '~/platform/data'
 import { useConsoleI18n } from '~/platform/i18n'
 import {
@@ -110,8 +110,6 @@ async function confirmRotate() {
 
     <SystemWorkspaceTabs active="secrets" />
 
-    <HighSecSessionBanner />
-
     <DkEmptyState
       v-if="!auth.stepUpUnlocked.value"
       icon="shield-check"
@@ -155,16 +153,19 @@ async function confirmRotate() {
             </DkBadge>
           </template>
           <template #cell-value="{ row }">
-            <template v-if="row.value">
+            <template v-if="row.value && String(row.value).trim() !== '[REDACTED]'">
               <DkCopyable v-if="revealedKeys[String(row.key)]" :value="String(row.value)" mono />
               <span v-else class="nc-masked">••••••••••••••••</span>
             </template>
+            <DkBadge v-else-if="row.configured" tone="success" size="sm">
+              {{ t('system.common.configured') }}
+            </DkBadge>
             <span v-else class="nc-muted">—</span>
           </template>
           <template #cell-actions="{ row }">
             <div class="nc-row-actions">
               <DkButton
-                v-if="row.value"
+                v-if="row.value && String(row.value).trim() !== '[REDACTED]'"
                 variant="text"
                 size="sm"
                 :icon="revealedKeys[String(row.key)] ? 'eye-off' : 'eye'"

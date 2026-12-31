@@ -31,7 +31,7 @@ import {
   type DkVerticalTabItem,
 } from '~/ui'
 import { computed, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute } from 'vue-router'
 import {
   applyNodeConfig,
   checkNodeConfig,
@@ -92,11 +92,9 @@ const CLIENT_SECTIONS = new Set<SectionId>(['clients', 'vless', 'distribution', 
 
 const { t } = useConsoleI18n()
 const route = useRoute()
-const router = useRouter()
 const toast = useToast()
 const queryClient = useQueryClient()
 const jobTracker = useJobTracker()
-const guideBannerDismissed = ref(false)
 
 const query = useScopedQuery({
   queryKey: ['nodectl', 'config'],
@@ -528,16 +526,16 @@ async function onConfirmRollback() {
 }
 
 const diffColumns = computed<DkTableColumn<{ field: string; before: string; after: string; protected: boolean }>[]>(() => [
-  { key: 'field', label: t('config.node.diffColField'), minWidth: '200px' },
-  { key: 'before', label: t('config.node.diffColBefore'), minWidth: '150px' },
-  { key: 'after', label: t('config.node.diffColAfter'), minWidth: '150px' },
-  { key: 'protected', label: t('config.node.diffColLevel'), width: '120px' },
+  { key: 'field', label: t('config.node.diffColField'), minWidth: '170px' },
+  { key: 'before', label: t('config.node.diffColBefore'), minWidth: '130px' },
+  { key: 'after', label: t('config.node.diffColAfter'), minWidth: '130px' },
+  { key: 'protected', label: t('config.node.diffColLevel'), width: '108px' },
 ])
 
 const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
-  { key: 'id', label: t('config.node.revColId'), minWidth: '260px' },
-  { key: 'status', label: t('config.node.revColStatus'), width: '150px' },
-  { key: 'actions', label: t('config.node.revColAction'), width: '140px', align: 'right' },
+  { key: 'id', label: t('config.node.revColId'), minWidth: '210px' },
+  { key: 'status', label: t('config.node.revColStatus'), width: '130px' },
+  { key: 'actions', label: t('config.node.revColAction'), width: '130px', align: 'right' },
 ])
 </script>
 
@@ -563,10 +561,11 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
     </template>
 
     <DkAsyncBoundary
-      :loading="query.isFetching.value"
-      :has-data="Boolean(query.data.value)"
-      :resolved="query.isSuccess.value"
+      :loading="query.isPending.value || query.isFetching.value"
+      :has-data="Boolean(draft)"
+      :resolved="query.isSuccess.value && Boolean(draft)"
       :error="query.error.value"
+      skeleton-variant="detail"
       show-progress
       @retry="query.refetch()"
     >
@@ -577,33 +576,6 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
         />
 
         <HighSecSessionBanner />
-
-        <DkBanner
-          v-if="!guideBannerDismissed"
-          tone="info"
-          :title="t('config.node.guideTitle')"
-          :description="t('config.node.guideDesc')"
-        >
-          <template #actions>
-            <div class="nc-guide-actions">
-              <DkButton variant="tonal" size="sm" icon="server" @click="router.push('/access/hosts')">
-                {{ t('config.node.guideHosts') }}
-              </DkButton>
-              <DkButton variant="tonal" size="sm" icon="cable" @click="router.push('/access/inbounds')">
-                {{ t('config.node.guideInbounds') }}
-              </DkButton>
-              <DkButton variant="tonal" size="sm" icon="shield" @click="router.push('/traffic/egress')">
-                {{ t('config.node.guideEgress') }}
-              </DkButton>
-              <DkButton variant="tonal" size="sm" icon="git-branch" @click="router.push('/traffic/routing')">
-                {{ t('config.node.guideRouting') }}
-              </DkButton>
-              <DkButton variant="text" size="sm" @click="guideBannerDismissed = true">
-                {{ t('config.node.guideDismiss') }}
-              </DkButton>
-            </div>
-          </template>
-        </DkBanner>
 
         <DkBanner
           v-if="staleOnDisk"
@@ -755,13 +727,13 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
               :empty-title="t('config.node.noFieldDiff')"
             >
               <template #cell-field="{ row }">
-                <DkText as="code" variant="mono">{{ row.field }}</DkText>
+                <DkText as="code" variant="mono" class="nc-mono-break">{{ row.field }}</DkText>
               </template>
               <template #cell-before="{ row }">
-                <DkText as="code" variant="mono" tone="muted">{{ row.before }}</DkText>
+                <DkText as="code" variant="mono" tone="muted" class="nc-mono-break">{{ row.before }}</DkText>
               </template>
               <template #cell-after="{ row }">
-                <DkText as="code" variant="mono">{{ row.after }}</DkText>
+                <DkText as="code" variant="mono" class="nc-mono-break">{{ row.after }}</DkText>
               </template>
               <template #cell-protected="{ row }">
                 <DkBadge :tone="row.protected ? 'warning' : 'success'" size="sm">
@@ -932,11 +904,8 @@ const revisionColumns = computed<DkTableColumn<ConfigRevisionItem>[]>(() => [
   justify-content: flex-end;
   margin-top: 10px;
 }
-.nc-guide-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
+.nc-mono-break {
+  word-break: break-all;
 }
 .nc-nav-groups {
   display: flex;

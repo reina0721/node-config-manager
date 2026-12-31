@@ -1,1 +1,20 @@
-{}
+{
+  "system": {
+    "nav": {
+      "xray": "Xray",
+      "panel": "Panel Settings"
+    },
+    "panel": {
+      "description": "Manage administrator credentials, session lifetimes, step-up protection, 2FA, and audit logs.",
+      "authPolicyDesc": "Configure high-security step-up verification, standard sessions, and persistent \"Remember this device\" idle and absolute lifetimes.",
+      "sudoModeLabel": "High-Security Protection Mode",
+      "sessionSudoBadge": "Step-Up Unlocked",
+      "totpTitle": "Two-Factor Authentication (2FA)",
+      "archHostState": "Kernel Host State",
+      "archManagedUnits": "Managed Systemd Units"
+    },
+    "secrets": {
+      "lockedDesc": "To keep sensitive credentials out of browser memory, unlock a high-security session first."
+    }
+  }
+}

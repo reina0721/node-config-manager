@@ -596,7 +596,11 @@ pub fn format_host_remark(
 }
 
 pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
-    if let Some(m) = c.management.as_ref().filter(|m| !m.hosts.is_empty()) {
+    if let Some(m) = c
+        .management
+        .as_ref()
+        .filter(|m| m.materialized_builtins || !m.hosts.is_empty())
+    {
         use nodectl_contracts::catalogue::{Catalogue, Format, SubSortMode};
         use std::collections::BTreeSet;
 
@@ -621,7 +625,7 @@ pub fn render_profiles(c: &Config, s: &Secrets) -> Result<Value, DomainError> {
             let Some(target) = Catalogue::resolve_inbound_target(c, &host.inbound) else {
                 continue;
             };
-            if !protocol_supports_xray_host_export(target.protocol) {
+            if !target.enabled || !protocol_supports_xray_host_export(target.protocol) {
                 continue;
             }
             let multi = host.addresses.len() > 1;
@@ -1273,7 +1277,9 @@ mod tests {
 
     #[test]
     fn render_profiles_respects_hidden_remark_template_xhttp_extra_ech_and_sub_sort_mode() {
-        use nodectl_contracts::catalogue::{SubSortMode, seed_default_hosts, seed_host_uuid};
+        use nodectl_contracts::catalogue::{
+            SubSortMode, seed_default_hosts, seed_host_uuid, seed_inbound_uuid,
+        };
 
         let mut cfg = sample_generic_config();
         let secrets = Secrets {
@@ -1290,32 +1296,35 @@ mod tests {
         let xhttp_id = seed_host_uuid("xhttp:chrome");
         let ws_id = seed_host_uuid("ws:default");
         let reality_id = seed_host_uuid("reality:default");
+        let xhttp_ib = seed_inbound_uuid("xhttp").to_string();
+        let reality_ib = seed_inbound_uuid("reality").to_string();
+        assert!(xhttp_ib < reality_ib);
 
         {
             let m = cfg.management.as_mut().unwrap();
             m.sub_sort_mode = SubSortMode::InboundGrouped;
             m.hosts.get_mut(&ws_id).unwrap().hidden = true;
             let xh = m.hosts.get_mut(&xhttp_id).unwrap();
-            xh.order = 50;
+            xh.order = 100;
             xh.remark_template = Some("{REMARK}|{PROTOCOL}|{NODE}|{PORT}".into());
             xh.xhttp_extra = Some(r#"{"noGRPCHeader":true}"#.into());
             xh.ech_config_list = Some("ech-test-list".into());
-            m.hosts.get_mut(&reality_id).unwrap().order = 100;
+            m.hosts.get_mut(&reality_id).unwrap().order = 50;
         }
 
         let profiles = render_profiles(&cfg, &secrets).unwrap();
         let arr = profiles["profiles"].as_array().unwrap();
         assert_eq!(arr.len(), 2, "hidden ws host must be excluded");
-        // InboundGrouped sorts "reality" before "xhttp" even though xhttp has lower order (50 < 100)
-        assert_eq!(arr[0]["transport"], "reality");
-        assert_eq!(arr[1]["transport"], "xhttp");
-        assert_eq!(arr[1]["name"], "xhttp-chrome|vless|node.example.com|443");
+        // InboundGrouped sorts by canonical inbound UUID even though xhttp has higher order (100 > 50)
+        assert_eq!(arr[0]["transport"], xhttp_ib);
+        assert_eq!(arr[1]["transport"], reality_ib);
+        assert_eq!(arr[0]["name"], "xhttp-chrome|vless|node.example.com|443");
         assert_eq!(
-            arr[1]["outbound"]["streamSettings"]["xhttpSettings"]["extra"],
+            arr[0]["outbound"]["streamSettings"]["xhttpSettings"]["extra"],
             json!({ "noGRPCHeader": true })
         );
         assert_eq!(
-            arr[1]["outbound"]["streamSettings"]["tlsSettings"]["echConfigList"],
+            arr[0]["outbound"]["streamSettings"]["tlsSettings"]["echConfigList"],
             "ech-test-list"
         );
     }

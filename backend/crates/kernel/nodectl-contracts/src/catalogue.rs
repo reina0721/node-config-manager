@@ -1702,17 +1702,31 @@ pub struct SeedDefaultHostsOutcome {
 
 /// Apply dual-key idempotent default host seeding to `config`, inserting deterministic UUIDs directly.
 pub fn seed_default_hosts(config: &mut Config, overwrite: bool) -> SeedDefaultHostsOutcome {
-    let candidates = materialize_default_hosts(config);
-    let existing_hosts = &mut config
+    let had_persisted_hosts = config
         .management
-        .get_or_insert_with(Catalogue::default)
-        .hosts;
+        .as_ref()
+        .is_some_and(|m| m.materialized_builtins || !m.hosts.is_empty());
+    materialize_legacy_v1_into_catalogue(config);
+    if !had_persisted_hosts && let Some(m) = config.management.as_mut() {
+        m.hosts.clear();
+    }
+
+    let candidates = materialize_default_hosts(config);
+    let management = config.management.get_or_insert_with(Catalogue::default);
 
     let mut created_ids = Vec::new();
     let mut updated_ids = Vec::new();
     let mut skipped_ids = Vec::new();
 
-    for (_, det_uuid, candidate) in candidates {
+    for (_, det_uuid, mut candidate) in candidates {
+        candidate.inbound = remap_legacy_inbound_ref(&candidate.inbound);
+        let Ok(ib_uid) = Uuid::parse_str(&candidate.inbound) else {
+            continue;
+        };
+        if !management.inbounds.contains_key(&ib_uid) {
+            continue;
+        }
+        let existing_hosts = &mut management.hosts;
         let existing_match: Option<Uuid> = if existing_hosts.contains_key(&det_uuid) {
             Some(det_uuid)
         } else {
@@ -1797,6 +1811,20 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
             c.transport.reality.path.clone(),
         ]
     };
+    let mut uds_sockets: BTreeSet<String> = if m.materialized_builtins {
+        BTreeSet::new()
+    } else {
+        BTreeSet::from([
+            c.transport.xhttp.socket.clone(),
+            c.transport.ws.socket.clone(),
+        ])
+    };
+    let mut inbound_tags: BTreeSet<String> = BTreeSet::from(["api".to_owned()]);
+    if !m.materialized_builtins {
+        inbound_tags.insert("vless-xhttp".to_owned());
+        inbound_tags.insert("vless-ws".to_owned());
+        inbound_tags.insert("vless-reality".to_owned());
+    }
 
     for (&id, inbound) in &m.inbounds {
         if id.is_nil() || inbound.remark.trim().is_empty() || inbound.remark.len() > 120 {
@@ -1824,10 +1852,31 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
         {
             return Err(DomainError::validation("invalid inbound tag"));
         }
-        if let Some(sock) = &inbound.uds_socket
-            && (!config::abs_path(sock) || sock.len() >= 100)
-        {
-            return Err(DomainError::validation("invalid inbound uds_socket"));
+        let eff_tag = inbound
+            .tag
+            .clone()
+            .unwrap_or_else(|| format!("managed-{}", id.simple()));
+        if !inbound_tags.insert(eff_tag) {
+            return Err(DomainError::validation("duplicate or reserved inbound tag"));
+        }
+        if let Some(sock) = &inbound.uds_socket {
+            if stack.listener != Listener::SharedHttps {
+                return Err(DomainError::validation(
+                    "uds_socket is only valid on shared-https listener",
+                ));
+            }
+            let safe_prefix = sock.starts_with("/tmp/")
+                || sock.starts_with("/run/xray/")
+                || sock.starts_with("/run/nodectl-xray/");
+            let safe_suffix = sock.ends_with(".sock") || sock.ends_with(".socket");
+            if !config::abs_path(sock)
+                || sock.len() >= 100
+                || !safe_prefix
+                || sock.contains("..")
+                || !safe_suffix
+            {
+                return Err(DomainError::validation("invalid inbound uds_socket"));
+            }
         }
         if let Some(names) = &inbound.reality_server_names {
             if stack.security != Security::Reality {
@@ -1943,6 +1992,13 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
                 ));
             }
             paths.push(inbound.path.clone());
+            let eff_sock = inbound
+                .uds_socket
+                .clone()
+                .unwrap_or_else(|| format!("/tmp/nodectl-ib-{}.sock", id.simple()));
+            if !uds_sockets.insert(eff_sock) {
+                return Err(DomainError::validation("duplicate inbound uds_socket"));
+            }
         } else if stack.listener == Listener::Dedicated {
             if !stack.uses_udp_socket() && !tcp_ports.insert(inbound.port) {
                 return Err(DomainError::validation("duplicate TCP inbound port"));
@@ -2923,5 +2979,134 @@ mod tests {
             .unwrap()
             .stream_extra = Some(r#"{"sockopt":{"tcpFastOpen":true}}"#.into());
         validate_catalogue(&cfg).expect("valid stream_extra must pass");
+    }
+
+    #[test]
+    fn uds_socket_ssrf_allowlist_listener_guard_and_uniqueness() {
+        let xh = seed_inbound_uuid("xhttp");
+        let ws = seed_inbound_uuid("ws");
+        let re = seed_inbound_uuid("reality");
+
+        // Reject admin & share API sockets (SSRF guard)
+        for bad_sock in [
+            "/run/nodectl-admin/api.sock",
+            "/run/nodectl-share/api.sock",
+            "/tmp/../run/nodectl-admin/api.sock",
+            "/etc/passwd",
+            "/tmp/not-a-socket.txt",
+        ] {
+            let mut cfg = sample_cfg();
+            materialize_legacy_v1_into_catalogue(&mut cfg);
+            cfg.management
+                .as_mut()
+                .unwrap()
+                .inbounds
+                .get_mut(&xh)
+                .unwrap()
+                .uds_socket = Some(bad_sock.into());
+            assert!(
+                validate_catalogue(&cfg).is_err(),
+                "must reject unsafe uds_socket `{bad_sock}`"
+            );
+        }
+
+        // Accept allowlisted prefixes
+        for good_sock in [
+            "/tmp/custom-xhttp.sock",
+            "/run/xray/custom-xhttp.sock",
+            "/run/nodectl-xray/custom-xhttp.socket",
+        ] {
+            let mut cfg = sample_cfg();
+            materialize_legacy_v1_into_catalogue(&mut cfg);
+            cfg.management
+                .as_mut()
+                .unwrap()
+                .inbounds
+                .get_mut(&xh)
+                .unwrap()
+                .uds_socket = Some(good_sock.into());
+            validate_catalogue(&cfg)
+                .unwrap_or_else(|e| panic!("expected `{good_sock}` to pass, got {e:?}"));
+        }
+
+        // Reject uds_socket on non-SharedHttps listener (Dedicated REALITY)
+        let mut cfg_ded = sample_cfg();
+        materialize_legacy_v1_into_catalogue(&mut cfg_ded);
+        cfg_ded
+            .management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&re)
+            .unwrap()
+            .uds_socket = Some("/tmp/bad-dedicated.sock".into());
+        assert!(validate_catalogue(&cfg_ded).is_err());
+
+        // Reject duplicate uds_socket across two SharedHttps inbounds
+        let mut cfg_dup = sample_cfg();
+        materialize_legacy_v1_into_catalogue(&mut cfg_dup);
+        {
+            let m = cfg_dup.management.as_mut().unwrap();
+            m.inbounds.get_mut(&xh).unwrap().uds_socket = Some("/tmp/shared-dup.sock".into());
+            m.inbounds.get_mut(&ws).unwrap().uds_socket = Some("/tmp/shared-dup.sock".into());
+        }
+        assert!(validate_catalogue(&cfg_dup).is_err());
+    }
+
+    #[test]
+    fn duplicate_and_reserved_inbound_tags_are_rejected() {
+        let xh = seed_inbound_uuid("xhttp");
+        let ws = seed_inbound_uuid("ws");
+
+        let mut cfg_api = sample_cfg();
+        materialize_legacy_v1_into_catalogue(&mut cfg_api);
+        cfg_api
+            .management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&xh)
+            .unwrap()
+            .tag = Some("api".into());
+        assert!(validate_catalogue(&cfg_api).is_err());
+
+        let mut cfg_dup = sample_cfg();
+        materialize_legacy_v1_into_catalogue(&mut cfg_dup);
+        {
+            let m = cfg_dup.management.as_mut().unwrap();
+            m.inbounds.get_mut(&xh).unwrap().tag = Some("same-tag".into());
+            m.inbounds.get_mut(&ws).unwrap().tag = Some("same-tag".into());
+        }
+        assert!(validate_catalogue(&cfg_dup).is_err());
+    }
+
+    #[test]
+    fn seed_default_hosts_after_deleting_reality_only_seeds_surviving_inbounds_with_uuids() {
+        let mut cfg = sample_cfg();
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+        let xh_id = seed_inbound_uuid("xhttp");
+        let ws_id = seed_inbound_uuid("ws");
+        let re_id = seed_inbound_uuid("reality");
+        {
+            let m = cfg.management.as_mut().unwrap();
+            m.inbounds.remove(&re_id);
+            m.hosts.clear();
+        }
+
+        let outcome = seed_default_hosts(&mut cfg, false);
+        assert!(!outcome.already_seeded);
+        // 4 xhttp fingerprints + 1 ws = 5 surviving hosts (reality skipped)
+        assert_eq!(outcome.created_ids.len(), 5);
+        validate_catalogue(&cfg)
+            .expect("seeded hosts for surviving inbounds must pass validate_catalogue");
+
+        let hosts = &cfg.management.as_ref().unwrap().hosts;
+        assert_eq!(hosts.len(), 5);
+        assert!(!hosts.contains_key(&seed_host_uuid("reality:default")));
+        for host in hosts.values() {
+            let parsed = Uuid::parse_str(&host.inbound)
+                .expect("seeded host inbound ref must be canonical UUID");
+            assert!(parsed == xh_id || parsed == ws_id);
+        }
     }
 }

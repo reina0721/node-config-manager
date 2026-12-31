@@ -4,7 +4,6 @@ import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
   DkBadge,
-  DkBanner,
   DkBatchTaskBar,
   DkButton,
   DkConfirmDangerDialog,
@@ -23,7 +22,6 @@ import {
 import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import type { CatalogueEdit, Host, HostSecurity, Security, SubSortMode } from '../../api/accessApi.ts'
-import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
 import HostEditorDrawer from '../../components/HostEditorDrawer.vue'
 import HostShareLinksDialog from '../../components/HostShareLinksDialog.vue'
 import {
@@ -76,18 +74,11 @@ const batchTask = ref<DkBatchTaskSummary | null>(null)
 
 interface HostRow extends Record<string, unknown> {
   id: string
-  implicit: boolean
   host: Host
   inboundLabel: string
   effectiveSecurity: Security
   swrrSharePct: number
 }
-
-const totalInboundCount = computed(() => {
-  const ov = overview.value
-  if (!ov) return undefined
-  return ov.builtin_inbounds.length + Object.keys(ov.catalogue.inbounds).length
-})
 
 const currentSortMode = computed<SubSortMode>(() => overview.value?.catalogue.sub_sort_mode ?? 'host-order')
 
@@ -99,13 +90,6 @@ const subSortModeOptions = computed<DkSelectOption[]>(() => [
 function resolveInboundMeta(inboundRef: string): { label: string; security: Security } {
   const ov = overview.value
   if (!ov) return { label: inboundRef, security: 'tls' }
-  const builtin = ov.builtin_inbounds.find(b => b.id === inboundRef)
-  if (builtin) {
-    return {
-      label: builtin.remark,
-      security: builtin.security,
-    }
-  }
   const custom = ov.catalogue.inbounds[inboundRef]
   if (custom) {
     return {
@@ -127,27 +111,12 @@ const allRows = computed<HostRow[]>(() => {
   if (!ov) return []
   const swrrMap = new Map(ov.swrr_schedule.map(s => [s.name, s.share_bps / 100]))
 
-  if (ov.using_implicit_hosts) {
-    return ov.implicit_hosts.map((host, idx) => {
-      const meta = resolveInboundMeta(host.inbound)
-      return {
-        id: `implicit-${idx}`,
-        implicit: true,
-        host,
-        inboundLabel: meta.label,
-        effectiveSecurity: resolveEffectiveSecurity(host, meta.security),
-        swrrSharePct: swrrMap.get(host.remark) ?? 0,
-      }
-    })
-  }
-
   return Object.entries(ov.catalogue.hosts)
     .map(([id, host]) => {
       const meta = resolveInboundMeta(host.inbound)
       const share = swrrMap.get(host.remark) ?? swrrMap.get(`${host.remark}-1`) ?? 0
       return {
         id,
-        implicit: false,
         host,
         inboundLabel: meta.label,
         effectiveSecurity: resolveEffectiveSecurity(host, meta.security),
@@ -157,18 +126,16 @@ const allRows = computed<HostRow[]>(() => {
     .toSorted((a, b) => (a.host.order ?? 0) - (b.host.order ?? 0) || a.id.localeCompare(b.id))
 })
 
-const explicitRowMap = computed(() => {
+const rowMap = computed(() => {
   const map = new Map<string, HostRow>()
   for (const row of allRows.value) {
-    if (!row.implicit) {
-      map.set(row.id, row)
-    }
+    map.set(row.id, row)
   }
   return map
 })
 
 watch(allRows, () => {
-  const valid = selectedIds.value.filter(id => explicitRowMap.value.has(id))
+  const valid = selectedIds.value.filter(id => rowMap.value.has(id))
   if (valid.length !== selectedIds.value.length) {
     selectedIds.value = valid
   }
@@ -176,12 +143,12 @@ watch(allRows, () => {
 
 const selectedRows = computed<HostRow[]>(() =>
   selectedIds.value
-    .map(id => explicitRowMap.value.get(id))
+    .map(id => rowMap.value.get(id))
     .filter((row): row is HostRow => Boolean(row)),
 )
 
 function onUpdateSelectedIds(keys: string[]) {
-  selectedIds.value = keys.filter(id => explicitRowMap.value.has(id))
+  selectedIds.value = keys.filter(id => rowMap.value.has(id))
 }
 
 function clearSelection() {
@@ -213,9 +180,6 @@ const inboundFilterOptions = computed<DkSelectOption[]>(() => {
   const opts: DkSelectOption[] = [{ value: '', label: t('access.hosts.filterInbound') }]
   const ov = overview.value
   if (!ov) return opts
-  for (const bi of ov.builtin_inbounds) {
-    opts.push({ value: bi.id, label: bi.remark })
-  }
   for (const [id, ib] of Object.entries(ov.catalogue.inbounds)) {
     opts.push({ value: id, label: `${ib.remark} (${ib.protocol})` })
   }
@@ -244,14 +208,14 @@ function clearFilters() {
   statusFilter.value = ''
 }
 
-// Compact column layout so checkbox + Enable switch + all 4 action icons fit cleanly at 1440x900 even with expanded sidebar.
+// Compact 1440px-safe column layout so checkbox + Enable switch + all 4 action icons fit cleanly with expanded sidebar.
 const columns = computed<DkTableColumn<HostRow>[]>(() => [
-  { key: 'order', label: t('access.hosts.colOrder'), width: '68px' },
+  { key: 'order', label: t('access.hosts.colOrder'), width: '104px' },
   { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '120px' },
-  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '150px' },
-  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '150px' },
-  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '62px' },
-  { key: 'actions', label: t('access.hosts.colActions'), width: '128px', align: 'right' },
+  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '140px' },
+  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '140px' },
+  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '58px' },
+  { key: 'actions', label: t('access.hosts.colActions'), width: '144px', align: 'right' },
 ])
 
 function openCreate() {
@@ -261,7 +225,7 @@ function openCreate() {
 }
 
 function openEdit(row: HostRow) {
-  editingHostId.value = row.implicit ? null : row.id
+  editingHostId.value = row.id
   editingHost.value = row.host
   drawerOpen.value = true
 }
@@ -281,23 +245,17 @@ function openShare(ids: string[]) {
   shareOpen.value = true
 }
 
-async function onMaterializeDefaults(overwrite: boolean) {
+async function onResetSeededDefaults() {
   if (!overview.value) return
   busy.value = true
   try {
-    const res = await seedDefaults({
+    await seedDefaults({
       base_revision: overview.value.revision,
-      overwrite,
+      overwrite: true,
       commit: true,
     })
     resetSeededOpen.value = false
-    if (overwrite) {
-      toast.success(t('access.hosts.resetSeededToast'))
-    } else if (res.already_seeded && res.created_ids.length === 0) {
-      toast.info(t('access.hosts.alreadySeededToast'))
-    } else {
-      toast.success(t('access.hosts.materializedToast', { count: res.created_ids.length }))
-    }
+    toast.success(t('access.hosts.resetSeededToast'))
   } catch (err) {
     reportApiErrorToast(err)
   } finally {
@@ -306,7 +264,7 @@ async function onMaterializeDefaults(overwrite: boolean) {
 }
 
 async function onToggleEnabled(row: HostRow, nextEnabled: boolean) {
-  if (!overview.value || row.implicit) return
+  if (!overview.value) return
   busy.value = true
   try {
     await commitEdits(
@@ -322,13 +280,13 @@ async function onToggleEnabled(row: HostRow, nextEnabled: boolean) {
 }
 
 async function onReorder(row: HostRow, delta: -1 | 1) {
-  if (!overview.value || row.implicit) return
-  const explicitIds = allRows.value.filter(r => !r.implicit).map(r => r.id)
-  const idx = explicitIds.indexOf(row.id)
+  if (!overview.value) return
+  const ids = allRows.value.map(r => r.id)
+  const idx = ids.indexOf(row.id)
   const swapIdx = idx + delta
-  if (idx < 0 || swapIdx < 0 || swapIdx >= explicitIds.length) return
+  if (idx < 0 || swapIdx < 0 || swapIdx >= ids.length) return
 
-  const nextOrder = [...explicitIds]
+  const nextOrder = [...ids]
   const moving = nextOrder[idx]!
   nextOrder[idx] = nextOrder[swapIdx]!
   nextOrder[swapIdx] = moving
@@ -530,7 +488,7 @@ function securityLabel(sec: Security): string {
         {{ t('access.hosts.batchShareAction') }}
       </DkButton>
       <DkButton
-        v-if="overview && !overview.using_implicit_hosts"
+        v-if="overview"
         variant="tonal"
         icon="rotate-ccw"
         :loading="busy"
@@ -543,13 +501,6 @@ function securityLabel(sec: Security): string {
       </DkButton>
     </template>
 
-    <AccessWorkspaceTabs
-      workspace="network"
-      active-tab="hosts"
-      :inbounds-count="totalInboundCount"
-      :hosts-count="allRows.length || undefined"
-    />
-
     <DkAsyncBoundary
       :loading="overviewQuery.isFetching.value"
       :has-data="Boolean(overview)"
@@ -558,20 +509,6 @@ function securityLabel(sec: Security): string {
       show-progress
       @retry="overviewQuery.refetch()"
     >
-      <DkBanner
-        v-if="overview?.using_implicit_hosts"
-        tone="info"
-        icon="sparkles"
-        :title="t('access.hosts.implicitBannerTitle')"
-        :description="t('access.hosts.implicitBannerDesc', { count: overview.implicit_hosts.length })"
-      >
-        <template #actions>
-          <DkButton variant="filled" size="sm" icon="sparkles" :loading="busy" @click="onMaterializeDefaults(false)">
-            {{ t('access.hosts.materializeAction') }}
-          </DkButton>
-        </template>
-      </DkBanner>
-
       <div class="nc-filter-toolbar">
         <DkField
           v-model="search"
@@ -602,7 +539,7 @@ function securityLabel(sec: Security): string {
         :rows="filteredRows"
         :columns="columns"
         row-key="id"
-        :selectable="!overview?.using_implicit_hosts"
+        selectable
         :selected-keys="selectedIds"
         :select-all-label="t('access.hosts.selectAllLabel')"
         :select-row-label="t('access.hosts.selectRowLabel')"
@@ -617,14 +554,16 @@ function securityLabel(sec: Security): string {
         <template #cell-order="{ row, index }">
           <div class="nc-order-cell">
             <span class="nc-mono">#{{ row.host.order ?? (index + 1) * 10 }}</span>
-            <div v-if="!row.implicit" class="nc-order-btns">
+            <div class="nc-order-btns">
               <DkIconButton
+                size="sm"
                 icon="chevron-up"
                 :label="t('access.hosts.moveUp')"
                 :disabled="busy || index === 0 || hasFilters"
                 @click.stop="onReorder(row, -1)"
               />
               <DkIconButton
+                size="sm"
                 icon="chevron-down"
                 :label="t('access.hosts.moveDown')"
                 :disabled="busy || index === filteredRows.length - 1 || hasFilters"
@@ -637,8 +576,7 @@ function securityLabel(sec: Security): string {
         <template #cell-remark="{ row }">
           <div class="nc-stack-cell">
             <div class="nc-inline-row">
-              <strong class="nc-ellipsis">{{ row.host.remark }}</strong>
-              <DkBadge v-if="row.implicit" tone="info" size="sm">{{ t('access.hosts.implicitBadge') }}</DkBadge>
+              <strong class="nc-ellipsis" :title="row.host.remark">{{ row.host.remark }}</strong>
               <DkBadge v-if="row.host.hidden" tone="warning" size="sm">{{ t('access.hosts.hiddenBadge') }}</DkBadge>
             </div>
             <div v-if="row.host.tags?.length" class="nc-inline-row">
@@ -652,19 +590,21 @@ function securityLabel(sec: Security): string {
         <template #cell-endpoint="{ row }">
           <div class="nc-stack-cell">
             <div class="nc-inline-row">
-              <code class="nc-mono">{{ row.host.addresses[0] ?? '-' }}:{{ row.host.port }}</code>
+              <code class="nc-mono" :title="`${row.host.addresses[0] ?? '-'}:${row.host.port}`">
+                {{ row.host.addresses[0] ?? '-' }}:{{ row.host.port }}
+              </code>
               <DkBadge v-if="row.host.addresses.length > 1" tone="info" size="sm">
                 {{ t('access.hosts.extraAddresses', { count: row.host.addresses.length - 1 }) }}
               </DkBadge>
             </div>
-            <span v-if="row.host.sni" class="nc-muted">SNI: {{ row.host.sni }}</span>
+            <span v-if="row.host.sni" class="nc-muted" :title="row.host.sni">SNI: {{ row.host.sni }}</span>
           </div>
         </template>
 
         <template #cell-stack="{ row }">
           <div class="nc-stack-cell">
             <div class="nc-inline-row">
-              <DkBadge tone="neutral" size="sm">{{ row.inboundLabel }}</DkBadge>
+              <DkBadge tone="neutral" size="sm" :title="row.inboundLabel">{{ row.inboundLabel }}</DkBadge>
               <DkBadge :tone="securityBadgeTone(row.effectiveSecurity)" size="sm">
                 {{ securityLabel(row.effectiveSecurity) }}
               </DkBadge>
@@ -684,7 +624,7 @@ function securityLabel(sec: Security): string {
         <template #cell-enabled="{ row }">
           <DkSwitch
             :model-value="row.host.enabled !== false"
-            :disabled="busy || row.implicit"
+            :disabled="busy"
             :aria-label="row.host.remark"
             @update:model-value="val => onToggleEnabled(row, val)"
           />
@@ -693,22 +633,25 @@ function securityLabel(sec: Security): string {
         <template #cell-actions="{ row }">
           <div class="nc-action-cell">
             <DkIconButton
+              size="sm"
               icon="link"
               :label="t('access.hosts.shareAction')"
-              @click.stop="openShare(row.implicit ? [] : [row.id])"
+              @click.stop="openShare([row.id])"
             />
             <DkIconButton
+              size="sm"
               icon="copy"
               :label="t('access.common.clone')"
               @click.stop="openClone(row)"
             />
             <DkIconButton
+              size="sm"
               icon="sliders"
               :label="t('access.common.edit')"
               @click.stop="openEdit(row)"
             />
             <DkIconButton
-              v-if="!row.implicit"
+              size="sm"
               icon="trash"
               :label="t('access.common.delete')"
               @click.stop="requestDelete(row)"
@@ -716,6 +659,7 @@ function securityLabel(sec: Security): string {
           </div>
         </template>
       </DkDataTable>
+
       <DkStickyActionBar
         :visible="selectedRows.length > 0"
         :summary="t('access.hosts.batchSelectedSummary', { count: selectedRows.length })"
@@ -818,7 +762,7 @@ function securityLabel(sec: Security): string {
       :cancel-label="t('access.common.cancel')"
       :loading="busy"
       @update:open="v => { resetSeededOpen = v }"
-      @confirm="onMaterializeDefaults(true)"
+      @confirm="onResetSeededDefaults"
     />
   </DkWorkPage>
 </template>
@@ -866,18 +810,20 @@ function securityLabel(sec: Security): string {
   flex-direction: column;
   gap: 3px;
   min-width: 0;
+  overflow: hidden;
 }
 .nc-inline-row {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
 }
 .nc-ellipsis {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 .nc-mono {
   font-family: var(--dk-font-mono);
@@ -885,6 +831,7 @@ function securityLabel(sec: Security): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 .nc-muted {
   font-size: var(--dk-text-xs);
@@ -892,11 +839,13 @@ function securityLabel(sec: Security): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 .nc-action-cell {
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
+  flex-shrink: 0;
 }
 </style>

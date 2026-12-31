@@ -14,6 +14,8 @@ const props = defineProps<{
 
 const icons: Record<NavGroup, string> = {
   workspace: 'layout-dashboard',
+  proxy: 'cable',
+  infra: 'server',
   access: 'key-round',
   traffic: 'network',
   operations: 'activity',

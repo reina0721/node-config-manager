@@ -69,10 +69,11 @@ function openApplyDialog(id: string, name: string) {
     <HighSecSessionBanner />
 
     <DkAsyncBoundary
-      :loading="query.isFetching.value"
+      :loading="query.isPending.value || query.isFetching.value"
       :has-data="Boolean(query.data.value)"
       :resolved="query.isSuccess.value"
       :error="query.error.value"
+      skeleton-variant="card"
       show-progress
       @retry="query.refetch()"
     >

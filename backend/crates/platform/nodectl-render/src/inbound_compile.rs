@@ -284,7 +284,14 @@ pub fn compile_xray_inbounds(
             let v6_tag = format!("{tag}-ipv6");
             v6_node["tag"] = json!(v6_tag);
             v6_node["listen"] = json!("::");
-            v6_node["streamSettings"]["sockopt"] = json!({ "v6only": true });
+            if let Some(sockopt) = v6_node["streamSettings"]
+                .get_mut("sockopt")
+                .and_then(Value::as_object_mut)
+            {
+                sockopt.insert("v6only".to_owned(), json!(true));
+            } else {
+                v6_node["streamSettings"]["sockopt"] = json!({ "v6only": true });
+            }
             if stats_enabled
                 && let Some(clients) = v6_node["settings"]["clients"].as_array_mut()
                 && let Some(first) = clients.first_mut()
@@ -368,4 +375,122 @@ pub fn compile_effective_listeners_and_uds(c: &Config) -> (Vec<u16>, Vec<u16>, V
     }
 
     (tcp.into_iter().collect(), udp.into_iter().collect(), uds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nodectl_contracts::{
+        catalogue::{materialize_legacy_v1_into_catalogue, seed_inbound_uuid},
+        config::{
+            Clients, Node, Ports, Reality, Runtime, Tls, Transport as CfgTransport, Warp, Website,
+            Ws, Xhttp,
+        },
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn ipv6_dual_stack_clone_preserves_stream_extra_sockopt() {
+        let mut cfg = Config {
+            schema_version: 1,
+            node: Node {
+                domain: "node.example.com".into(),
+                aliases: vec![],
+                reality_domain: "edge.example.com".into(),
+                ipv4: "203.0.113.10".into(),
+                ipv6: "2001:db8::10".into(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: CfgTransport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/6b91d4e8a37fc205/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/vless-xhttp.socket".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/c84f20a7d693be51/channel".into(),
+                    socket: "/tmp/vless-ws.socket".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/a720d96c1e58fb34/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec![],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights: BTreeMap::from([("chrome".into(), 5)]),
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: None,
+            auth_portal: None,
+            shared_console: false,
+            preset: None,
+            policy: None,
+        };
+        let secrets = Secrets {
+            xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),
+            ws_uuid: "20a6cfe1-d381-4c46-865e-998b28b801a2".into(),
+            reality_uuid: "30a6cfe1-d381-4c46-865e-998b28b801a3".into(),
+            reality_private_key: "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into(),
+            reality_short_id: "0123456789abcdef".into(),
+            vless: None,
+            upstreams: BTreeMap::new(),
+            inbounds: BTreeMap::new(),
+        };
+
+        materialize_legacy_v1_into_catalogue(&mut cfg);
+        let re_id = seed_inbound_uuid("reality");
+        cfg.management
+            .as_mut()
+            .unwrap()
+            .inbounds
+            .get_mut(&re_id)
+            .unwrap()
+            .stream_extra =
+            Some(r#"{"sockopt":{"tcpFastOpen":true,"tcpCongestion":"bbr"}}"#.into());
+
+        let compiled = compile_xray_inbounds(&cfg, &secrets, true).unwrap();
+        let v6 = compiled
+            .iter()
+            .find(|ib| ib["tag"] == "vless-reality-ipv6")
+            .expect("v6 clone must be emitted");
+        let sockopt = &v6["streamSettings"]["sockopt"];
+        assert_eq!(sockopt["v6only"], true);
+        assert_eq!(sockopt["tcpFastOpen"], true);
+        assert_eq!(sockopt["tcpCongestion"], "bbr");
+    }
 }

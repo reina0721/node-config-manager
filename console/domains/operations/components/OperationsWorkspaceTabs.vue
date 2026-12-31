@@ -5,7 +5,6 @@ import { useConsoleI18n } from '~/platform/i18n'
 import { DkTabs, type DkTabItem } from '~/ui'
 
 export type OperationsWorkspaceTab =
-  | 'fleet'
   | 'services'
   | 'versions'
   | 'backups'
@@ -20,7 +19,6 @@ const { t } = useConsoleI18n()
 const router = useRouter()
 
 const TAB_ROUTES: Record<OperationsWorkspaceTab, string> = {
-  fleet: '/operations/fleet',
   services: '/operations/services',
   versions: '/operations/versions',
   backups: '/operations/backups',
@@ -29,7 +27,6 @@ const TAB_ROUTES: Record<OperationsWorkspaceTab, string> = {
 }
 
 const items = computed<DkTabItem[]>(() => [
-  { id: 'fleet', label: t('operations.tabs.fleet'), icon: 'network' },
   { id: 'services', label: t('operations.tabs.services'), icon: 'cpu' },
   { id: 'versions', label: t('operations.tabs.versions'), icon: 'git-commit-horizontal' },
   { id: 'backups', label: t('operations.tabs.backups'), icon: 'archive' },

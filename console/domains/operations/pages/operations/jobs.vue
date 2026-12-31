@@ -61,6 +61,17 @@ function jobKindLabel(kind: string): string {
       return t('operations.jobs.kindOpRender')
     case 'self_update':
       return t('operations.jobs.kindSelfUpdate')
+    case 'catalogue_commit':
+      return t('operations.jobs.kindCatalogueCommit')
+    case 'outbound_test':
+      return t('operations.jobs.kindOutboundTest')
+    case 'secret_rotate':
+    case 'credential_rotate':
+      return t('operations.jobs.kindSecretRotate')
+    case 'fleet_copy':
+      return t('operations.jobs.kindFleetCopy')
+    case 'preset_apply':
+      return t('operations.jobs.kindPresetApply')
     default:
       return kind
   }
@@ -93,10 +104,11 @@ function stepStatusLabel(status: string): string {
     <OperationsWorkspaceTabs active="jobs" />
 
     <DkAsyncBoundary
-      :loading="query.isFetching.value"
+      :loading="query.isPending.value || query.isFetching.value"
       :has-data="Boolean(query.data.value)"
       :resolved="query.isSuccess.value"
       :error="query.error.value"
+      skeleton-variant="queue"
       show-progress
       @retry="query.refetch()"
     >

@@ -38,7 +38,15 @@ export interface ExtensionPointSpec {
   readonly description: string
 }
 
-export type NavGroup = 'workspace' | 'access' | 'traffic' | 'operations' | 'config' | 'system'
+export type NavGroup =
+  | 'workspace'
+  | 'proxy'
+  | 'infra'
+  | 'access'
+  | 'traffic'
+  | 'operations'
+  | 'config'
+  | 'system'
 
 export interface NavContribution {
   readonly id: string

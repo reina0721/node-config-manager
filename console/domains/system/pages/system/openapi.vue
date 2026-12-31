@@ -85,13 +85,13 @@ const columns = computed<DkTableColumn[]>(() => [
   { key: 'summary', label: t('system.openapi.colSummary') },
 ])
 
-const methodOptions = [
-  { value: 'ALL', label: 'ALL' },
+const methodOptions = computed(() => [
+  { value: 'ALL', label: t('shell.common.all') },
   { value: 'GET', label: 'GET' },
   { value: 'POST', label: 'POST' },
   { value: 'PUT', label: 'PUT' },
   { value: 'DELETE', label: 'DELETE' },
-]
+])
 
 function downloadSpec() {
   if (!query.data.value) return

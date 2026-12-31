@@ -191,10 +191,11 @@ async function onConfirmRollback() {
     <HighSecSessionBanner />
 
     <DkAsyncBoundary
-      :loading="backupsQuery.isFetching.value"
+      :loading="backupsQuery.isPending.value || backupsQuery.isFetching.value"
       :has-data="Boolean(backupsQuery.data.value)"
       :resolved="backupsQuery.isSuccess.value"
       :error="backupsQuery.error.value"
+      skeleton-variant="detail"
       show-progress
       @retry="backupsQuery.refetch()"
     >

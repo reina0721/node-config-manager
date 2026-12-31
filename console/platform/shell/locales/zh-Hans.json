@@ -56,12 +56,27 @@
     "diagNoErrors": "当前会话未记录到 API 错误。",
     "diagClearErrors": "清空错误日志",
     "group": {
-      "workspace": "总览",
+      "workspace": "工作区",
+      "proxy": "代理核心",
+      "infra": "节点与系统",
       "access": "接入与客户端",
       "traffic": "流量与路由",
       "operations": "运维与集群",
       "config": "节点配置",
       "system": "系统与安全"
+    },
+    "nav": {
+      "xray": "Xray",
+      "panelSettings": "面板设置"
+    },
+    "duration": {
+      "days": "{n} 天",
+      "hours": "{n} 小时",
+      "minutes": "{n} 分钟",
+      "seconds": "{n} 秒"
+    },
+    "common": {
+      "all": "全部"
     },
     "appearance": {
       "title": "外观",

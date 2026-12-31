@@ -28,7 +28,6 @@ import {
   type Rule,
 } from '../../api/trafficApi.ts'
 import RuleEditorDrawer from '../../components/RuleEditorDrawer.vue'
-import TrafficWorkspaceTabs from '../../components/TrafficWorkspaceTabs.vue'
 import {
   resolveOutboundName,
   useTrafficCatalogue,
@@ -102,12 +101,12 @@ function summarizeMatchers(rule: Rule): string[] {
 }
 
 const columns = computed<DkTableColumn<RuleRow>[]>(() => [
-  { key: 'order', label: t('traffic.routing.colOrder'), width: '124px' },
-  { key: 'name', label: t('traffic.routing.colName'), minWidth: '170px' },
-  { key: 'matchers', label: t('traffic.routing.colMatchers'), minWidth: '240px' },
-  { key: 'outbound', label: t('traffic.routing.colOutbound'), width: '160px' },
-  { key: 'enabled', label: t('traffic.routing.colEnabled'), width: '88px' },
-  { key: 'actions', label: t('traffic.routing.colActions'), width: '132px', align: 'right' },
+  { key: 'order', label: t('traffic.routing.colOrder'), width: '108px' },
+  { key: 'name', label: t('traffic.routing.colName'), minWidth: '150px' },
+  { key: 'matchers', label: t('traffic.routing.colMatchers'), minWidth: '210px' },
+  { key: 'outbound', label: t('traffic.routing.colOutbound'), width: '136px' },
+  { key: 'enabled', label: t('traffic.routing.colEnabled'), width: '76px' },
+  { key: 'actions', label: t('traffic.routing.colActions'), width: '116px', align: 'right' },
 ])
 
 // Drawer state
@@ -191,18 +190,18 @@ const simulatorInboundOptions = computed<DkSelectOption[]>(() => {
       label: `${b.remark || b.id} (${b.id} · :${b.port})`,
     })
   }
-  if (opts.length === 0) {
-    opts.push(
-      { value: 'xhttp', label: 'xhttp' },
-      { value: 'ws', label: 'ws' },
-      { value: 'reality', label: 'reality' },
-    )
-  }
   for (const [id, ib] of Object.entries(managedInbounds.value)) {
     opts.push({
-      value: id,
+      value: ib.tag || id,
       label: `${ib.remark || id.slice(0, 8)} (${ib.protocol})`,
     })
+  }
+  if (opts.length === 0) {
+    opts.push(
+      { value: 'vless-xhttp', label: 'vless-xhttp' },
+      { value: 'vless-ws', label: 'vless-ws' },
+      { value: 'vless-reality', label: 'vless-reality' },
+    )
   }
   opts.push({
     value: CUSTOM_INBOUND_SENTINEL,
@@ -285,13 +284,12 @@ async function simulateFromRule(row: RuleRow) {
       </DkButton>
     </template>
 
-    <TrafficWorkspaceTabs active="routing" />
-
     <DkAsyncBoundary
-      :loading="overviewQuery.isFetching.value"
+      :loading="overviewQuery.isPending.value || overviewQuery.isFetching.value"
       :has-data="Boolean(overviewQuery.data.value)"
       :resolved="overviewQuery.isSuccess.value"
       :error="overviewQuery.error.value"
+      skeleton-variant="queue"
       show-progress
       @retry="overviewQuery.refetch()"
     >
@@ -447,6 +445,11 @@ async function simulateFromRule(row: RuleRow) {
         :title="t('traffic.routing.inputTitle')"
         :description="t('traffic.routing.inputDesc')"
       >
+        <template v-if="result && resolvedResultOutbound" #badge>
+          <DkBadge :tone="resolvedResultOutbound.tone" size="sm">
+            {{ resolvedResultOutbound.label }}
+          </DkBadge>
+        </template>
         <DkGrid :cols="2" gap="md">
           <DkSelect
             v-model="selectedInbound"
@@ -474,26 +477,17 @@ async function simulateFromRule(row: RuleRow) {
             {{ t('traffic.routing.simulate') }}
           </DkButton>
         </div>
-      </DkSettingGroup>
 
-      <DkSettingGroup
-        v-if="result && resolvedResultOutbound"
-        icon="check-circle"
-        :title="t('traffic.routing.resultTitle')"
-      >
-        <template #badge>
-          <DkBadge :tone="resolvedResultOutbound.tone" size="sm">
-            {{ resolvedResultOutbound.label }}
-          </DkBadge>
-        </template>
-        <DkKeyValue
-          :columns="2"
-          :items="[
-            { key: 'outbound', label: t('traffic.routing.outbound'), value: `${resolvedResultOutbound.label}${resolvedResultOutbound.label !== result.outbound ? ` (${result.outbound})` : ''}`, mono: true },
-            { key: 'rule', label: t('traffic.routing.rule'), value: result.rule_name || t('traffic.routing.defaultRule') },
-            ...(result.matched_rule ? [{ key: 'rule_id', label: t('traffic.routing.ruleId'), value: result.matched_rule, mono: true }] : []),
-          ]"
-        />
+        <div v-if="result && resolvedResultOutbound" class="nc-sim-result">
+          <DkKeyValue
+            :columns="result.matched_rule ? 3 : 2"
+            :items="[
+              { key: 'outbound', label: t('traffic.routing.outbound'), value: `${resolvedResultOutbound.label}${resolvedResultOutbound.label !== result.outbound ? ` (${result.outbound})` : ''}`, mono: true },
+              { key: 'rule', label: t('traffic.routing.rule'), value: result.rule_name || t('traffic.routing.defaultRule') },
+              ...(result.matched_rule ? [{ key: 'rule_id', label: t('traffic.routing.ruleId'), value: result.matched_rule, mono: true }] : []),
+            ]"
+          />
+        </div>
       </DkSettingGroup>
     </DkAsyncBoundary>
 
@@ -608,5 +602,11 @@ async function simulateFromRule(row: RuleRow) {
   align-items: center;
   gap: 12px;
   margin-top: 6px;
+}
+
+.nc-sim-result {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
 }
 </style>

@@ -42,8 +42,13 @@ const logsQuery = useScopedQuery({
 
 const logText = computed(() => (logsQuery.data.value?.lines ?? []).join('\n'))
 
+function normalizeStateToken(raw: string): string {
+  return raw.trim().toLowerCase().split(/[\s(]/)[0] ?? raw.trim().toLowerCase()
+}
+
 function serviceStateLabel(state: string): string {
-  switch (state) {
+  const normalized = normalizeStateToken(state)
+  switch (normalized) {
     case 'active':
       return t('operations.services.stateActive')
     case 'inactive':
@@ -53,21 +58,46 @@ function serviceStateLabel(state: string): string {
     case 'activating':
     case 'reloading':
       return t('operations.services.stateActivating')
+    case 'deactivating':
+      return t('operations.services.stateDeactivating')
+    case 'exited':
+      return t('operations.services.stateExited')
     default:
       return state
   }
 }
 
+const KNOWN_SUB_STATES = new Set([
+  'running',
+  'exited',
+  'dead',
+  'listening',
+  'waiting',
+  'auto-restart',
+  'failed',
+  'start-pre',
+  'start',
+  'stop',
+  'reload',
+])
+
+function serviceSubStateLabel(sub: string): string {
+  const key = sub.trim().toLowerCase()
+  return KNOWN_SUB_STATES.has(key) ? t(`operations.services.subState.${key}`) : sub
+}
+
 function serviceDescription(svc: { active_state: string; sub_state?: string | null; enabled: boolean }): string {
   const enabledText = svc.enabled ? t('operations.common.yes') : t('operations.common.no')
-  const redundantSub = !svc.sub_state
-    || (svc.active_state === 'active' && svc.sub_state === 'running')
-    || (svc.active_state === 'inactive' && svc.sub_state === 'dead')
-    || svc.sub_state === svc.active_state
+  const normActive = normalizeStateToken(svc.active_state)
+  const normSub = svc.sub_state?.trim().toLowerCase() ?? ''
+  const redundantSub = !normSub
+    || (normActive === 'active' && normSub === 'running')
+    || (normActive === 'inactive' && normSub === 'dead')
+    || normSub === normActive
   if (redundantSub) {
     return t('operations.services.unitBootMeta', { enabled: enabledText })
   }
-  return t('operations.services.unitSubMeta', { sub: svc.sub_state ?? '', enabled: enabledText })
+  return t('operations.services.unitSubMeta', { sub: serviceSubStateLabel(svc.sub_state ?? ''), enabled: enabledText })
 }
 
 async function confirmRestart() {
@@ -99,10 +129,11 @@ async function confirmRestart() {
     <OperationsWorkspaceTabs active="services" />
 
     <DkAsyncBoundary
-      :loading="query.isFetching.value"
+      :loading="query.isPending.value || query.isFetching.value"
       :has-data="Boolean(query.data.value)"
       :resolved="query.isSuccess.value"
       :error="query.error.value"
+      skeleton-variant="queue"
       show-progress
       @retry="query.refetch()"
     >
@@ -202,6 +233,7 @@ async function confirmRestart() {
 }
 .nc-row-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }

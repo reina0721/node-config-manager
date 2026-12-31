@@ -549,10 +549,11 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
       </div>
 
       <DkAsyncBoundary
-        :loading="!liveFollow && logsQuery.isFetching.value"
+        :loading="!liveFollow && (logsQuery.isPending.value || logsQuery.isFetching.value)"
         :has-data="liveFollow || Boolean(logsQuery.data.value)"
         :resolved="liveFollow || logsQuery.isSuccess.value"
         :error="liveFollow ? null : logsQuery.error.value"
+        skeleton-variant="detail"
         show-progress
         @retry="logsQuery.refetch()"
       >
@@ -668,5 +669,6 @@ function formatProbeOutput(item: DiagnosticProbeResult): string {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 </style>

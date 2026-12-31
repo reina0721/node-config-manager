@@ -1,15 +1,6 @@
 import type { CommandContribution, NavContribution } from '~/sdk'
 
-export const configNavContributions: readonly NavContribution[] = [
-  {
-    id: 'config.node',
-    group: 'config',
-    labelKey: 'config.nav.workspace',
-    icon: 'file-code',
-    to: '/config/node',
-    order: 50,
-  },
-]
+export const configNavContributions: readonly NavContribution[] = []
 
 export const configCommandContributions: readonly CommandContribution[] = [
   {

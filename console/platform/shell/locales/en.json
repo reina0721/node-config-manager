@@ -56,12 +56,27 @@
     "diagNoErrors": "No API errors recorded in this session.",
     "diagClearErrors": "Clear Errors",
     "group": {
-      "workspace": "Overview",
+      "workspace": "Workspace",
+      "proxy": "Proxy",
+      "infra": "Node & Infra",
       "access": "Access & Clients",
       "traffic": "Traffic & Routing",
       "operations": "Operations & Fleet",
       "config": "Node Config",
       "system": "Panel & Security"
+    },
+    "nav": {
+      "xray": "Xray",
+      "panelSettings": "Panel Settings"
+    },
+    "duration": {
+      "days": "{n}d",
+      "hours": "{n}h",
+      "minutes": "{n}m",
+      "seconds": "{n}s"
+    },
+    "common": {
+      "all": "All"
     },
     "appearance": {
       "title": "Appearance",

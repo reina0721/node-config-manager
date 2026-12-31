@@ -314,6 +314,17 @@ async fn render_subscription_response(
                         }
                     }
                     for (_, host) in list {
+                        let Some(target) =
+                            nodectl_contracts::catalogue::Catalogue::resolve_inbound_target(
+                                cfg,
+                                &host.inbound,
+                            )
+                        else {
+                            continue;
+                        };
+                        if !target.enabled {
+                            continue;
+                        }
                         if let Ok(compiled) =
                             compile_host_share_links(cfg, &secrets, &host, &identity, false)
                         {

@@ -15,10 +15,11 @@ import {
   type DkSegmentOption,
 } from '~/ui'
 import { computed } from 'vue'
+import { useRouter } from 'vue-router'
 import { fetchClientExport } from '../../api/accessApi.ts'
-import AccessWorkspaceTabs from '../../components/AccessWorkspaceTabs.vue'
 
 const { t } = useConsoleI18n()
+const router = useRouter()
 const toast = useToast()
 
 type ExportFormat = 'mihomo-weighted' | 'mihomo' | 'xray'
@@ -83,6 +84,9 @@ function downloadConfig() {
 <template>
   <DkWorkPage :title="t('access.export.title')" :description="t('access.export.description')">
     <template #actions>
+      <DkButton variant="text" icon="arrow-left" @click="router.push('/access/clients')">
+        {{ t('access.clients.backToClients') }}
+      </DkButton>
       <DkButton variant="tonal" icon="copy" :disabled="!formatted" @click="copyConfig">
         {{ t('access.export.copyAction') }}
       </DkButton>
@@ -90,8 +94,6 @@ function downloadConfig() {
         {{ t('access.export.download') }}
       </DkButton>
     </template>
-
-    <AccessWorkspaceTabs workspace="clients" active-tab="export" />
 
     <DkSegmentedControl
       v-model="format"

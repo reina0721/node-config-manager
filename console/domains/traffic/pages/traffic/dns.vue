@@ -9,7 +9,9 @@ import {
   DkBanner,
   DkButton,
   DkCopyable,
+  DkElevatedCard,
   DkField,
+  DkGrid,
   DkKeyValue,
   DkSettingGroup,
   DkSettingRow,
@@ -18,6 +20,7 @@ import {
   useToast,
 } from '~/ui'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   fetchDns,
   fetchDnsJob,
@@ -28,9 +31,9 @@ import {
   type DnsVerifyResponse,
   type JobStatusResponse,
 } from '../../api/trafficApi.ts'
-import TrafficWorkspaceTabs from '../../components/TrafficWorkspaceTabs.vue'
 
 const { t, tError, formatDateTime } = useConsoleI18n()
+const router = useRouter()
 const toast = useToast()
 const queryClient = useQueryClient()
 const jobTracker = useJobTracker()
@@ -46,6 +49,10 @@ const REDACTED_SENTINEL = '[REDACTED]'
 
 const cloudflareToken = ref('')
 const acmeEmail = ref('')
+
+function onTokenInput(val: string) {
+  cloudflareToken.value = val.trim() === REDACTED_SENTINEL ? '' : val
+}
 
 function sanitizeTokenInput(raw: string): string | null {
   const trimmed = raw.trim()
@@ -246,13 +253,12 @@ function openDomainConsole() {
       </DkButton>
     </template>
 
-    <TrafficWorkspaceTabs active="dns" />
-
     <DkAsyncBoundary
-      :loading="query.isFetching.value"
+      :loading="query.isPending.value || query.isFetching.value"
       :has-data="Boolean(query.data.value)"
       :resolved="query.isSuccess.value"
       :error="query.error.value"
+      skeleton-variant="detail"
       show-progress
       @retry="query.refetch()"
     >
@@ -405,12 +411,18 @@ function openDomainConsole() {
           :title="t('traffic.dns.cfTokenLabel')"
           :description="t('traffic.dns.cfTokenInputDesc')"
         >
-          <DkField
-            v-model="cloudflareToken"
-            type="password"
-            :placeholder="cfTokenPlaceholder"
-            autocomplete="new-password"
-          />
+          <div class="nc-token-input-row">
+            <DkBadge :tone="payload?.cloudflare_token_configured ? 'success' : 'neutral'" size="sm">
+              {{ payload?.cloudflare_token_configured ? t('traffic.dns.cfTokenConfiguredBadge') : t('traffic.dns.cfTokenNotConfiguredBadge') }}
+            </DkBadge>
+            <DkField
+              :model-value="cloudflareToken"
+              type="password"
+              :placeholder="cfTokenPlaceholder"
+              autocomplete="new-password"
+              @update:model-value="onTokenInput"
+            />
+          </div>
         </DkSettingRow>
         <DkSettingRow
           :title="t('traffic.dns.acmeEmailInputLabel')"
@@ -470,6 +482,46 @@ function openDomainConsole() {
           </div>
         </div>
       </DkSettingGroup>
+
+      <DkSettingGroup
+        icon="layers"
+        :title="t('traffic.dns.quickLinksTitle')"
+        :description="t('traffic.dns.quickLinksDesc')"
+      >
+        <DkGrid :cols="2" gap="md">
+          <DkElevatedCard>
+            <div class="nc-site-card__head">
+              <h3>{{ t('traffic.dns.webServicesCardTitle') }}</h3>
+              <DkBadge tone="info" size="sm">443</DkBadge>
+            </div>
+            <p class="nc-site-card__desc">{{ t('traffic.dns.webServicesCardDesc') }}</p>
+            <div class="nc-site-card__foot">
+              <DkButton variant="filled" size="sm" icon="globe" @click="router.push('/config/node?view=web')">
+                {{ t('traffic.dns.openWebServicesAction') }}
+              </DkButton>
+              <DkButton variant="text" size="sm" icon="sparkles" @click="router.push('/config/presets')">
+                {{ t('traffic.dns.openPresetsAction') }}
+              </DkButton>
+            </div>
+          </DkElevatedCard>
+
+          <DkElevatedCard>
+            <div class="nc-site-card__head">
+              <h3>{{ t('traffic.dns.nodeConfigCardTitle') }}</h3>
+              <DkBadge tone="neutral" size="sm">node.toml</DkBadge>
+            </div>
+            <p class="nc-site-card__desc">{{ t('traffic.dns.nodeConfigCardDesc') }}</p>
+            <div class="nc-site-card__foot">
+              <DkButton variant="tonal" size="sm" icon="sliders" @click="router.push('/config/node?view=editor')">
+                {{ t('traffic.dns.openNodeConfigAction') }}
+              </DkButton>
+              <DkButton variant="text" size="sm" icon="archive" @click="router.push('/config/node?view=revisions')">
+                {{ t('traffic.dns.openRevisionsAction') }}
+              </DkButton>
+            </div>
+          </DkElevatedCard>
+        </DkGrid>
+      </DkSettingGroup>
     </DkAsyncBoundary>
   </DkWorkPage>
 </template>
@@ -502,5 +554,41 @@ function openDomainConsole() {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.nc-token-input-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.nc-token-input-row > :last-child {
+  flex: 1 1 220px;
+}
+.nc-site-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.nc-site-card__head h3 {
+  margin: 0;
+  font-size: var(--dk-text-md);
+  font-weight: var(--dk-weight-semibold);
+}
+.nc-site-card__desc {
+  margin: 8px 0 12px;
+  font-size: var(--dk-text-sm);
+  color: var(--md-sys-color-on-surface-variant);
+  line-height: 1.5;
+}
+.nc-site-card__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
 }
 </style>
