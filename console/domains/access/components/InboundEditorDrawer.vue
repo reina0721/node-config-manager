@@ -7,7 +7,6 @@ import {
   DkButton,
   DkCheckbox,
   DkCodeBlock,
-  DkCopyable,
   DkDrawer,
   DkField,
   DkSection,
@@ -15,7 +14,6 @@ import {
   DkSelect,
   DkSwitch,
   DkTabs,
-  DkTonalRow,
   useToast,
   type DkSegmentOption,
   type DkSelectOption,
@@ -36,12 +34,33 @@ import {
   type KeygenKind,
   type Listener,
   type Protocol,
+  type ProtocolCapabilityEntry,
   type Security,
   type TunnelNetwork,
   type VlessFlow,
   type XhttpMode,
 } from '../api/accessApi.ts'
 import { formatImpactToken, useAccessCatalogueMutations } from '../composables/useAccessCatalogue.ts'
+import InboundProtocolTab from './inbound/InboundProtocolTab.vue'
+import InboundSecurityTab from './inbound/InboundSecurityTab.vue'
+import InboundTransportTab from './inbound/InboundTransportTab.vue'
+import {
+  buildProtocolSettings,
+  buildSecuritySettings,
+  buildTransportSettings,
+  createDefaultProtocolDraft,
+  createDefaultSecurityDraft,
+  createDefaultTransportDraft,
+  FALLBACK_SS2022_METHODS,
+  FALLBACK_SS_AEAD_METHODS,
+  hydrateProtocolDraft,
+  hydrateSecurityDraft,
+  hydrateTransportDraft,
+  splitList,
+  type InboundProtocolDraft,
+  type InboundSecurityDraft,
+  type InboundTransportDraft,
+} from './inbound/inboundFormModel.ts'
 
 const props = defineProps<{
   open: boolean
@@ -80,6 +99,7 @@ const protocol = ref<Protocol>('vless')
 const flow = ref<string>('none')
 const vlessEncryption = ref(false)
 const fallbackParent = ref('')
+const protocolDraft = ref<InboundProtocolDraft>(createDefaultProtocolDraft('vless'))
 
 // Tunnel fields
 const tunnelListen = ref('127.0.0.1')
@@ -100,17 +120,22 @@ const transport = ref<CatalogueTransport>('xhttp')
 const path = ref('')
 const xhttpMode = ref<string>('auto')
 const udsSocket = ref('')
+const transportDraft = ref<InboundTransportDraft>(createDefaultTransportDraft())
 
 // Tab 4: Security
 const security = ref<Security>('tls')
 const realityTarget = ref('')
 const realityServerNames = ref('')
 const xver = ref<string>('0')
+const securityDraft = ref<InboundSecurityDraft>(createDefaultSecurityDraft())
 
 // Tab 5: Sniffing
 const sniffing = ref(true)
 const sniffingOverride = ref<string[]>(['http', 'tls', 'quic'])
 const routeOnly = ref(false)
+const sniffingMetadataOnly = ref(false)
+const sniffingDomainsExcluded = ref('')
+const sniffingIpsExcluded = ref('')
 
 // Tab 6: Advanced JSON
 const streamExtra = ref('')
@@ -119,7 +144,6 @@ const jsonPreviewSlice = ref<JsonPreviewSlice>('all')
 
 // 1-Click Server Keygen & Manual Paste state
 const keygenBusy = ref<KeygenKind | null>(null)
-const ssMethod = ref<'2022-blake3-aes-128-gcm' | '2022-blake3-aes-256-gcm' | '2022-blake3-chacha20-poly1305'>('2022-blake3-aes-128-gcm')
 const generatedVlessEnc = ref<{ encryption: string; decryption: string } | null>(null)
 const generatedUuid = ref('')
 const generatedSsPassword = ref('')
@@ -128,8 +152,11 @@ const wgPublicKey = ref('')
 const realityPrivateKey = ref('')
 const realityPublicKey = ref('')
 const realityShortId = ref('')
+const mldsa65Seed = ref('')
+const mldsa65Verify = ref('')
+const echConfigList = ref('')
 
-const SNIFFING_PROTOCOLS = ['http', 'tls', 'quic', 'fakedns'] as const
+const SNIFFING_PROTOCOLS = ['http', 'tls', 'quic', 'fakedns', 'fakedns+others'] as const
 const STREAM_EXTRA_MAX_BYTES = 4096
 
 const tabs = computed<DkTabItem[]>(() => [
@@ -141,11 +168,25 @@ const tabs = computed<DkTabItem[]>(() => [
   { id: 'advanced', label: t('access.inbounds.tabAdvanced'), icon: 'code' },
 ])
 
+const protocolEntries = computed<ProtocolCapabilityEntry[]>(() =>
+  props.capabilities?.protocols ?? [],
+)
+
 const combinations = computed<InboundStackCapability[]>(() =>
   props.capabilities?.combinations ?? [],
 )
 
+const currentProtocolCap = computed<ProtocolCapabilityEntry | null>(() =>
+  protocolEntries.value.find(p => p.protocol === protocol.value) ?? null,
+)
+
 const protocolOptions = computed<DkSelectOption[]>(() => {
+  if (protocolEntries.value.length > 0) {
+    return protocolEntries.value.map(entry => ({
+      value: entry.protocol,
+      label: `${entry.protocol} (${entry.runtime})`,
+    }))
+  }
   const seen = new Set<Protocol>()
   const opts: DkSelectOption[] = []
   for (const cap of combinations.value) {
@@ -161,12 +202,16 @@ const capsForProtocol = computed<InboundStackCapability[]>(() =>
 )
 
 const transportOptions = computed<DkSelectOption[]>(() => {
+  const cap = currentProtocolCap.value
+  if (cap && cap.transports.length > 0) {
+    return cap.transports.map(tr => ({ value: tr, label: tr }))
+  }
   const seen = new Set<CatalogueTransport>()
   const opts: DkSelectOption[] = []
-  for (const cap of capsForProtocol.value) {
-    if (seen.has(cap.transport)) continue
-    seen.add(cap.transport)
-    opts.push({ value: cap.transport, label: cap.transport })
+  for (const c of capsForProtocol.value) {
+    if (seen.has(c.transport)) continue
+    seen.add(c.transport)
+    opts.push({ value: c.transport, label: c.transport })
   }
   return opts
 })
@@ -176,24 +221,32 @@ const capsForProtocolTransport = computed<InboundStackCapability[]>(() =>
 )
 
 const securityOptions = computed<DkSelectOption[]>(() => {
+  const cap = currentProtocolCap.value
+  const fromMatrix = cap?.securities_by_transport?.[transport.value]
+  if (fromMatrix && fromMatrix.length > 0) {
+    return fromMatrix.map(sec => ({ value: sec, label: securityOptionLabel(sec) }))
+  }
   const seen = new Set<Security>()
   const opts: DkSelectOption[] = []
-  for (const cap of capsForProtocolTransport.value) {
-    if (seen.has(cap.security)) continue
-    seen.add(cap.security)
-    opts.push({ value: cap.security, label: securityOptionLabel(cap.security) })
+  for (const c of capsForProtocolTransport.value) {
+    if (seen.has(c.security)) continue
+    seen.add(c.security)
+    opts.push({ value: c.security, label: securityOptionLabel(c.security) })
   }
   return opts
 })
 
 const listenerOptions = computed<DkSelectOption[]>(() => {
+  const cap = currentProtocolCap.value
+  if (cap && cap.listeners.length > 0) {
+    return cap.listeners.map(lis => ({ value: lis, label: listenerOptionLabel(lis) }))
+  }
   const seen = new Set<Listener>()
   const opts: DkSelectOption[] = []
-  // Show all listeners supported by the current protocol so Basic tab can switch dedicated <-> shared-https directly
-  for (const cap of capsForProtocol.value) {
-    if (seen.has(cap.listener)) continue
-    seen.add(cap.listener)
-    opts.push({ value: cap.listener, label: listenerOptionLabel(cap.listener) })
+  for (const c of capsForProtocol.value) {
+    if (seen.has(c.listener)) continue
+    seen.add(c.listener)
+    opts.push({ value: c.listener, label: listenerOptionLabel(c.listener) })
   }
   return opts
 })
@@ -234,26 +287,32 @@ const needsPath = computed(() =>
 const needsFallbackParent = computed(() => listener.value === 'fallback')
 const isXhttp = computed(() => transport.value === 'xhttp')
 const isVless = computed(() => protocol.value === 'vless')
-const supportsVlessFlow = computed(() => isVless.value && transport.value === 'raw')
+const supportsVlessFlow = computed(() => {
+  const cap = currentProtocolCap.value
+  const protoSupports = cap ? cap.supports_vision_flow : isVless.value
+  return protoSupports && transport.value === 'raw' && (security.value === 'tls' || security.value === 'reality')
+})
+const supportsSniffing = computed(() => {
+  const cap = currentProtocolCap.value
+  return cap ? cap.supports_sniffing : !['tuic', 'amneziawg', 'mtproto'].includes(protocol.value)
+})
+const supportsSockopt = computed(() => {
+  const cap = currentProtocolCap.value
+  if (cap) return cap.runtime === 'xray'
+  return !['tuic', 'masque', 'amneziawg', 'mtproto'].includes(protocol.value)
+})
 const isShadowsocks = computed(() => protocol.value === 'shadowsocks' || protocol.value === 'shadowsocks-2022')
 const isWireguard = computed(() => protocol.value === 'wireguard' || protocol.value === 'amneziawg')
 const isTunnel = computed(() => protocol.value === 'tunnel')
 const isTun = computed(() => protocol.value === 'tun')
 const isReality = computed(() => security.value === 'reality')
 const isTls = computed(() => security.value === 'tls')
-const canCreateDefaultHost = computed(() =>
-  !props.inboundId && !isTunnel.value && !isTun.value,
-)
-
-const ssMethodOptions: DkSelectOption[] = [
-  { value: '2022-blake3-aes-128-gcm', label: '2022-blake3-aes-128-gcm (16B)' },
-  { value: '2022-blake3-aes-256-gcm', label: '2022-blake3-aes-256-gcm (32B)' },
-  { value: '2022-blake3-chacha20-poly1305', label: '2022-blake3-chacha20-poly1305 (32B)' },
-]
-
-const ssKeygenKind = computed<KeygenKind>(() =>
-  ssMethod.value === '2022-blake3-aes-128-gcm' ? 'ss2022_aes128' : 'ss2022_aes256',
-)
+const canCreateDefaultHost = computed(() => {
+  if (props.inboundId) return false
+  const cap = currentProtocolCap.value
+  if (cap) return cap.supports_host_projection
+  return !isTunnel.value && !isTun.value
+})
 
 const jsonSliceOptions = computed<DkSegmentOption[]>(() => [
   { value: 'all', label: t('access.inbounds.jsonSliceAll') },
@@ -262,37 +321,12 @@ const jsonSliceOptions = computed<DkSegmentOption[]>(() => [
   { value: 'sniffing', label: t('access.inbounds.jsonSliceSniffing') },
 ])
 
-const xhttpModeOptions: DkSelectOption[] = [
-  { value: 'auto', label: 'auto' },
-  { value: 'stream-one', label: 'stream-one' },
-  { value: 'stream-up', label: 'stream-up' },
-  { value: 'packet-up', label: 'packet-up' },
-]
-
-const flowOptions: DkSelectOption[] = [
-  { value: 'none', label: 'none' },
-  { value: 'vision', label: 'xtls-rprx-vision' },
-]
-
-const tunnelNetworkOptions: DkSelectOption[] = [
-  { value: 'tcp', label: 'TCP' },
-  { value: 'udp', label: 'UDP' },
-  { value: 'both', label: 'TCP + UDP' },
-]
-
-const xverOptions: DkSelectOption[] = [
-  { value: '0', label: '0 (Off)' },
-  { value: '1', label: '1 (PROXY v1)' },
-  { value: '2', label: '2 (PROXY v2)' },
-]
-
 const drawerTitle = computed(() => {
   if (props.inboundId) return t('access.inbounds.drawerEditTitle')
   if (props.isClone) return t('access.inbounds.drawerCloneTitle')
   return t('access.inbounds.drawerCreateTitle')
 })
 
-// Live JSON validation for stream_extra
 const streamExtraValidation = computed(() => {
   const raw = streamExtra.value.trim()
   if (!raw) {
@@ -354,13 +388,6 @@ function dateInputToUnix(raw: string): number | null {
   return Math.floor(ms / 1000)
 }
 
-function splitList(raw: string): string[] {
-  return raw
-    .split(/[\n,]+/)
-    .map(s => s.trim())
-    .filter(Boolean)
-}
-
 function toggleSniffingOverride(proto: string, checked: boolean) {
   if (checked) {
     if (!sniffingOverride.value.includes(proto)) {
@@ -371,42 +398,71 @@ function toggleSniffingOverride(proto: string, checked: boolean) {
   }
 }
 
-function snapToValidCombination(prefer?: { listener?: Listener }) {
-  const caps = capsForProtocol.value
-  if (caps.length === 0) return
+function ensureValidSsMethod() {
+  if (!isShadowsocks.value) return
+  const allowed = currentProtocolCap.value?.allowed_ciphers
+  const list = allowed && allowed.length > 0
+    ? allowed
+    : (protocol.value === 'shadowsocks' ? [...FALLBACK_SS_AEAD_METHODS] : [...FALLBACK_SS2022_METHODS])
+  if (list.length > 0 && !list.includes(protocolDraft.value.ss_method)) {
+    protocolDraft.value.ss_method = list[0]!
+  }
+}
 
-  if (prefer?.listener) {
+function snapToValidCombination(prefer?: { listener?: Listener }) {
+  const cap = currentProtocolCap.value
+  const caps = capsForProtocol.value
+
+  if (prefer?.listener && caps.length > 0) {
     const exact = caps.find(
       c => c.listener === prefer.listener && c.transport === transport.value && c.security === security.value,
     )
-    if (exact) return
-    const byListenerTransport = caps.find(c => c.listener === prefer.listener && c.transport === transport.value)
-    if (byListenerTransport) {
-      security.value = byListenerTransport.security
-      return
-    }
-    const byListener = caps.find(c => c.listener === prefer.listener)
-    if (byListener) {
-      transport.value = byListener.transport
-      security.value = byListener.security
-      return
+    if (!exact) {
+      const byListenerTransport = caps.find(c => c.listener === prefer.listener && c.transport === transport.value)
+      if (byListenerTransport) {
+        security.value = byListenerTransport.security
+      } else {
+        const byListener = caps.find(c => c.listener === prefer.listener)
+        if (byListener) {
+          transport.value = byListener.transport
+          security.value = byListener.security
+        }
+      }
     }
   }
 
-  // Ensure transport is valid for protocol
-  if (!caps.some(c => c.transport === transport.value)) {
-    transport.value = caps[0]!.transport
+  // Snap transport from ProtocolCapabilityEntry (or combinations fallback)
+  const validTransports = cap?.transports ?? [...new Set(caps.map(c => c.transport))]
+  if (validTransports.length > 0 && !validTransports.includes(transport.value)) {
+    transport.value = validTransports[0]!
   }
-  const byTr = caps.filter(c => c.transport === transport.value)
-  // Ensure security is valid for (protocol, transport)
-  if (!byTr.some(c => c.security === security.value)) {
-    security.value = byTr[0]!.security
+
+  // Snap security from securities_by_transport[transport] (locks REALITY to raw | xhttp | grpc)
+  const validSecurities = cap?.securities_by_transport?.[transport.value]
+    ?? [...new Set(caps.filter(c => c.transport === transport.value).map(c => c.security))]
+  if (validSecurities.length > 0 && !validSecurities.includes(security.value)) {
+    security.value = validSecurities[0]!
   }
-  const byTrSec = byTr.filter(c => c.security === security.value)
-  // Ensure listener is valid for (protocol, transport, security)
-  if (!byTrSec.some(c => c.listener === listener.value)) {
-    listener.value = byTrSec[0]!.listener
+
+  // Snap listener
+  const validListenersForCombo = caps
+    .filter(c => c.transport === transport.value && c.security === security.value)
+    .map(c => c.listener)
+  const validListeners = validListenersForCombo.length > 0
+    ? validListenersForCombo
+    : (cap?.listeners ?? [])
+  if (validListeners.length > 0 && !validListeners.includes(listener.value)) {
+    listener.value = validListeners[0]!
   }
+
+  // Deterministically prune incompatible flow & SS cipher
+  if (!supportsVlessFlow.value) {
+    flow.value = 'none'
+  }
+  if (!isVless.value) {
+    vlessEncryption.value = false
+  }
+  ensureValidSsMethod()
 }
 
 function resetForm() {
@@ -414,7 +470,6 @@ function resetForm() {
   dryRunResult.value = null
   jsonPreviewSlice.value = 'all'
   keygenBusy.value = null
-  ssMethod.value = '2022-blake3-aes-128-gcm'
   generatedVlessEnc.value = null
   generatedUuid.value = ''
   generatedSsPassword.value = ''
@@ -423,6 +478,9 @@ function resetForm() {
   realityPrivateKey.value = ''
   realityPublicKey.value = ''
   realityShortId.value = ''
+  mldsa65Seed.value = ''
+  mldsa65Verify.value = ''
+  echConfigList.value = ''
 
   tunnelListen.value = '127.0.0.1'
   tunnelNetwork.value = 'tcp'
@@ -467,8 +525,16 @@ function resetForm() {
       ? [...ib.sniffing_override]
       : ['http', 'tls', 'quic']
     routeOnly.value = Boolean(ib.route_only)
+    sniffingMetadataOnly.value = Boolean(ib.sniffing_metadata_only)
+    sniffingDomainsExcluded.value = (ib.sniffing_domains_excluded ?? []).join('\n')
+    sniffingIpsExcluded.value = (ib.sniffing_ips_excluded ?? []).join('\n')
     streamExtra.value = ib.stream_extra ?? ''
     createDefaultHost.value = Boolean(props.isClone)
+
+    protocolDraft.value = hydrateProtocolDraft(ib)
+    transportDraft.value = hydrateTransportDraft(ib)
+    securityDraft.value = hydrateSecurityDraft(ib)
+
     if (ib.tunnel) {
       tunnelListen.value = ib.tunnel.listen
       tunnelNetwork.value = ib.tunnel.network
@@ -483,19 +549,22 @@ function resetForm() {
       tunSources.value = ib.tun.sources.join(', ')
       tunDestinations.value = ib.tun.destinations.join(', ')
     }
+    ensureValidSsMethod()
     return
   }
 
   // Fresh create defaults
+  const firstEntry = protocolEntries.value[0]
   const firstCap = combinations.value[0]
+  const initProtocol: Protocol = firstEntry?.protocol ?? firstCap?.protocol ?? 'vless'
   remark.value = ''
   tag.value = ''
   enabled.value = true
   listen.value = ''
-  protocol.value = firstCap?.protocol ?? 'vless'
-  transport.value = firstCap?.transport ?? 'xhttp'
-  security.value = firstCap?.security ?? 'tls'
-  listener.value = firstCap?.listener ?? 'dedicated'
+  protocol.value = initProtocol
+  transport.value = firstEntry?.transports[0] ?? firstCap?.transport ?? 'xhttp'
+  security.value = firstEntry?.securities_by_transport?.[transport.value]?.[0] ?? firstCap?.security ?? 'tls'
+  listener.value = firstEntry?.listeners[0] ?? firstCap?.listener ?? 'dedicated'
   port.value = '8444'
   expiresDate.value = ''
   path.value = ''
@@ -510,8 +579,15 @@ function resetForm() {
   sniffing.value = true
   sniffingOverride.value = ['http', 'tls', 'quic']
   routeOnly.value = false
+  sniffingMetadataOnly.value = false
+  sniffingDomainsExcluded.value = ''
+  sniffingIpsExcluded.value = ''
   streamExtra.value = ''
   createDefaultHost.value = true
+  protocolDraft.value = createDefaultProtocolDraft(initProtocol)
+  transportDraft.value = createDefaultTransportDraft()
+  securityDraft.value = createDefaultSecurityDraft()
+  snapToValidCombination()
 }
 
 watch(
@@ -525,33 +601,21 @@ watch(
 function onProtocolChange(next: string) {
   protocol.value = next as Protocol
   snapToValidCombination()
-  if (transport.value !== 'raw') {
-    flow.value = 'none'
-  }
 }
 
 function onTransportChange(next: string) {
   transport.value = next as CatalogueTransport
   snapToValidCombination()
-  if (transport.value !== 'raw') {
-    flow.value = 'none'
-  }
 }
 
 function onSecurityChange(next: string) {
   security.value = next as Security
   snapToValidCombination()
-  if (transport.value !== 'raw') {
-    flow.value = 'none'
-  }
 }
 
 function onListenerChange(next: string) {
   listener.value = next as Listener
   snapToValidCombination({ listener: listener.value })
-  if (transport.value !== 'raw') {
-    flow.value = 'none'
-  }
 }
 
 function buildPayload(): Inbound {
@@ -562,6 +626,20 @@ function buildPayload(): Inbound {
   const trimmedListen = listen.value.trim()
   const trimmedUds = udsSocket.value.trim()
   const trimmedRealityTarget = realityTarget.value.trim()
+
+  const activeFlow = supportsVlessFlow.value && flow.value && flow.value !== 'none'
+    ? (flow.value as VlessFlow)
+    : null
+
+  const protocolSettings = buildProtocolSettings(protocol.value, protocolDraft.value, {
+    vlessEncryption: isVless.value && vlessEncryption.value,
+    isVisionFlow: activeFlow === 'vision',
+  })
+  const transportSettings = buildTransportSettings(transport.value, transportDraft.value, supportsSockopt.value)
+  const securitySettings = buildSecuritySettings(security.value, securityDraft.value)
+
+  const domainsExcl = supportsSniffing.value && sniffing.value ? splitList(sniffingDomainsExcluded.value) : []
+  const ipsExcl = supportsSniffing.value && sniffing.value ? splitList(sniffingIpsExcluded.value) : []
 
   return {
     remark: remark.value.trim(),
@@ -576,17 +654,25 @@ function buildPayload(): Inbound {
     uds_socket: isSharedHttps.value && trimmedUds ? trimmedUds : null,
     fallback_parent: needsFallbackParent.value && fallbackParent.value ? fallbackParent.value : null,
     xhttp_mode: isXhttp.value && xhttpMode.value ? (xhttpMode.value as XhttpMode) : null,
-    flow: supportsVlessFlow.value && flow.value && flow.value !== 'none' ? (flow.value as VlessFlow) : null,
+    flow: activeFlow,
     vless_encryption: isVless.value ? vlessEncryption.value : null,
     reality_target: isReality.value && trimmedRealityTarget ? trimmedRealityTarget : null,
     reality_server_names: isReality.value && serverNames.length > 0 ? serverNames : null,
     xver: (isReality.value || isTls.value) && Number.isFinite(parsedXver) && parsedXver > 0 ? parsedXver : null,
-    sniffing: sniffing.value,
-    sniffing_override: sniffing.value && sniffingOverride.value.length > 0 ? [...sniffingOverride.value] : null,
-    route_only: sniffing.value ? routeOnly.value : null,
+    sniffing: supportsSniffing.value ? sniffing.value : false,
+    sniffing_override: supportsSniffing.value && sniffing.value && sniffingOverride.value.length > 0
+      ? [...sniffingOverride.value]
+      : null,
+    route_only: supportsSniffing.value && sniffing.value ? routeOnly.value : null,
+    sniffing_metadata_only: supportsSniffing.value && sniffing.value && sniffingMetadataOnly.value ? true : null,
+    sniffing_domains_excluded: domainsExcl.length > 0 ? domainsExcl : undefined,
+    sniffing_ips_excluded: ipsExcl.length > 0 ? ipsExcl : undefined,
     stream_extra: trimmedExtra || null,
     enabled: enabled.value,
     expires: dateInputToUnix(expiresDate.value),
+    protocol_settings: protocolSettings,
+    transport_settings: transportSettings,
+    security_settings: securitySettings,
     tunnel: isTunnel.value
       ? {
           listen: tunnelListen.value.trim(),
@@ -619,6 +705,7 @@ const activePreviewJson = computed(() => {
       slice.vless_encryption = payload.vless_encryption
     }
     if (payload.fallback_parent) slice.fallback_parent = payload.fallback_parent
+    if (payload.protocol_settings) slice.protocol_settings = payload.protocol_settings
     if (payload.tunnel) slice.tunnel = payload.tunnel
     if (payload.tun) slice.tun = payload.tun
     return JSON.stringify(slice, null, 2)
@@ -648,6 +735,8 @@ const activePreviewJson = computed(() => {
     if (payload.reality_target) slice.reality_target = payload.reality_target
     if (payload.reality_server_names) slice.reality_server_names = payload.reality_server_names
     if (payload.xver) slice.xver = payload.xver
+    if (payload.transport_settings) slice.transport_settings = payload.transport_settings
+    if (payload.security_settings) slice.security_settings = payload.security_settings
     if (parsedExtra) slice.stream_extra = parsedExtra
     return JSON.stringify(slice, null, 2)
   }
@@ -657,6 +746,9 @@ const activePreviewJson = computed(() => {
         enabled: Boolean(payload.sniffing),
         destOverride: payload.sniffing_override ?? [],
         routeOnly: Boolean(payload.route_only),
+        metadataOnly: Boolean(payload.sniffing_metadata_only),
+        domainsExcluded: payload.sniffing_domains_excluded ?? [],
+        ipsExcluded: payload.sniffing_ips_excluded ?? [],
       },
       null,
       2,
@@ -668,7 +760,10 @@ const activePreviewJson = computed(() => {
 async function runKeygen(kind: KeygenKind) {
   keygenBusy.value = kind
   try {
-    const res = await generateCatalogueKey({ kind })
+    const serverName = kind === 'ech'
+      ? (securityDraft.value.tls_server_name.trim() || props.overview.domain || null)
+      : null
+    const res = await generateCatalogueKey({ kind, server_name: serverName })
     if (kind === 'vless_encryption' && res.encryption && res.decryption) {
       generatedVlessEnc.value = {
         encryption: res.encryption,
@@ -687,6 +782,12 @@ async function runKeygen(kind: KeygenKind) {
       realityPublicKey.value = res.public_key
     } else if (kind === 'short_id' && res.short_id) {
       realityShortId.value = res.short_id
+    } else if (kind === 'mldsa65' && res.mldsa65_seed) {
+      mldsa65Seed.value = res.mldsa65_seed
+      mldsa65Verify.value = res.mldsa65_verify ?? ''
+    } else if (kind === 'ech' && res.ech_server_keys) {
+      securityDraft.value.tls_ech_server_keys = res.ech_server_keys
+      echConfigList.value = res.ech_config_list ?? ''
     }
     toast.success(t('access.inbounds.keygenSuccessToast'))
   } catch (err) {
@@ -712,6 +813,8 @@ function buildDefaultHostForInbound(inboundUuid: string, ib: Inbound): Host {
   )
   const dialAddr = props.overview.domain || props.overview.ipv4 || props.overview.ipv6
   const dialPort = ib.port > 0 ? ib.port : 443
+  const effectiveSecurity = ib.security ?? 'none'
+  const fingerprint = effectiveSecurity === 'none' ? '' : 'chrome'
   return {
     node: 'local',
     remark: ib.remark,
@@ -726,7 +829,7 @@ function buildDefaultHostForInbound(inboundUuid: string, ib: Inbound): Host {
     formats: ['xray', 'mihomo'],
     security: 'same',
     sni: '',
-    fingerprint: 'chrome',
+    fingerprint,
     alpn: [],
     host_header: '',
     path: '',
@@ -739,9 +842,10 @@ function buildDefaultHostForInbound(inboundUuid: string, ib: Inbound): Host {
 function buildSecretPatch(): InboundSecretPatch | null {
   const clientUuid = isVless.value ? (generatedUuid.value.trim() || null) : null
   const password = isShadowsocks.value ? (generatedSsPassword.value.trim() || null) : null
-  const ssMethodVal = password && isShadowsocks.value ? ssMethod.value : null
+  const ssMethodVal = password && isShadowsocks.value ? (protocolDraft.value.ss_method || null) : null
   const realityPriv = isReality.value ? (realityPrivateKey.value.trim() || null) : null
   const realitySid = isReality.value ? (realityShortId.value.trim() || null) : null
+  const mldsaSeed = isReality.value ? (mldsa65Seed.value.trim() || null) : null
   const vlessEnc = isVless.value && generatedVlessEnc.value
     ? {
         encryption: generatedVlessEnc.value.encryption,
@@ -750,7 +854,7 @@ function buildSecretPatch(): InboundSecretPatch | null {
     : null
   const wgPriv = isWireguard.value ? (wgPrivateKey.value.trim() || null) : null
 
-  if (!clientUuid && !password && !ssMethodVal && !realityPriv && !realitySid && !vlessEnc && !wgPriv) {
+  if (!clientUuid && !password && !ssMethodVal && !realityPriv && !realitySid && !mldsaSeed && !vlessEnc && !wgPriv) {
     return null
   }
   return {
@@ -761,7 +865,7 @@ function buildSecretPatch(): InboundSecretPatch | null {
     reality_short_id: realitySid,
     vless_encryption_key: vlessEnc,
     wg_private_key: wgPriv,
-    mldsa65_seed: null,
+    mldsa65_seed: mldsaSeed,
   }
 }
 
@@ -901,316 +1005,134 @@ async function runSubmit(dryRun: boolean) {
       </div>
 
       <!-- Tab 2: Protocol -->
-      <div v-show="activeTab === 'protocol'" class="nc-tab-pane">
-        <DkSelect
-          :model-value="protocol"
-          :label="t('access.inbounds.protocolLabel')"
-          :options="protocolOptions"
-          @update:model-value="onProtocolChange"
-        />
-
-        <template v-if="isVless">
-          <DkSelect
-            v-if="supportsVlessFlow"
-            v-model="flow"
-            :label="t('access.inbounds.flowLabel')"
-            :options="flowOptions"
-          />
-          <DkSwitch
-            v-model="vlessEncryption"
-            justify="between"
-            :label="t('access.inbounds.vlessEncLabel')"
-          />
-          <DkSection :title="t('access.inbounds.keygenSectionTitle')">
-            <div class="nc-keygen-field-row">
-              <DkField
-                v-model="generatedUuid"
-                class="nc-keygen-field-row__input"
-                :label="t('access.inbounds.keygenUuidLabel')"
-                :placeholder="t('access.inbounds.keygenUuidPlaceholder')"
-              />
-              <DkButton
-                variant="tonal"
-                size="sm"
-                icon="key"
-                :loading="keygenBusy === 'uuid'"
-                :disabled="keygenBusy !== null"
-                @click="runKeygen('uuid')"
-              >
-                {{ t('access.inbounds.keygenGenerateAction') }}
-              </DkButton>
-            </div>
-            <div class="nc-keygen-actions">
-              <DkButton
-                variant="tonal"
-                size="sm"
-                icon="sparkles"
-                :loading="keygenBusy === 'vless_encryption'"
-                :disabled="keygenBusy !== null"
-                @click="runKeygen('vless_encryption')"
-              >
-                {{ t('access.inbounds.keygenVlessEncAction') }}
-              </DkButton>
-            </div>
-            <div v-if="generatedVlessEnc" class="nc-keygen-output">
-              <DkTonalRow :label="t('access.inbounds.keygenEncryptionLabel')">
-                <DkCopyable :value="generatedVlessEnc.encryption" mono />
-              </DkTonalRow>
-              <DkTonalRow :label="t('access.inbounds.keygenDecryptionLabel')">
-                <DkCopyable :value="generatedVlessEnc.decryption" mono />
-              </DkTonalRow>
-            </div>
-          </DkSection>
-        </template>
-
-        <DkSection v-if="isShadowsocks" :title="t('access.inbounds.keygenSectionTitle')">
-          <DkSelect
-            :model-value="ssMethod"
-            :label="t('access.inbounds.keygenSsMethodLabel')"
-            :options="ssMethodOptions"
-            @update:model-value="v => { ssMethod = v as typeof ssMethod }"
-          />
-          <div class="nc-keygen-field-row">
-            <DkField
-              v-model="generatedSsPassword"
-              class="nc-keygen-field-row__input"
-              :label="t('access.inbounds.keygenPasswordLabel')"
-              :placeholder="t('access.inbounds.keygenPasswordPlaceholder')"
-            />
-            <DkButton
-              variant="tonal"
-              size="sm"
-              icon="key"
-              :loading="keygenBusy === ssKeygenKind"
-              :disabled="keygenBusy !== null"
-              @click="runKeygen(ssKeygenKind)"
-            >
-              {{ t('access.inbounds.keygenGenerateAction') }}
-            </DkButton>
-          </div>
-        </DkSection>
-
-        <DkSection v-if="isWireguard" :title="t('access.inbounds.keygenSectionTitle')">
-          <div class="nc-keygen-field-row">
-            <DkField
-              :model-value="wgPrivateKey"
-              class="nc-keygen-field-row__input"
-              :label="t('access.inbounds.keygenPrivateKeyLabel')"
-              :placeholder="t('access.inbounds.keygenPrivateKeyPlaceholder')"
-              @update:model-value="v => { wgPrivateKey = v; wgPublicKey = '' }"
-            />
-            <DkButton
-              variant="tonal"
-              size="sm"
-              icon="key-round"
-              :loading="keygenBusy === 'wireguard'"
-              :disabled="keygenBusy !== null"
-              @click="runKeygen('wireguard')"
-            >
-              {{ t('access.inbounds.keygenGenerateAction') }}
-            </DkButton>
-          </div>
-          <div v-if="wgPublicKey" class="nc-keygen-output">
-            <DkTonalRow :label="t('access.inbounds.keygenPublicKeyLabel')">
-              <DkCopyable :value="wgPublicKey" mono />
-            </DkTonalRow>
-          </div>
-        </DkSection>
-
-        <DkSelect
-          v-if="needsFallbackParent"
-          v-model="fallbackParent"
-          :label="t('access.inbounds.fallbackParentLabel')"
-          :options="fallbackParentOptions"
-        />
-
-        <DkSection v-if="isTunnel" :title="t('access.inbounds.tunnelSection')">
-          <div class="nc-grid-2">
-            <DkField v-model="tunnelListen" :label="t('access.inbounds.tunnelListenLabel')" />
-            <DkSelect
-              :model-value="tunnelNetwork"
-              :label="t('access.inbounds.tunnelNetworkLabel')"
-              :options="tunnelNetworkOptions"
-              @update:model-value="v => { tunnelNetwork = v as TunnelNetwork }"
-            />
-            <DkField v-model="tunnelTarget" :label="t('access.inbounds.tunnelTargetLabel')" />
-            <DkField v-model="tunnelTargetPort" type="number" :label="t('access.inbounds.tunnelTargetPortLabel')" />
-          </div>
-          <DkField
-            v-model="tunnelSources"
-            type="textarea"
-            :rows="2"
-            :label="t('access.inbounds.tunnelSourcesLabel')"
-          />
-        </DkSection>
-
-        <DkSection v-if="isTun" :title="t('access.inbounds.tunSection')">
-          <div class="nc-grid-2">
-            <DkField v-model="tunNamespace" :label="t('access.inbounds.tunNamespaceLabel')" />
-            <DkField v-model="tunInterface" :label="t('access.inbounds.tunInterfaceLabel')" />
-          </div>
-          <DkField v-model="tunGateway" :label="t('access.inbounds.tunGatewayLabel')" />
-          <DkField v-model="tunSources" :label="t('access.inbounds.tunSourcesLabel')" />
-          <DkField v-model="tunDestinations" :label="t('access.inbounds.tunDestinationsLabel')" />
-        </DkSection>
-      </div>
+      <InboundProtocolTab
+        v-show="activeTab === 'protocol'"
+        v-model:draft="protocolDraft"
+        v-model:flow="flow"
+        v-model:vless-encryption="vlessEncryption"
+        v-model:fallback-parent="fallbackParent"
+        v-model:generated-uuid="generatedUuid"
+        v-model:generated-ss-password="generatedSsPassword"
+        v-model:wg-private-key="wgPrivateKey"
+        v-model:tunnel-listen="tunnelListen"
+        v-model:tunnel-network="tunnelNetwork"
+        v-model:tunnel-target="tunnelTarget"
+        v-model:tunnel-target-port="tunnelTargetPort"
+        v-model:tunnel-sources="tunnelSources"
+        v-model:tun-namespace="tunNamespace"
+        v-model:tun-interface="tunInterface"
+        v-model:tun-gateway="tunGateway"
+        v-model:tun-sources="tunSources"
+        v-model:tun-destinations="tunDestinations"
+        :protocol="protocol"
+        :protocol-options="protocolOptions"
+        :protocol-cap="currentProtocolCap"
+        :supports-vless-flow="supportsVlessFlow"
+        :needs-fallback-parent="needsFallbackParent"
+        :fallback-parent-options="fallbackParentOptions"
+        :keygen-busy="keygenBusy"
+        :generated-vless-enc="generatedVlessEnc"
+        :wg-public-key="wgPublicKey"
+        @update:protocol="onProtocolChange"
+        @keygen="runKeygen"
+      />
 
       <!-- Tab 3: Transport -->
-      <div v-show="activeTab === 'transport'" class="nc-tab-pane">
-        <div class="nc-grid-2">
-          <DkSelect
-            :model-value="transport"
-            :label="t('access.inbounds.transportLabel')"
-            :options="transportOptions"
-            @update:model-value="onTransportChange"
-          />
-          <DkSelect
-            v-if="isXhttp"
-            v-model="xhttpMode"
-            :label="t('access.inbounds.xhttpModeLabel')"
-            :options="xhttpModeOptions"
-          />
-        </div>
-
-        <DkField
-          v-if="needsPath"
-          v-model="path"
-          :label="t('access.inbounds.pathLabelInput')"
-          placeholder="/api/v1/stream"
-          :supporting-text="t('access.inbounds.pathHint')"
-        />
-
-        <DkField
-          v-if="isSharedHttps"
-          v-model="udsSocket"
-          :label="t('access.inbounds.udsSocketLabel')"
-          :placeholder="t('access.inbounds.udsSocketPlaceholder')"
-          :supporting-text="t('access.inbounds.udsSocketHint')"
-        />
-      </div>
+      <InboundTransportTab
+        v-show="activeTab === 'transport'"
+        v-model:draft="transportDraft"
+        v-model:path="path"
+        v-model:xhttp-mode="xhttpMode"
+        v-model:uds-socket="udsSocket"
+        :transport="transport"
+        :transport-options="transportOptions"
+        :is-shared-https="isSharedHttps"
+        :needs-path="needsPath"
+        :supports-sockopt="supportsSockopt"
+        @update:transport="onTransportChange"
+      />
 
       <!-- Tab 4: Security -->
-      <div v-show="activeTab === 'security'" class="nc-tab-pane">
-        <div class="nc-grid-2">
-          <DkSelect
-            :model-value="security"
-            :label="t('access.inbounds.securityLabel')"
-            :options="securityOptions"
-            @update:model-value="onSecurityChange"
-          />
-          <DkSelect
-            v-if="isReality || isTls"
-            v-model="xver"
-            :label="t('access.inbounds.xverLabel')"
-            :options="xverOptions"
-          />
-        </div>
-
-        <template v-if="isReality">
-          <DkField
-            v-model="realityTarget"
-            :label="t('access.inbounds.realityTargetLabel')"
-            :placeholder="t('access.inbounds.realityTargetPlaceholder')"
-          />
-          <DkField
-            v-model="realityServerNames"
-            type="textarea"
-            :rows="2"
-            :label="t('access.inbounds.realityServerNamesLabel')"
-            :placeholder="t('access.inbounds.realityServerNamesPlaceholder')"
-            :supporting-text="t('access.inbounds.realityServerNamesHint')"
-          />
-          <DkTonalRow
-            :label="t('access.inbounds.realityKeyStatusTitle')"
-            :description="t('access.inbounds.realityKeyStatusDesc')"
-          >
-            <DkBadge tone="info" size="sm">{{ t('access.inbounds.pqSafeBadge') }}</DkBadge>
-          </DkTonalRow>
-
-          <DkSection :title="t('access.inbounds.keygenSectionTitle')">
-            <div class="nc-keygen-field-row">
-              <DkField
-                :model-value="realityPrivateKey"
-                class="nc-keygen-field-row__input"
-                :label="t('access.inbounds.keygenPrivateKeyLabel')"
-                :placeholder="t('access.inbounds.keygenPrivateKeyPlaceholder')"
-                @update:model-value="v => { realityPrivateKey = v; realityPublicKey = '' }"
-              />
-              <DkButton
-                variant="tonal"
-                size="sm"
-                icon="key-round"
-                :loading="keygenBusy === 'x25519'"
-                :disabled="keygenBusy !== null"
-                @click="runKeygen('x25519')"
-              >
-                {{ t('access.inbounds.keygenGenerateAction') }}
-              </DkButton>
-            </div>
-            <div v-if="realityPublicKey" class="nc-keygen-output">
-              <DkTonalRow :label="t('access.inbounds.keygenPublicKeyLabel')">
-                <DkCopyable :value="realityPublicKey" mono />
-              </DkTonalRow>
-            </div>
-            <div class="nc-keygen-field-row">
-              <DkField
-                v-model="realityShortId"
-                class="nc-keygen-field-row__input"
-                :label="t('access.inbounds.keygenShortIdLabel')"
-                :placeholder="t('access.inbounds.keygenShortIdPlaceholder')"
-              />
-              <DkButton
-                variant="tonal"
-                size="sm"
-                icon="sparkles"
-                :loading="keygenBusy === 'short_id'"
-                :disabled="keygenBusy !== null"
-                @click="runKeygen('short_id')"
-              >
-                {{ t('access.inbounds.keygenGenerateAction') }}
-              </DkButton>
-            </div>
-          </DkSection>
-        </template>
-
-        <DkTonalRow
-          v-else-if="isTls"
-          :label="t('access.inbounds.tlsCertStatusTitle')"
-          :description="t('access.inbounds.tlsCertStatusDesc', { domain: overview.domain || '-' })"
-        >
-          <DkBadge tone="success" size="sm">{{ t('access.hosts.securityTls') }}</DkBadge>
-        </DkTonalRow>
-      </div>
+      <InboundSecurityTab
+        v-show="activeTab === 'security'"
+        v-model:draft="securityDraft"
+        v-model:xver="xver"
+        v-model:reality-target="realityTarget"
+        v-model:reality-server-names="realityServerNames"
+        v-model:reality-private-key="realityPrivateKey"
+        v-model:reality-short-id="realityShortId"
+        v-model:mldsa65-seed="mldsa65Seed"
+        :security="security"
+        :security-options="securityOptions"
+        :overview-domain="overview.domain"
+        :keygen-busy="keygenBusy"
+        :reality-public-key="realityPublicKey"
+        :mldsa65-verify="mldsa65Verify"
+        :ech-config-list="echConfigList"
+        @update:security="onSecurityChange"
+        @keygen="runKeygen"
+      />
 
       <!-- Tab 5: Sniffing -->
       <div v-show="activeTab === 'sniffing'" class="nc-tab-pane">
-        <DkSwitch
-          v-model="sniffing"
-          justify="between"
-          :label="t('access.inbounds.sniffingLabel')"
-          :description="t('access.inbounds.sniffingDesc')"
+        <DkBanner
+          v-if="!supportsSniffing"
+          tone="info"
+          :title="t('access.inbounds.sniffingNotSupported')"
         />
 
-        <template v-if="sniffing">
-          <DkSection :title="t('access.inbounds.sniffingOverrideLabel')">
-            <p class="nc-muted">{{ t('access.inbounds.sniffingOverrideHint') }}</p>
-            <div class="nc-check-row">
-              <DkCheckbox
-                v-for="proto in SNIFFING_PROTOCOLS"
-                :key="proto"
-                :model-value="sniffingOverride.includes(proto)"
-                :label="proto"
-                @update:model-value="checked => toggleSniffingOverride(proto, checked)"
-              />
-            </div>
-          </DkSection>
-
+        <template v-else>
           <DkSwitch
-            v-model="routeOnly"
+            v-model="sniffing"
             justify="between"
-            :label="t('access.inbounds.routeOnlyLabel')"
-            :description="t('access.inbounds.routeOnlyDesc')"
+            :label="t('access.inbounds.sniffingLabel')"
+            :description="t('access.inbounds.sniffingDesc')"
           />
+
+          <template v-if="sniffing">
+            <DkSection :title="t('access.inbounds.sniffingOverrideLabel')">
+              <p class="nc-muted">{{ t('access.inbounds.sniffingOverrideHint') }}</p>
+              <div class="nc-check-row">
+                <DkCheckbox
+                  v-for="proto in SNIFFING_PROTOCOLS"
+                  :key="proto"
+                  :model-value="sniffingOverride.includes(proto)"
+                  :label="proto"
+                  @update:model-value="checked => toggleSniffingOverride(proto, checked)"
+                />
+              </div>
+            </DkSection>
+
+            <DkSwitch
+              v-model="routeOnly"
+              justify="between"
+              :label="t('access.inbounds.routeOnlyLabel')"
+              :description="t('access.inbounds.routeOnlyDesc')"
+            />
+
+            <DkSwitch
+              v-model="sniffingMetadataOnly"
+              justify="between"
+              :label="t('access.inbounds.sniffingMetadataOnlyLabel')"
+              :description="t('access.inbounds.sniffingMetadataOnlyDesc')"
+            />
+
+            <DkField
+              v-model="sniffingDomainsExcluded"
+              type="textarea"
+              :rows="2"
+              :label="t('access.inbounds.sniffingDomainsExcludedLabel')"
+              :placeholder="t('access.inbounds.sniffingDomainsExcludedPlaceholder')"
+            />
+
+            <DkField
+              v-model="sniffingIpsExcluded"
+              type="textarea"
+              :rows="2"
+              :label="t('access.inbounds.sniffingIpsExcludedLabel')"
+              :placeholder="t('access.inbounds.sniffingIpsExcludedPlaceholder')"
+            />
+          </template>
         </template>
       </div>
 
@@ -1331,34 +1253,6 @@ async function runSubmit(dryRun: boolean) {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 10px;
-}
-.nc-keygen-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-.nc-keygen-field-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-  margin-top: 8px;
-}
-.nc-keygen-field-row__input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.nc-keygen-align {
-  display: flex;
-  align-items: flex-end;
-  padding-bottom: 2px;
-}
-.nc-keygen-output {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
 }
 .nc-muted {
   margin: 0;
