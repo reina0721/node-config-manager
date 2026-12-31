@@ -1681,6 +1681,8 @@ mod tests {
             shared_console: false,
             preset: None,
             policy: None,
+            edge: None,
+            xray: None,
         };
         let kg_ok = MockKeygen(true);
         let vless = generate_keygen(KeygenKind::VlessEncryption, Some(&cfg), Some(&kg_ok)).unwrap();
@@ -1782,6 +1784,8 @@ mod tests {
             shared_console: false,
             preset: None,
             policy: None,
+            edge: None,
+            xray: None,
         };
         let secrets = Secrets {
             xhttp_uuid: "10a6cfe1-d381-4c46-865e-998b28b801a1".into(),

@@ -189,7 +189,7 @@ async function confirmRotate() {
                 variant="tonal"
                 size="sm"
                 icon="external-link"
-                @click="router.push('/traffic/dns')"
+                @click="router.push('/web/sites?tab=tls')"
               >
                 {{ t('system.secrets.manageDnsAction') }}
               </DkButton>

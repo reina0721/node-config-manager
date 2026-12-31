@@ -246,12 +246,12 @@ const tableRows = computed<UnifiedInboundTableRow[]>(() => {
 
 // Clean 1280px/1440px-safe column budget so remark never clips and traffic pill has breathing room
 const columns = computed<DkTableColumn<UnifiedInboundTableRow>[]>(() => [
-  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '60px' },
-  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '220px' },
-  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '150px' },
-  { key: 'clients', label: t('access.inbounds.colClients'), width: '92px' },
-  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '164px' },
-  { key: 'actions', label: t('access.inbounds.colActions'), width: '104px', align: 'right' },
+  { key: 'enabled', label: t('access.inbounds.colEnabled'), width: '56px' },
+  { key: 'remark', label: t('access.inbounds.colRemark'), minWidth: '180px' },
+  { key: 'endpoint', label: t('access.inbounds.colEndpoint'), minWidth: '132px' },
+  { key: 'clients', label: t('access.inbounds.colClients'), width: '84px' },
+  { key: 'traffic', label: t('access.inbounds.colTraffic'), width: '150px' },
+  { key: 'actions', label: t('access.inbounds.colActions'), width: '96px', align: 'right' },
 ])
 
 function isExpanded(inboundId: string): boolean {

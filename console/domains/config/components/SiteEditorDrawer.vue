@@ -229,13 +229,15 @@ watch(
   { immediate: true },
 )
 
-watch(siteKind, nextKind => {
+function onSiteKindChange(nextKind: string | number | null) {
+  if (typeof nextKind !== 'string') return
+  siteKind.value = nextKind as EdgeSiteKind
   if (nextKind === 'ip-default') {
     hostnamesText.value = '_'
     certificateRef.value = 'ip'
     attachSharedInbounds.value = false
   }
-})
+}
 
 const siteKindOptions = computed<DkSelectOption[]>(() => [
   { value: 'primary', label: t('config.nginx.kind.primary') },
@@ -515,9 +517,10 @@ function backendSummary(loc: LocationDraft): string {
 
         <DkSettingRow :title="t('config.nginx.drawer.siteKindLabel')">
           <DkSelect
-            v-model="siteKind"
+            :model-value="siteKind"
             :options="siteKindOptions"
             :aria-label="t('config.nginx.drawer.siteKindLabel')"
+            @update:model-value="onSiteKindChange"
           />
         </DkSettingRow>
 
@@ -527,7 +530,7 @@ function backendSummary(loc: LocationDraft): string {
         >
           <DkField
             v-model="hostnamesText"
-            multiline
+            type="textarea"
             :rows="2"
             :disabled="siteKind === 'ip-default'"
             :placeholder="t('config.nginx.drawer.hostnamesPlaceholder')"

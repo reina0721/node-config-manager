@@ -231,8 +231,8 @@ const topbarCrumbs = computed<DkBreadcrumbItem[]>(() => {
   const baseCrumbs: DkBreadcrumbItem[] =
     activeGroup.value.items.length === 1
     || groupLabel.toLowerCase() === itemLabel.toLowerCase()
-      ? [{ label: itemLabel, ...(subPageLabel ? { to: activeNavItem.value.to } : {}) }]
-      : [{ label: groupLabel }, { label: itemLabel, ...(subPageLabel ? { to: activeNavItem.value.to } : {}) }]
+      ? [{ label: itemLabel, ...(subPageLabel ? { to: withBase(activeNavItem.value.to) } : {}) }]
+      : [{ label: groupLabel }, { label: itemLabel, ...(subPageLabel ? { to: withBase(activeNavItem.value.to) } : {}) }]
 
   return subPageLabel ? [...baseCrumbs, { label: subPageLabel }] : baseCrumbs
 })
@@ -400,6 +400,7 @@ const availableUpdateTag = computed(() =>
             v-if="topbarCrumbs.length"
             :items="topbarCrumbs"
             :label="t('shell.navigation')"
+            @navigate="to => router.push(to.startsWith('/nc/') ? to.slice(3) : to)"
           />
         </div>
 

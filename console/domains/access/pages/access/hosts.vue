@@ -210,12 +210,12 @@ function clearFilters() {
 
 // 1280px- and 1440px-safe column layout so badges wrap cleanly and never clip behind the Enable switch.
 const columns = computed<DkTableColumn<HostRow>[]>(() => [
-  { key: 'order', label: t('access.hosts.colOrder'), width: '96px' },
-  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '120px' },
-  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '140px' },
-  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '185px' },
-  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '64px' },
-  { key: 'actions', label: t('access.hosts.colActions'), width: '136px', align: 'right' },
+  { key: 'order', label: t('access.hosts.colOrder'), width: '84px' },
+  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '108px' },
+  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '132px' },
+  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '168px' },
+  { key: 'enabled', label: t('access.hosts.colEnabled'), width: '60px' },
+  { key: 'actions', label: t('access.hosts.colActions'), width: '124px', align: 'right' },
 ])
 
 function openCreate() {

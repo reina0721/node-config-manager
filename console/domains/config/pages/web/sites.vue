@@ -111,7 +111,11 @@ async function runCommitEdits(edits: EdgeEdit[]): Promise<boolean> {
       edits,
     })
     if (res.job) {
-      await jobTracker.pollJob(res.job)
+      const status = await jobTracker.pollJob(res.job)
+      if (status.ok === false) {
+        toast.error(status.error || t('config.nginx.commitFailed'))
+        return false
+      }
     }
     toast.success(t('config.nginx.commitSuccess'))
     await Promise.all([
@@ -130,13 +134,13 @@ async function runCommitEdits(edits: EdgeEdit[]): Promise<boolean> {
 
 // Tab 1: Sites table & editor drawer
 const siteColumns = computed<DkTableColumn<EdgeSite>[]>(() => [
-  { key: 'name', label: t('config.nginx.sites.colName'), minWidth: '150px' },
-  { key: 'hostnames', label: t('config.nginx.sites.colHostnames'), minWidth: '180px' },
-  { key: 'kind', label: t('config.nginx.sites.colKind'), width: '124px' },
-  { key: 'cert', label: t('config.nginx.sites.colCert'), width: '112px' },
-  { key: 'locations', label: t('config.nginx.sites.colLocations'), width: '108px' },
-  { key: 'shared', label: t('config.nginx.sites.colShared'), width: '120px' },
-  { key: 'enabled', label: t('config.nginx.sites.colEnabled'), width: '76px' },
+  { key: 'name', label: t('config.nginx.sites.colName'), minWidth: '136px' },
+  { key: 'hostnames', label: t('config.nginx.sites.colHostnames'), minWidth: '160px' },
+  { key: 'kind', label: t('config.nginx.sites.colKind'), width: '110px' },
+  { key: 'cert', label: t('config.nginx.sites.colCert'), width: '108px' },
+  { key: 'locations', label: t('config.nginx.sites.colLocations'), width: '104px' },
+  { key: 'shared', label: t('config.nginx.sites.colShared'), width: '104px' },
+  { key: 'enabled', label: t('config.nginx.sites.colEnabled'), width: '74px' },
   { key: 'actions', label: t('config.nginx.sites.colActions'), width: '92px', align: 'right' },
 ])
 

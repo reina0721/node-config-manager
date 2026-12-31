@@ -255,6 +255,7 @@
       "openPresets": "Presets",
       "tabsLabel": "Nginx edge gateway tabs",
       "commitSuccess": "Nginx site configuration applied",
+      "commitFailed": "Nginx site configuration apply failed and rolled back",
       "conflictsAlertTitle": "{count} port-443 route conflict(s) detected",
       "conflictsAlertDesc": "Inspect the Effective Port-443 Route Map to resolve overlapping paths or duplicate hostnames before applying.",
       "viewRouteMapAction": "View Route Map",

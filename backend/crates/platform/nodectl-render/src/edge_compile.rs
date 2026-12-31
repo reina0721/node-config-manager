@@ -654,6 +654,7 @@ mod tests {
             vless: None,
             upstreams: BTreeMap::new(),
             inbounds: BTreeMap::new(),
+            master_seed: None,
         };
         (cfg, secrets)
     }

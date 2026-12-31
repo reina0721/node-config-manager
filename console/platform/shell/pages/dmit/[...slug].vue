@@ -15,7 +15,7 @@ const LEGACY_MAP: Record<string, string> = {
   nodes: '/traffic/nodes',
   routing: '/traffic/routing',
   network: '/traffic/egress',
-  dns: '/traffic/dns',
+  dns: '/web/sites?tab=tls',
   services: '/operations/services',
   operations: '/operations/jobs',
   fleet: '/operations/fleet',

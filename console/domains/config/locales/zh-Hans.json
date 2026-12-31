@@ -255,6 +255,7 @@
       "openPresets": "部署预设",
       "tabsLabel": "Nginx 边缘网关标签页",
       "commitSuccess": "Nginx 站点配置已提交并生效",
+      "commitFailed": "Nginx 站点配置提交失败并已自动回滚",
       "conflictsAlertTitle": "检测到 {count} 处 443 端口路由冲突",
       "conflictsAlertDesc": "请前往「443 生效路由图」排查路径重叠或重复域名后再提交生效。",
       "viewRouteMapAction": "查看路由图",

@@ -188,10 +188,18 @@ function openDomainConsole() {
   }
 }
 
+let disposed = false
+onBeforeUnmount(() => {
+  disposed = true
+  stopPolling()
+})
+
 async function pollProvisionJob(jobId: string) {
   stopPolling()
+  if (disposed) return
   try {
     const status = await fetchProvisionJob(jobId)
+    if (disposed) return
     activeJob.value = status
     if (status.finished === null || status.finished === undefined) {
       pollTimer = setTimeout(() => void pollProvisionJob(jobId), 1500)
