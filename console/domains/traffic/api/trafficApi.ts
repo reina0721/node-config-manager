@@ -24,6 +24,9 @@ export type EgressProtocol = ApiSchemas['EgressProtocol']
 export type Network = ApiSchemas['Network']
 export type OutboundTestRequest = ApiSchemas['OutboundTestRequest']
 export type OutboundProbeResult = ApiSchemas['OutboundProbeResult']
+export type EgressProbeRequest = ApiSchemas['EgressProbeRequest']
+export type EgressProbeResponse = ApiSchemas['EgressProbeResponse']
+export type EgressProbeTarget = ApiSchemas['EgressProbeTarget']
 export type BuiltinInboundView = ApiSchemas['BuiltinInboundView']
 export type BuiltinOutboundView = ApiSchemas['BuiltinOutboundView']
 export type Inbound = ApiSchemas['Inbound']
@@ -90,6 +93,10 @@ export function commitCatalogue(req: CatalogueCommitRequest): Promise<CatalogueC
 
 export function testOutbound(req: OutboundTestRequest): Promise<TaskResponse> {
   return useApiClient().post<TaskResponse>('/outbounds/test', req)
+}
+
+export function probeEgress(req: EgressProbeRequest): Promise<EgressProbeResponse> {
+  return useApiClient().post<EgressProbeResponse>('/catalogue/egress/probe', req)
 }
 
 export function fetchTrafficStats(): Promise<TrafficStatsResponse> {

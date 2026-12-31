@@ -152,6 +152,7 @@
       "poolMemberCount": "{count} members",
       "refCountHint": "Referenced by {count}",
       "testAction": "Test",
+      "testAllAction": "Test All",
       "probeUnreachable": "Unreachable",
       "probePoolNa": "Load-balance pool",
       "deleteTitle": "Delete Managed Outbound",
@@ -227,6 +228,9 @@
     "dns": {
       "title": "Sites & TLS Certificates",
       "description": "Manage domain DNS sync, ACME TLS certificates, 443 camouflage web services, and host node configuration.",
+      "redirectTitle": "Moved to Sites & Nginx",
+      "redirectDesc": "TLS certificate management and Cloudflare DNS-01 provisioning now live under Sites & Nginx → TLS & Certificates.",
+      "goToSitesTls": "Open Sites & TLS",
       "quickLinksTitle": "443 Camouflage, Web Services & Host Config",
       "quickLinksDesc": "Jump to the visual 443 web services overview, host node.toml editor, or deployment presets.",
       "webServicesCardTitle": "443 Camouflage & Web Services",
