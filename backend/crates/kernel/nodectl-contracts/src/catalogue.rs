@@ -3089,15 +3089,11 @@ pub fn validate_catalogue(c: &Config) -> Result<(), DomainError> {
                 "inbound xhttp_mode is only valid on xhttp transport",
             ));
         }
-        if inbound.flow == Some(VlessFlow::Vision)
-            && (inbound.protocol != Protocol::Vless
-                || stack.transport != Transport::Raw
-                || stack.security == Security::None)
-        {
-            return Err(DomainError::validation(
-                "xtls-rprx-vision flow is only valid on VLESS raw TLS or REALITY inbounds",
-            ));
-        }
+        // Backward compatibility: legacy v0.34-v0.36 materialized node.toml files persisted
+        // `flow = "vision"` on XHTTP/WS/XHTTP-REALITY inbounds. The Xray inbound compiler and
+        // all 4 subscription exporters strictly gate `xtls-rprx-vision` to VLESS + Raw + (Tls|Reality),
+        // so stale `flow = "vision"` values on other stacks are safely ignored rather than
+        // rejecting existing on-disk configs during in-place upgrades (`verify_binary`).
         if inbound.fallback_parent.is_some() && stack.listener != Listener::Fallback {
             return Err(DomainError::validation(
                 "fallback_parent is only valid on fallback listener",
@@ -6619,7 +6615,9 @@ mod tests {
             .unwrap()
             .listen = Some("10.0.0.2".into());
 
-        // Vision flow on non-raw or plaintext inbound must be rejected
+        // Legacy v0.34-v0.36 node.toml files persisted flow=vision on non-raw/plaintext inbounds;
+        // validate_catalogue must accept them so in-place upgrades (`verify_binary`) never break
+        // (compilers & exporters strictly gate xtls-rprx-vision to VLESS + Raw + Tls|Reality).
         cfg.management
             .as_mut()
             .unwrap()
@@ -6627,7 +6625,8 @@ mod tests {
             .get_mut(&id1)
             .unwrap()
             .flow = Some(VlessFlow::Vision);
-        assert!(validate_catalogue(&cfg).is_err());
+        validate_catalogue(&cfg)
+            .expect("legacy flow=vision on non-raw inbound must remain upgrade-compatible");
         cfg.management
             .as_mut()
             .unwrap()
