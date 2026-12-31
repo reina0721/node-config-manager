@@ -2074,8 +2074,7 @@ mod tests {
             inbounds: vec![ib_id.to_string()],
             include_qr: true,
         };
-        let resp =
-            build_share_links(reloaded.config(), reloaded.secrets(), &domain, &req).unwrap();
+        let resp = build_share_links(reloaded.config(), reloaded.secrets(), &domain, &req).unwrap();
         assert_eq!(resp.links.len(), 1);
         assert!(resp.links[0].host_id.is_none());
         assert_eq!(resp.links[0].scheme, "trojan");

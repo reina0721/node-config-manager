@@ -11,7 +11,10 @@ use axum::{
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use nodectl_contracts::{
     catalogue::{Protocol, adapt_legacy_v1_to_catalogue},
-    ports::{EnrolledClientView, EnrollmentPort, ProxyClientLookupPort, SubscriptionClientView},
+    ports::{
+        EnrolledClientView, EnrollmentPort, ProxyAuthMode, ProxyClientLookupPort,
+        SubscriptionClientView,
+    },
 };
 use nodectl_http::{BlockingPool, error_response};
 use nodectl_kernel::{DomainError, ErrorCode, ShutdownCoordinator};
@@ -433,7 +436,9 @@ async fn render_subscription_response(
                         } else {
                             let mut ids = std::collections::BTreeSet::new();
                             for gid in &device_groups {
-                                if let Some(g) = cat.groups.get(gid) {
+                                if let Some(g) = cat.groups.get(gid)
+                                    && g.enabled
+                                {
                                     for hid in &g.hosts {
                                         ids.insert(*hid);
                                     }
@@ -584,9 +589,15 @@ async fn render_direct_sub_response(
                     "proxy-access client lookup is unavailable",
                 )
             })?;
-            let client = lookup.get_client_by_sub_id(&sub_id_clean)?.ok_or_else(|| {
-                DomainError::new(ErrorCode::NotFound, "subscription not found")
-            })?;
+            let client = lookup
+                .get_client_by_sub_id(&sub_id_clean)?
+                .ok_or_else(|| DomainError::new(ErrorCode::NotFound, "subscription not found"))?;
+            if client.auth_mode != ProxyAuthMode::Direct {
+                return Err(DomainError::new(
+                    ErrorCode::Forbidden,
+                    "subscription endpoint is only available for direct accounts",
+                ));
+            }
             if !client.active || !client.enabled {
                 return Err(DomainError::new(
                     ErrorCode::Forbidden,
@@ -598,10 +609,11 @@ async fn render_direct_sub_response(
             let secrets = validated.secrets();
 
             let collect_uris = || -> Result<Vec<String>, DomainError> {
-                let mut uris: Vec<String> = compile_client_share_links(cfg, secrets, &client, false)?
-                    .into_iter()
-                    .map(|link| link.uri)
-                    .collect();
+                let mut uris: Vec<String> =
+                    compile_client_share_links(cfg, secrets, &client, false)?
+                        .into_iter()
+                        .map(|link| link.uri)
+                        .collect();
                 for ext in &client.external_links {
                     let trimmed = ext.trim();
                     if !trimmed.is_empty() {
@@ -703,6 +715,14 @@ async fn render_direct_sub_response(
             }
             if is_html {
                 hdrs.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+                hdrs.insert(
+                    header::REFERRER_POLICY,
+                    HeaderValue::from_static("no-referrer"),
+                );
+                hdrs.insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"),
+                );
             }
             resp
         }
@@ -1164,6 +1184,27 @@ mod tests {
                 external_links: Vec::new(),
             },
         );
+        sub_clients.insert(
+            "device_claim_sub".to_owned(),
+            SubscriptionClientView {
+                account_id: Uuid::new_v4(),
+                name: "DeviceClaimUser".into(),
+                auth_mode: ProxyAuthMode::DeviceClaim,
+                uuid: Uuid::new_v4(),
+                password: "pw".into(),
+                flow: None,
+                sub_id: "device_claim_sub".into(),
+                enabled: true,
+                active: true,
+                groups: Vec::new(),
+                inbounds: Vec::new(),
+                used_up_bytes: 0,
+                used_down_bytes: 0,
+                quota_bytes: None,
+                expires_at: None,
+                external_links: Vec::new(),
+            },
+        );
 
         let shutdown = ShutdownCoordinator::new();
         let state = Arc::new(SharePortalState {
@@ -1187,10 +1228,12 @@ mod tests {
         let (st, _, _) = http_get(addr, "/nodes/sub/does_not_exist", &[]).await;
         assert_eq!(st, 404);
 
-        // 2. Disabled or inactive client -> 403
+        // 2. Disabled, inactive, or DeviceClaim client -> 403
         let (st, _, _) = http_get(addr, "/nodes/sub/disabled_sub", &[]).await;
         assert_eq!(st, 403);
         let (st, _, _) = http_get(addr, "/nodes/sub/overquota_sub", &[]).await;
+        assert_eq!(st, 403);
+        let (st, _, _) = http_get(addr, "/nodes/sub/device_claim_sub", &[]).await;
         assert_eq!(st, 403);
 
         let expected_title = format!("base64:{}", BASE64_STANDARD.encode(b"Alice Team"));
@@ -1251,6 +1294,14 @@ mod tests {
         assert_eq!(st, 200);
         assert!(hdrs["content-type"].starts_with("text/html"));
         assert!(hdrs.get("content-disposition").is_none());
+        assert_eq!(
+            hdrs.get("referrer-policy").map(String::as_str),
+            Some("no-referrer")
+        );
+        assert_eq!(
+            hdrs.get("content-security-policy").map(String::as_str),
+            Some("default-src 'none'; style-src 'unsafe-inline'")
+        );
         assert!(body.contains("Alice Team"));
         assert!(body.contains("ExternalBackup"));
 
@@ -1288,7 +1339,7 @@ mod tests {
 
     #[tokio::test]
     async fn direct_sub_id_renders_standalone_inbounds_with_direct_host_fallback_and_ss2022_user_key()
-    {
+     {
         use nodectl_contracts::{
             catalogue::{
                 Catalogue, Inbound, Listener, Protocol, Security, Transport as CatTransport,
@@ -1412,8 +1463,7 @@ mod tests {
             let _ = axum::serve(listener, router).await;
         });
 
-        let expected_user_key =
-            derive_ss2022_user_key("user-ss22-pass", "2022-blake3-aes-128-gcm");
+        let expected_user_key = derive_ss2022_user_key("user-ss22-pass", "2022-blake3-aes-128-gcm");
 
         // sing-box includes only scoped standalone-ss22 via Direct Host fallback
         let (st, _, body) = http_get(
@@ -1442,12 +1492,8 @@ mod tests {
         );
 
         // mihomo-weighted YAML also contains standalone-ss22 and derived user key
-        let (st, _, body) = http_get(
-            addr,
-            "/nodes/sub/scoped_ss22_only/mihomo-weighted",
-            &[],
-        )
-        .await;
+        let (st, _, body) =
+            http_get(addr, "/nodes/sub/scoped_ss22_only/mihomo-weighted", &[]).await;
         assert_eq!(st, 200);
         assert!(body.contains("standalone-ss22"));
         assert!(body.contains(&expected_user_key));

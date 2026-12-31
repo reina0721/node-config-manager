@@ -342,11 +342,27 @@ mod tests {
         ] {
             assert!(valid_routing_domain(d), "should accept domain matcher: {d}");
         }
-        for bad in ["", "geosite:", "domain:not a domain", "keyword:has space", "geosite:bad;cmd"] {
-            assert!(!valid_routing_domain(bad), "should reject domain matcher: {bad}");
+        for bad in [
+            "",
+            "geosite:",
+            "domain:not a domain",
+            "keyword:has space",
+            "geosite:bad;cmd",
+        ] {
+            assert!(
+                !valid_routing_domain(bad),
+                "should reject domain matcher: {bad}"
+            );
         }
 
-        for ip in ["10.0.0.0/8", "2001:db8::/32", "1.1.1.1", "geoip:cn", "geoip:private", "geoip:!cn"] {
+        for ip in [
+            "10.0.0.0/8",
+            "2001:db8::/32",
+            "1.1.1.1",
+            "geoip:cn",
+            "geoip:private",
+            "geoip:!cn",
+        ] {
             assert!(valid_routing_ip(ip), "should accept ip matcher: {ip}");
         }
         for bad in ["", "geoip:", "geoip:bad;cmd", "999.999.999.999"] {

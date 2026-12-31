@@ -892,7 +892,7 @@ pub struct Group {
     pub hosts: BTreeSet<Uuid>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct InboundSecretPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -915,6 +915,35 @@ pub struct InboundSecretPatch {
     pub wg_private_key: Option<String>,
 }
 
+impl std::fmt::Debug for InboundSecretPatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InboundSecretPatch")
+            .field(
+                "client_uuid",
+                &self.client_uuid.as_ref().map(|_| "<redacted>"),
+            )
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("ss_method", &self.ss_method)
+            .field(
+                "reality_private_key",
+                &self.reality_private_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "reality_short_id",
+                &self.reality_short_id.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "vless_encryption_key",
+                &self.vless_encryption_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "wg_private_key",
+                &self.wg_private_key.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
 const ALLOWED_SS_METHODS: &[&str] = &[
     "chacha20-ietf-poly1305",
     "aes-256-gcm",
@@ -932,10 +961,7 @@ impl InboundSecretPatch {
         }
         if let Some(pw) = &self.password {
             let trimmed = pw.trim();
-            if trimmed.is_empty()
-                || trimmed.len() > 256
-                || trimmed.chars().any(char::is_control)
-            {
+            if trimmed.is_empty() || trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
                 return Err(DomainError::validation("invalid inbound secret password"));
             }
         }
@@ -943,6 +969,28 @@ impl InboundSecretPatch {
             && !ALLOWED_SS_METHODS.contains(&method.trim())
         {
             return Err(DomainError::validation("unsupported shadowsocks method"));
+        }
+        if let Some(method) = self.ss_method.as_deref().map(str::trim)
+            && method.starts_with("2022-blake3-")
+            && let Some(pw) = self.password.as_deref().map(str::trim)
+        {
+            let expected_len = match method {
+                "2022-blake3-aes-128-gcm" => 16usize,
+                "2022-blake3-aes-256-gcm" | "2022-blake3-chacha20-poly1305" => 32usize,
+                _ => {
+                    return Err(DomainError::validation(
+                        "unsupported shadowsocks-2022 method",
+                    ));
+                }
+            };
+            let decoded = BASE64_STANDARD.decode(pw).map_err(|_| {
+                DomainError::validation("shadowsocks-2022 password must be valid standard base64")
+            })?;
+            if decoded.len() != expected_len {
+                return Err(DomainError::validation(format!(
+                    "shadowsocks-2022 password for `{method}` must decode to {expected_len} bytes"
+                )));
+            }
         }
         if let Some(priv_key) = &self.reality_private_key {
             config::key_bytes(priv_key.trim())?;
@@ -3442,5 +3490,49 @@ mod tests {
             .unwrap()
             .path = "/nc/hijack/".into();
         assert!(crate::ValidatedConfig::try_new(bad, sample_secrets()).is_err());
+    }
+
+    #[test]
+    fn inbound_secret_patch_redacts_debug_and_validates_ss2022_key_lengths() {
+        let patch = InboundSecretPatch {
+            client_uuid: Some("11111111-1111-4111-8111-111111111111".into()),
+            password: Some(BASE64_STANDARD.encode([0x42u8; 16])),
+            ss_method: Some("2022-blake3-aes-128-gcm".into()),
+            reality_private_key: Some("BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc".into()),
+            reality_short_id: Some("0123456789abcdef".into()),
+            vless_encryption_key: Some(EncryptionPair {
+                decryption: "dec-secret".into(),
+                encryption: "enc-secret".into(),
+            }),
+            wg_private_key: Some(BASE64_STANDARD.encode([0x11u8; 32])),
+        };
+        patch.validate().expect("valid 16-byte SS-2022 key passes");
+
+        let dbg = format!("{patch:?}");
+        assert!(dbg.contains("<redacted>"));
+        assert!(!dbg.contains("11111111-1111-4111-8111-111111111111"));
+        assert!(!dbg.contains("BwcHBwcHBwc"));
+        assert!(!dbg.contains("0123456789abcdef"));
+        assert!(!dbg.contains("dec-secret"));
+        assert!(!dbg.contains("enc-secret"));
+        assert!(dbg.contains("2022-blake3-aes-128-gcm"));
+
+        // 16-byte key rejected for aes-256-gcm (requires 32 bytes)
+        let mut wrong_len = InboundSecretPatch {
+            ss_method: Some("2022-blake3-aes-256-gcm".into()),
+            password: Some(BASE64_STANDARD.encode([0x42u8; 16])),
+            ..Default::default()
+        };
+        assert!(wrong_len.validate().is_err());
+
+        // 32-byte key accepted for aes-256-gcm and chacha20-poly1305
+        wrong_len.password = Some(BASE64_STANDARD.encode([0x42u8; 32]));
+        wrong_len.validate().unwrap();
+        wrong_len.ss_method = Some("2022-blake3-chacha20-poly1305".into());
+        wrong_len.validate().unwrap();
+
+        // Non-base64 password rejected for SS-2022
+        wrong_len.password = Some("not-valid-base64!!!".into());
+        assert!(wrong_len.validate().is_err());
     }
 }
