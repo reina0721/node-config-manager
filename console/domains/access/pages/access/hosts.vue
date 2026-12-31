@@ -208,14 +208,14 @@ function clearFilters() {
   statusFilter.value = ''
 }
 
-// 1280px- and 1440px-safe column layout so badges wrap cleanly and never clip behind the Enable switch.
+// 1280px- and 1440px-safe column layout (total <= 754px -> zero horizontal overflow with expanded sidebar)
 const columns = computed<DkTableColumn<HostRow>[]>(() => [
-  { key: 'order', label: t('access.hosts.colOrder'), width: '84px' },
-  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '108px' },
-  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '132px' },
-  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '168px' },
+  { key: 'order', label: t('access.hosts.colOrder'), width: '76px' },
+  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '112px' },
+  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '140px' },
+  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '164px' },
   { key: 'enabled', label: t('access.hosts.colEnabled'), width: '60px' },
-  { key: 'actions', label: t('access.hosts.colActions'), width: '124px', align: 'right' },
+  { key: 'actions', label: t('access.hosts.colActions'), width: '140px', align: 'right' },
 ])
 
 function openCreate() {
@@ -484,7 +484,7 @@ function securityLabel(sec: Security): string {
       <DkButton variant="filled" icon="plus" @click="openCreate">
         {{ t('access.hosts.newAction') }}
       </DkButton>
-      <DkButton variant="tonal" icon="link" @click="openShare([])">
+      <DkButton variant="tonal" icon="link" @click="openShare(selectedIds.length ? [...selectedIds] : [])">
         {{ t('access.hosts.batchShareAction') }}
       </DkButton>
       <DkButton
@@ -667,6 +667,15 @@ function securityLabel(sec: Security): string {
         :summary="t('access.hosts.batchSelectedSummary', { count: selectedRows.length })"
       >
         <template #actions>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="link"
+            :disabled="busy"
+            @click="openShare([...selectedIds])"
+          >
+            {{ t('access.hosts.batchShareSelectedAction') }}
+          </DkButton>
           <DkButton
             variant="tonal"
             size="sm"

@@ -4,17 +4,23 @@ import { useConsoleI18n } from '~/platform/i18n'
 import {
   DkAsyncBoundary,
   DkBadge,
+  DkBatchTaskBar,
   DkButton,
   DkConfirmDangerDialog,
   DkDataTable,
+  DkField,
   DkIconButton,
+  DkSelect,
+  DkStickyActionBar,
   DkSwitch,
   DkWorkPage,
   useToast,
+  type DkBatchTaskSummary,
+  type DkSelectOption,
   type DkTableColumn,
 } from '~/ui'
-import { computed, ref } from 'vue'
-import { fetchProxyAccess, type Group } from '../../api/accessApi.ts'
+import { computed, ref, watch } from 'vue'
+import { fetchProxyAccess, type CatalogueEdit, type Group } from '../../api/accessApi.ts'
 import GroupEditorDrawer from '../../components/GroupEditorDrawer.vue'
 import HostShareLinksDialog from '../../components/HostShareLinksDialog.vue'
 import {
@@ -50,6 +56,13 @@ const shareOpen = ref(false)
 const shareGroupId = ref<string | null>(null)
 const deleteTarget = ref<{ id: string; group: Group; accountRefCount: number } | null>(null)
 
+// Search, filter & multi-select batch actions state
+const search = ref('')
+const statusFilter = ref('')
+const selectedIds = ref<string[]>([])
+const batchDeleteOpen = ref(false)
+const batchTask = ref<DkBatchTaskSummary | null>(null)
+
 interface GroupRow extends Record<string, unknown> {
   id: string
   group: Group
@@ -67,12 +80,65 @@ const rows = computed<GroupRow[]>(() => {
   }))
 })
 
+const rowMap = computed(() => {
+  const map = new Map<string, GroupRow>()
+  for (const row of rows.value) {
+    map.set(row.id, row)
+  }
+  return map
+})
+
+watch(rows, () => {
+  const valid = selectedIds.value.filter(id => rowMap.value.has(id))
+  if (valid.length !== selectedIds.value.length) {
+    selectedIds.value = valid
+  }
+})
+
+const selectedRows = computed<GroupRow[]>(() =>
+  selectedIds.value
+    .map(id => rowMap.value.get(id))
+    .filter((row): row is GroupRow => Boolean(row)),
+)
+
+function onUpdateSelectedIds(keys: string[]) {
+  selectedIds.value = keys.filter(id => rowMap.value.has(id))
+}
+
+function clearSelection() {
+  selectedIds.value = []
+}
+
+const statusFilterOptions = computed<DkSelectOption[]>(() => [
+  { value: '', label: t('access.groups.filterStatus') },
+  { value: 'enabled', label: t('access.common.enabled') },
+  { value: 'disabled', label: t('access.common.disabled') },
+])
+
+const hasFilters = computed(() => Boolean(search.value.trim() || statusFilter.value))
+
+function clearFilters() {
+  search.value = ''
+  statusFilter.value = ''
+}
+
+const filteredRows = computed<GroupRow[]>(() => {
+  const q = search.value.trim().toLowerCase()
+  return rows.value.filter((row) => {
+    if (statusFilter.value === 'enabled' && !row.group.enabled) return false
+    if (statusFilter.value === 'disabled' && row.group.enabled) return false
+    if (!q) return true
+    const haystack = `${row.group.name} ${row.group.description ?? ''}`.toLowerCase()
+    return haystack.includes(q)
+  })
+})
+
 const columns = computed<DkTableColumn<GroupRow>[]>(() => [
-  { key: 'name', label: t('access.groups.colName'), minWidth: '200px' },
-  { key: 'hosts', label: t('access.groups.colHosts'), width: '130px' },
-  { key: 'inbounds', label: t('access.groups.colInbounds'), width: '130px' },
-  { key: 'enabled', label: t('access.groups.colEnabled'), width: '90px' },
-  { key: 'actions', label: t('access.groups.colActions'), width: '150px', align: 'right' },
+  { key: 'name', label: t('access.groups.colName'), minWidth: '180px' },
+  { key: 'hosts', label: t('access.groups.colHosts'), width: '120px' },
+  { key: 'inbounds', label: t('access.groups.colInbounds'), width: '120px' },
+  { key: 'enabled', label: t('access.groups.colEnabled'), width: '80px' },
+  { key: 'actions', label: t('access.groups.colActions'), width: '140px', align: 'right' },
 ])
 
 function openCreate() {
@@ -125,6 +191,105 @@ async function onConfirmDelete() {
     busy.value = false
   }
 }
+
+async function onBatchSetEnabled(nextEnabled: boolean) {
+  if (!overview.value || selectedRows.value.length === 0) return
+  const targets = [...selectedRows.value]
+  const edits: CatalogueEdit[] = targets.map(row => ({
+    kind: 'group',
+    id: row.id,
+    value: { ...row.group, enabled: nextEnabled },
+  }))
+  const taskId = `groups-batch-${nextEnabled ? 'enable' : 'disable'}-${Date.now()}`
+  const taskLabel = nextEnabled
+    ? t('access.groups.batchEnableTaskLabel', { count: edits.length })
+    : t('access.groups.batchDisableTaskLabel', { count: edits.length })
+  batchTask.value = {
+    id: taskId,
+    label: taskLabel,
+    total: edits.length,
+    succeeded: 0,
+    failed: 0,
+    status: 'running',
+  }
+  busy.value = true
+  try {
+    await commitEdits(edits, { baseRevision: overview.value.revision })
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: edits.length,
+      failed: 0,
+      status: 'completed',
+    }
+    selectedIds.value = []
+    toast.success(
+      nextEnabled
+        ? t('access.groups.batchEnabledToast', { count: edits.length })
+        : t('access.groups.batchDisabledToast', { count: edits.length }),
+    )
+  } catch (err) {
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: 0,
+      failed: edits.length,
+      status: 'completed',
+    }
+    reportApiErrorToast(err)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function onConfirmBatchDelete() {
+  if (!overview.value || selectedRows.value.length === 0) return
+  const targets = [...selectedRows.value]
+  const edits: CatalogueEdit[] = targets.map(row => ({
+    kind: 'group',
+    id: row.id,
+    value: null,
+  }))
+  const taskId = `groups-batch-delete-${Date.now()}`
+  const taskLabel = t('access.groups.batchDeleteTaskLabel', { count: edits.length })
+  batchTask.value = {
+    id: taskId,
+    label: taskLabel,
+    total: edits.length,
+    succeeded: 0,
+    failed: 0,
+    status: 'running',
+  }
+  busy.value = true
+  try {
+    await commitEdits(edits, { baseRevision: overview.value.revision })
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: edits.length,
+      failed: 0,
+      status: 'completed',
+    }
+    batchDeleteOpen.value = false
+    selectedIds.value = []
+    toast.success(t('access.groups.batchDeletedToast', { count: edits.length }))
+  } catch (err) {
+    batchTask.value = {
+      id: taskId,
+      label: taskLabel,
+      total: edits.length,
+      succeeded: 0,
+      failed: edits.length,
+      status: 'completed',
+    }
+    reportApiErrorToast(err)
+  } finally {
+    busy.value = false
+  }
+}
 </script>
 
 <template>
@@ -146,18 +311,39 @@ async function onConfirmDelete() {
       show-progress
       @retry="overviewQuery.refetch()"
     >
+      <div class="nc-filter-toolbar">
+        <DkField
+          v-model="search"
+          type="search"
+          class="nc-filter-toolbar__search"
+          :placeholder="t('access.groups.searchPlaceholder')"
+          :aria-label="t('access.groups.searchPlaceholder')"
+        />
+        <DkSelect v-model="statusFilter" :options="statusFilterOptions" />
+        <DkButton v-if="hasFilters" variant="text" size="sm" icon="rotate-ccw" @click="clearFilters">
+          {{ t('access.common.resetFilters') }}
+        </DkButton>
+      </div>
+
       <DkDataTable
-        :rows="rows"
+        :rows="filteredRows"
         :columns="columns"
         row-key="id"
+        selectable
+        :selected-keys="selectedIds"
+        :select-all-label="t('access.groups.selectAllLabel')"
+        :select-row-label="t('access.groups.selectRowLabel')"
         :loading="overviewQuery.isFetching.value"
+        :filtered="hasFilters"
         :empty-title="t('access.groups.emptyTitle')"
         :empty-description="t('access.groups.emptyDesc')"
+        @update:selected-keys="onUpdateSelectedIds"
+        @clear-filters="clearFilters"
       >
         <template #cell-name="{ row }">
           <div class="nc-stack-cell">
-            <strong>{{ row.group.name }}</strong>
-            <span v-if="row.group.description" class="nc-muted">{{ row.group.description }}</span>
+            <strong class="nc-ellipsis" :title="row.group.name">{{ row.group.name }}</strong>
+            <span v-if="row.group.description" class="nc-muted nc-ellipsis" :title="row.group.description">{{ row.group.description }}</span>
           </div>
         </template>
 
@@ -202,7 +388,55 @@ async function onConfirmDelete() {
           </div>
         </template>
       </DkDataTable>
+      <DkStickyActionBar
+        :visible="selectedRows.length > 0"
+        :summary="t('access.groups.batchSelectedSummary', { count: selectedRows.length })"
+      >
+        <template #actions>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="check"
+            :disabled="busy"
+            @click="onBatchSetEnabled(true)"
+          >
+            {{ t('access.groups.batchEnableAction') }}
+          </DkButton>
+          <DkButton
+            variant="tonal"
+            size="sm"
+            icon="pause"
+            :disabled="busy"
+            @click="onBatchSetEnabled(false)"
+          >
+            {{ t('access.groups.batchDisableAction') }}
+          </DkButton>
+          <DkButton
+            variant="danger"
+            size="sm"
+            icon="trash"
+            :disabled="busy"
+            @click="batchDeleteOpen = true"
+          >
+            {{ t('access.groups.batchDeleteAction') }}
+          </DkButton>
+          <DkButton
+            variant="text"
+            size="sm"
+            :disabled="busy"
+            @click="clearSelection"
+          >
+            {{ t('access.groups.batchClearSelection') }}
+          </DkButton>
+        </template>
+      </DkStickyActionBar>
     </DkAsyncBoundary>
+
+    <DkBatchTaskBar
+      :task="batchTask"
+      :dismiss-label="t('access.common.close')"
+      @dismiss="batchTask = null"
+    />
 
     <GroupEditorDrawer
       v-if="overview"
@@ -233,14 +467,51 @@ async function onConfirmDelete() {
       @update:open="v => { if (!v) deleteTarget = null }"
       @confirm="onConfirmDelete"
     />
+
+    <DkConfirmDangerDialog
+      :open="batchDeleteOpen"
+      :title="t('access.groups.batchDeleteTitle')"
+      :description="t('access.groups.batchDeleteDesc', { count: selectedRows.length })"
+      confirm-keyword="delete"
+      :require-reason="false"
+      :confirm-label="t('access.groups.batchDeleteAction')"
+      :cancel-label="t('access.common.cancel')"
+      :loading="busy"
+      @update:open="v => { batchDeleteOpen = v }"
+      @confirm="onConfirmBatchDelete"
+    />
   </DkWorkPage>
 </template>
 
 <style scoped>
+.nc-filter-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 14px;
+  border-radius: var(--dk-radius-lg);
+  background: var(--dk-surface-card);
+}
+.nc-filter-toolbar__search {
+  flex: 1 1 220px;
+  min-width: min(100%, 11rem);
+  max-width: 340px;
+}
 .nc-stack-cell {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.nc-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 .nc-muted {
   font-size: var(--dk-text-xs);

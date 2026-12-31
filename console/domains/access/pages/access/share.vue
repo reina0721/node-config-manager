@@ -10,6 +10,7 @@ import {
   DkConfirmDangerDialog,
   DkCopyable,
   DkKeyValue,
+  DkQrCode,
   DkSettingGroup,
   DkWorkPage,
   useToast,
@@ -111,7 +112,17 @@ async function onConfirmRevoke() {
         />
         <div class="nc-share-copy">
           <span class="nc-share-label">{{ t('access.share.endpoint') }}</span>
-          <DkCopyable :value="payload.endpoint_url" mono />
+          <div class="nc-share-endpoint-row">
+            <DkQrCode
+              v-if="payload.configured && payload.endpoint_url"
+              :value="payload.endpoint_url"
+              :size="112"
+              :label="t('access.share.endpoint')"
+            />
+            <div class="nc-share-endpoint-copy">
+              <DkCopyable :value="payload.endpoint_url" mono />
+            </div>
+          </div>
         </div>
         <div v-if="rotatedToken" class="nc-share-copy">
           <span class="nc-share-label">{{ t('access.share.newTokenLabel') }}</span>
@@ -145,5 +156,15 @@ async function onConfirmRevoke() {
 .nc-share-label {
   font-size: var(--dk-text-xs);
   color: var(--md-sys-color-on-surface-variant);
+}
+.nc-share-endpoint-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.nc-share-endpoint-copy {
+  flex: 1 1 240px;
+  min-width: 0;
 }
 </style>

@@ -114,7 +114,12 @@
       "archStatePaths": "State",
       "archRoutes": "{count} routes",
       "archDependsOn": "Depends",
-      "archNone": "None"
+      "archNone": "None",
+      "archStateRunning": "Running",
+      "archStateBooting": "Booting",
+      "archStateDraining": "Draining",
+      "archStateStopped": "Stopped",
+      "archStateDegraded": "Degraded"
     },
     "secrets": {
       "title": "Secrets & Credential Rotation",

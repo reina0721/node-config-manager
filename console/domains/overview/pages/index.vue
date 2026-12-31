@@ -263,8 +263,23 @@ function refreshAll() {
   void setupStatusQuery.refetch()
 }
 
+const KNOWN_SUB_STATES = new Set([
+  'running',
+  'exited',
+  'dead',
+  'listening',
+  'waiting',
+  'auto-restart',
+  'failed',
+  'start-pre',
+  'start',
+  'stop',
+  'reload',
+])
+
 function serviceStateLabel(state: string): string {
-  switch (state) {
+  const normalized = state.trim().toLowerCase().split(/[\s(]/)[0] ?? state.trim().toLowerCase()
+  switch (normalized) {
     case 'active':
       return t('overview.services.stateActive')
     case 'inactive':
@@ -274,6 +289,10 @@ function serviceStateLabel(state: string): string {
     case 'activating':
     case 'reloading':
       return t('overview.services.stateActivating')
+    case 'deactivating':
+      return t('overview.services.stateDeactivating')
+    case 'exited':
+      return t('overview.services.stateExited')
     default:
       return state
   }
@@ -281,10 +300,12 @@ function serviceStateLabel(state: string): string {
 
 function serviceSubDescription(activeState: string, subState?: string | null): string | undefined {
   if (!subState) return undefined
-  if (activeState === 'active' && subState === 'running') return undefined
-  if (activeState === 'inactive' && subState === 'dead') return undefined
-  if (subState === activeState) return undefined
-  return subState
+  const normActive = activeState.trim().toLowerCase()
+  const normSub = subState.trim().toLowerCase()
+  if (normActive === 'active' && normSub === 'running') return undefined
+  if (normActive === 'inactive' && normSub === 'dead') return undefined
+  if (normSub === normActive) return undefined
+  return KNOWN_SUB_STATES.has(normSub) ? t(`overview.services.subState.${normSub}`) : subState
 }
 
 function checkComponentLabel(component: string): string {

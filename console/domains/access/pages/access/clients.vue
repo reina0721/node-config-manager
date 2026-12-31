@@ -15,6 +15,7 @@ import {
   DkField,
   DkIcon,
   DkIconButton,
+  DkQrCode,
   DkSection,
   DkSelect,
   DkSettingRow,
@@ -215,15 +216,31 @@ const tableRows = computed<ClientTableRow[]>(() => {
   return out
 })
 
-// Compact 1440px-safe column budget (total min <= 800px -> zero horizontal overflow with expanded sidebar)
+// Compact 1280px/1440px-safe column budget (total min <= 832px -> zero horizontal overflow with expanded sidebar)
 const columns = computed<DkTableColumn<ClientTableRow>[]>(() => [
-  { key: 'account', label: t('access.clients.colAccount'), minWidth: '175px' },
-  { key: 'status', label: t('access.clients.colStatus'), width: '108px' },
-  { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '168px' },
-  { key: 'expiry', label: t('access.clients.colExpiry'), width: '102px' },
-  { key: 'devices', label: t('access.clients.colDevices'), width: '100px' },
+  { key: 'account', label: t('access.clients.colAccount'), minWidth: '160px' },
+  { key: 'status', label: t('access.clients.colStatus'), width: '100px' },
+  { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '164px' },
+  { key: 'expiry', label: t('access.clients.colExpiry'), width: '96px' },
+  { key: 'devices', label: t('access.clients.colDevices'), width: '112px' },
   { key: 'actions', label: t('access.clients.colActions'), width: '176px', align: 'right' },
 ])
+
+const hasActiveClients = computed(() =>
+  accounts.value.length > 0 || devices.value.some(d => d.active),
+)
+
+const gatewayBadgeTone = computed<'success' | 'info' | 'neutral'>(() => {
+  if (payload.value?.enabled) return 'success'
+  if (hasActiveClients.value) return 'info'
+  return 'neutral'
+})
+
+const gatewayBadgeLabel = computed(() => {
+  if (payload.value?.enabled) return t('access.clients.gatewayRunning')
+  if (hasActiveClients.value) return t('access.clients.directModePortalOffBadge')
+  return t('access.clients.directModeBadge')
+})
 
 function formatHumanTtl(seconds?: number | null): string {
   const s = seconds ?? 604800
@@ -531,7 +548,7 @@ async function onShowDeviceLinks(deviceId: string) {
     try {
       deviceShareLinks.value = await fetchShareLinks({
         device_id: deviceId,
-        include_qr: true,
+        include_qr: false,
       })
     } catch {
       deviceShareLinks.value = null
@@ -553,10 +570,6 @@ async function copyDeviceBundle() {
   } catch (err) {
     reportApiErrorToast(err)
   }
-}
-
-function qrDataUrl(svg: string): string {
-  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
 }
 
 async function onDownloadDeviceProfile(deviceId: string, format: 'mihomo-weighted' | 'xray') {
@@ -650,11 +663,11 @@ async function onConfirmRevokeDevice() {
         <div class="nc-gateway-strip__info">
           <span
             class="nc-online-dot"
-            :class="payload?.enabled ? 'nc-online-dot--on' : 'nc-online-dot--off'"
+            :class="payload?.enabled || hasActiveClients ? 'nc-online-dot--on' : 'nc-online-dot--off'"
           />
           <strong class="nc-gateway-strip__title">{{ t('access.clients.gatewayStripLabel') }}</strong>
-          <DkBadge :tone="payload?.enabled ? 'success' : 'neutral'" size="sm">
-            {{ payload?.enabled ? t('access.clients.gatewayRunning') : t('access.clients.gatewayStopped') }}
+          <DkBadge :tone="gatewayBadgeTone" size="sm">
+            {{ gatewayBadgeLabel }}
           </DkBadge>
           <span class="nc-gateway-strip__sep" aria-hidden="true">·</span>
           <span class="nc-gateway-strip__metric">
@@ -740,7 +753,7 @@ async function onConfirmRevokeDevice() {
               :title="(row.account.online_devices ?? 0) > 0 ? t('access.clients.onlineLabel') : t('access.clients.offlineLabel')"
             />
             <div class="nc-stack-cell">
-              <strong>{{ row.account.username }}</strong>
+              <strong class="nc-ellipsis" :title="row.account.username">{{ row.account.username }}</strong>
               <div v-if="row.account.groups?.length" class="nc-inline-row">
                 <DkBadge
                   v-for="gid in row.account.groups"
@@ -761,7 +774,7 @@ async function onConfirmRevokeDevice() {
             />
             <div class="nc-stack-cell">
               <div class="nc-inline-row">
-                <span class="nc-subrow-title">{{ row.device.label || row.device.id.slice(0, 8) }}</span>
+                <span class="nc-subrow-title nc-ellipsis" :title="row.device.label || row.device.id">{{ row.device.label || row.device.id.slice(0, 8) }}</span>
                 <DkBadge :tone="row.device.active ? 'info' : 'danger'" size="sm">
                   {{ row.device.active ? t('access.clients.deviceActive') : t('access.clients.deviceRevoked') }}
                 </DkBadge>
@@ -885,7 +898,7 @@ async function onConfirmRevokeDevice() {
               v-if="row.device.active"
               size="sm"
               icon="download"
-              label="Mihomo"
+              :label="t('access.clients.downloadMihomoAction')"
               :disabled="busy"
               @click.stop="onDownloadDeviceProfile(row.device.id, 'mihomo-weighted')"
             />
@@ -922,7 +935,7 @@ async function onConfirmRevokeDevice() {
             v-model="formPassword"
             type="password"
             :label="t('access.clients.passwordLabel')"
-            placeholder="min 6 chars"
+            :placeholder="t('access.clients.passwordPlaceholder')"
             required
           />
         </template>
@@ -1007,8 +1020,18 @@ async function onConfirmRevokeDevice() {
     >
       <div v-if="linksDialogData" class="nc-dialog-form">
         <DkSection :title="t('access.clients.subscriptionUrlsSection')">
-          <DkCopyable :value="linksDialogData.mihomo_weighted_url" mono />
-          <DkCopyable :value="linksDialogData.xray_url" mono />
+          <div class="nc-sub-qr-row">
+            <DkQrCode
+              v-if="linksDialogData.mihomo_weighted_url || linksDialogData.xray_url"
+              :value="linksDialogData.mihomo_weighted_url || linksDialogData.xray_url"
+              :size="112"
+              :label="t('access.clients.subQrLabel')"
+            />
+            <div class="nc-sub-qr-links">
+              <DkCopyable :value="linksDialogData.mihomo_weighted_url" mono />
+              <DkCopyable :value="linksDialogData.xray_url" mono />
+            </div>
+          </div>
         </DkSection>
 
         <DkSection :title="t('access.clients.directUriQrSection')">
@@ -1031,13 +1054,10 @@ async function onConfirmRevokeDevice() {
                 :key="`${item.remark}-${item.address}-${idx}`"
                 class="nc-qr-card"
               >
-                <img
-                  v-if="item.qr_svg"
-                  :src="qrDataUrl(item.qr_svg)"
-                  :alt="t('access.shareLinks.qrAlt', { remark: item.remark })"
-                  class="nc-qr-img"
-                  width="128"
-                  height="128"
+                <DkQrCode
+                  :value="item.uri"
+                  :size="128"
+                  :label="t('access.shareLinks.qrAlt', { remark: item.remark })"
                 />
                 <div class="nc-qr-meta">
                   <div class="nc-inline-row">
@@ -1161,6 +1181,8 @@ async function onConfirmRevokeDevice() {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 .nc-subrow-cell {
   padding-inline-start: 18px;
@@ -1195,6 +1217,13 @@ async function onConfirmRevokeDevice() {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+}
+.nc-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   min-width: 0;
 }
 .nc-inline-row {
@@ -1263,13 +1292,18 @@ async function onConfirmRevokeDevice() {
   background: var(--dk-surface-subtle);
   flex-wrap: wrap;
 }
-.nc-qr-img {
-  width: 128px;
-  height: 128px;
-  border-radius: var(--dk-radius-sm);
-  background: #ffffff;
-  padding: 4px;
-  flex-shrink: 0;
+.nc-sub-qr-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.nc-sub-qr-links {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 240px;
+  min-width: 0;
 }
 .nc-qr-meta {
   display: flex;

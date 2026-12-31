@@ -16,7 +16,7 @@ import {
   DkWorkPage,
   useToast,
 } from '~/ui'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ReleaseNotesRenderer from '../../components/ReleaseNotesRenderer.vue'
 import OperationsWorkspaceTabs from '../../components/OperationsWorkspaceTabs.vue'
 import {
@@ -28,6 +28,7 @@ import {
   fetchVersions,
   triggerSelfUpdate,
   type JobStatusResponse,
+  type ReleaseSummaryDto,
   type SelfUpdateResultDto,
   type UpdateCheckResponse,
 } from '../../api/operationsApi.ts'
@@ -57,6 +58,55 @@ const lastResultQuery = useScopedQuery({
 
 const payload = computed(() => query.data.value?.data)
 const updateReport = computed<UpdateCheckResponse | null>(() => updateQuery.data.value ?? null)
+const recentReleases = computed<ReleaseSummaryDto[]>(() => updateReport.value?.recent_releases ?? [])
+const selectedReleaseTag = ref<string>('')
+
+watch(
+  () => updateReport.value?.latest_tag,
+  (latest) => {
+    if (latest && !selectedReleaseTag.value) {
+      selectedReleaseTag.value = latest
+    }
+  },
+  { immediate: true },
+)
+
+const selectedRelease = computed<ReleaseSummaryDto | null>(() => {
+  const list = recentReleases.value
+  if (list.length === 0) return null
+  return list.find(r => r.tag === selectedReleaseTag.value) ?? list[0] ?? null
+})
+
+const effectiveTargetTag = computed(() =>
+  selectedRelease.value?.tag || updateReport.value?.latest_tag || '',
+)
+
+const effectiveReleaseNotes = computed(() =>
+  selectedRelease.value?.notes ?? updateReport.value?.notes ?? '',
+)
+
+const effectiveReleaseUrl = computed(() =>
+  selectedRelease.value?.url || updateReport.value?.release_url || '',
+)
+
+const canUpgradeTarget = computed(() => {
+  const target = effectiveTargetTag.value
+  if (!target) return false
+  const current = updateReport.value?.current_version?.replace(/^v/, '')
+  const targetVer = (selectedRelease.value?.version || target).replace(/^v/, '')
+  if (current && targetVer === current) return false
+  return Boolean(updateReport.value?.update_available || selectedRelease.value)
+})
+
+function isCurrentRelease(rel: ReleaseSummaryDto): boolean {
+  const cur = updateReport.value?.current_version?.replace(/^v/, '')
+  if (!cur) return false
+  return rel.version.replace(/^v/, '') === cur
+}
+
+function selectRelease(tag: string) {
+  selectedReleaseTag.value = tag
+}
 const lastUpdateResult = computed<SelfUpdateResultDto | null>(() =>
   lastResultQuery.data.value?.has_result ? (lastResultQuery.data.value.result ?? null) : null,
 )
@@ -268,7 +318,7 @@ async function onForceCheck() {
 }
 
 async function onConfirmUpgrade() {
-  const target = updateReport.value?.latest_tag
+  const target = effectiveTargetTag.value
   if (!target) return
   upgrading.value = true
   try {
@@ -308,14 +358,14 @@ const jobBadgeText = computed(() => {
         {{ t('operations.versions.checkNowAction') }}
       </DkButton>
       <DkButton
-        v-if="updateReport?.update_available"
+        v-if="canUpgradeTarget"
         variant="filled"
         icon="download"
         :loading="upgrading"
         :disabled="isRestarting || Boolean(activeJob && activeJob.finished == null)"
         @click="confirmOpen = true"
       >
-        {{ t('operations.versions.upgradeNowAction', { version: updateReport.latest_tag }) }}
+        {{ t('operations.versions.upgradeNowAction', { version: effectiveTargetTag }) }}
       </DkButton>
       <DkButton variant="tonal" icon="refresh-cw" :loading="query.isFetching.value" @click="query.refetch()">
         {{ t('operations.common.refresh') }}
@@ -392,11 +442,49 @@ const jobBadgeText = computed(() => {
           ]"
         />
 
-        <div v-if="updateReport?.notes" class="nc-release-notes">
+        <div v-if="recentReleases.length > 0" class="nc-recent-releases">
           <div class="nc-release-notes__head">
-            <span>{{ t('operations.versions.releaseNotesTitle') }} · {{ updateReport.latest_tag }}</span>
+            <span>{{ t('operations.versions.recentReleasesTitle') }}</span>
+            <span class="nc-recent-releases__desc">{{ t('operations.versions.recentReleasesDesc') }}</span>
+          </div>
+          <div class="nc-step-list">
+            <DkTonalRow
+              v-for="rel in recentReleases"
+              :key="rel.tag"
+              :label="rel.tag"
+              :description="rel.published_at ? formatDateTime(rel.published_at) : '—'"
+              :interactive="true"
+              @click="selectRelease(rel.tag)"
+            >
+              <div class="nc-release-row-actions">
+                <DkBadge v-if="isCurrentRelease(rel)" tone="neutral" size="sm">
+                  {{ t('operations.versions.currentReleaseBadge') }}
+                </DkBadge>
+                <DkBadge v-if="rel.tag === updateReport?.latest_tag" tone="success" size="sm">
+                  {{ t('operations.versions.latestReleaseBadge') }}
+                </DkBadge>
+                <DkBadge v-if="effectiveTargetTag === rel.tag" tone="primary" size="sm">
+                  {{ t('operations.versions.selectedReleaseBadge') }}
+                </DkBadge>
+                <DkButton
+                  v-else
+                  variant="text"
+                  size="sm"
+                  @click.stop="selectRelease(rel.tag)"
+                >
+                  {{ t('operations.versions.selectReleaseAction') }}
+                </DkButton>
+              </div>
+            </DkTonalRow>
+          </div>
+        </div>
+
+        <div v-if="effectiveReleaseNotes" class="nc-release-notes">
+          <div class="nc-release-notes__head">
+            <span>{{ t('operations.versions.releaseNotesTitle') }} · {{ effectiveTargetTag }}</span>
             <a
-              :href="updateReport.release_url"
+              v-if="effectiveReleaseUrl"
+              :href="effectiveReleaseUrl"
               target="_blank"
               rel="noopener noreferrer"
               class="nc-release-notes__link"
@@ -404,7 +492,7 @@ const jobBadgeText = computed(() => {
               {{ t('operations.versions.viewReleaseLink') }} <span aria-hidden="true">↗</span>
             </a>
           </div>
-          <ReleaseNotesRenderer :source="updateReport.notes" />
+          <ReleaseNotesRenderer :source="effectiveReleaseNotes" />
         </div>
       </DkSettingGroup>
 
@@ -506,9 +594,9 @@ const jobBadgeText = computed(() => {
 
     <DkConfirmDangerDialog
       :open="confirmOpen"
-      :title="t('operations.versions.confirmTitle', { version: updateReport?.latest_tag || '' })"
+      :title="t('operations.versions.confirmTitle', { version: effectiveTargetTag })"
       :description="t('operations.versions.confirmDesc')"
-      :confirm-keyword="updateReport?.latest_tag || 'upgrade'"
+      :confirm-keyword="effectiveTargetTag || 'upgrade'"
       :require-reason="false"
       :confirm-label="t('operations.versions.confirmAction')"
       :cancel-label="t('operations.common.cancel')"
@@ -550,6 +638,24 @@ const jobBadgeText = computed(() => {
   outline: 2px solid var(--md-sys-color-primary);
   outline-offset: 2px;
   border-radius: var(--dk-radius-xs, 4px);
+}
+
+.nc-recent-releases {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nc-recent-releases__desc {
+  font-weight: 400;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.nc-release-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 .nc-step-list {

@@ -114,7 +114,12 @@
       "archStatePaths": "状态归属",
       "archRoutes": "{count} 条路由",
       "archDependsOn": "依赖",
-      "archNone": "无"
+      "archNone": "无",
+      "archStateRunning": "运行中",
+      "archStateBooting": "启动中",
+      "archStateDraining": "排空中",
+      "archStateStopped": "已停止",
+      "archStateDegraded": "降级"
     },
     "secrets": {
       "title": "密钥与凭据轮换",

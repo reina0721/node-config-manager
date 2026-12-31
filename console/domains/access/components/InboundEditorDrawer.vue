@@ -75,7 +75,7 @@ const createDefaultHost = ref(true)
 
 // Tab 2: Protocol
 const protocol = ref<Protocol>('vless')
-const flow = ref<string>('')
+const flow = ref<string>('none')
 const vlessEncryption = ref(false)
 const fallbackParent = ref('')
 
@@ -96,7 +96,7 @@ const tunDestinations = ref('0.0.0.0/0')
 // Tab 3: Transport
 const transport = ref<CatalogueTransport>('xhttp')
 const path = ref('')
-const xhttpMode = ref<string>('')
+const xhttpMode = ref<string>('auto')
 const udsSocket = ref('')
 
 // Tab 4: Security
@@ -258,7 +258,6 @@ const jsonSliceOptions = computed<DkSegmentOption[]>(() => [
 ])
 
 const xhttpModeOptions: DkSelectOption[] = [
-  { value: '', label: 'auto' },
   { value: 'auto', label: 'auto' },
   { value: 'stream-one', label: 'stream-one' },
   { value: 'stream-up', label: 'stream-up' },
@@ -266,7 +265,6 @@ const xhttpModeOptions: DkSelectOption[] = [
 ]
 
 const flowOptions: DkSelectOption[] = [
-  { value: '', label: 'none' },
   { value: 'none', label: 'none' },
   { value: 'vision', label: 'xtls-rprx-vision' },
 ]
@@ -451,8 +449,8 @@ function resetForm() {
     path.value = ib.path || ''
     udsSocket.value = ib.uds_socket ?? ''
     fallbackParent.value = ib.fallback_parent || ''
-    xhttpMode.value = ib.xhttp_mode || ''
-    flow.value = ib.flow || ''
+    xhttpMode.value = ib.xhttp_mode || 'auto'
+    flow.value = ib.flow || 'none'
     vlessEncryption.value = Boolean(ib.vless_encryption)
     realityTarget.value = ib.reality_target ?? ''
     realityServerNames.value = (ib.reality_server_names ?? []).join(', ')
@@ -496,8 +494,8 @@ function resetForm() {
   path.value = ''
   udsSocket.value = ''
   fallbackParent.value = ''
-  xhttpMode.value = ''
-  flow.value = ''
+  xhttpMode.value = 'auto'
+  flow.value = 'none'
   vlessEncryption.value = false
   realityTarget.value = props.overview.reality_domain ? `${props.overview.reality_domain}:443` : ''
   realityServerNames.value = props.overview.reality_domain || ''
@@ -559,7 +557,7 @@ function buildPayload(): Inbound {
     uds_socket: isSharedHttps.value && trimmedUds ? trimmedUds : null,
     fallback_parent: needsFallbackParent.value && fallbackParent.value ? fallbackParent.value : null,
     xhttp_mode: isXhttp.value && xhttpMode.value ? (xhttpMode.value as XhttpMode) : null,
-    flow: isVless.value && flow.value ? (flow.value as VlessFlow) : null,
+    flow: isVless.value && flow.value && flow.value !== 'none' ? (flow.value as VlessFlow) : null,
     vless_encryption: isVless.value ? vlessEncryption.value : null,
     reality_target: isReality.value && trimmedRealityTarget ? trimmedRealityTarget : null,
     reality_server_names: isReality.value && serverNames.length > 0 ? serverNames : null,
