@@ -1,4 +1,6 @@
-use crate::{catalogue::Catalogue, egress::Credential, policy::SafetyPolicy};
+use crate::{
+    catalogue::Catalogue, edge::EdgeConfig, egress::Credential, policy::SafetyPolicy,
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use nodectl_kernel::{DomainError, ErrorCode};
 use schemars::JsonSchema;
@@ -49,7 +51,204 @@ model!(Config {
     /// Optional operator-customizable safety policy overriding preset defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     policy: Option<SafetyPolicy>,
+    /// Optional declarative Nginx edge virtual hosts & routes (template v8+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edge: Option<EdgeConfig>,
+    /// Optional Xray runtime tuning overrides (log level, routing strategy, DNS, stats).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    xray: Option<XrayRuntimeConfig>,
 });
+
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum XrayLogLevel {
+    Debug,
+    Info,
+    #[default]
+    Warning,
+    Error,
+    None,
+}
+
+impl XrayLogLevel {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Info => "info",
+            Self::Warning => "warning",
+            Self::Error => "error",
+            Self::None => "none",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub enum XrayDomainStrategy {
+    AsIs,
+    #[default]
+    IPIfNonMatch,
+    IPOnDemand,
+}
+
+impl XrayDomainStrategy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AsIs => "AsIs",
+            Self::IPIfNonMatch => "IPIfNonMatch",
+            Self::IPOnDemand => "IPOnDemand",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum XrayDomainMatcher {
+    #[default]
+    Hybrid,
+    Linear,
+}
+
+impl XrayDomainMatcher {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hybrid => "hybrid",
+            Self::Linear => "linear",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+pub enum XrayDnsQueryStrategy {
+    #[default]
+    UseIP,
+    UseIPv4,
+    UseIPv6,
+    UseSystem,
+}
+
+impl XrayDnsQueryStrategy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::UseIP => "UseIP",
+            Self::UseIPv4 => "UseIPv4",
+            Self::UseIPv6 => "UseIPv6",
+            Self::UseSystem => "UseSystem",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct XrayDnsServer {
+    /// IP (`1.1.1.1`), DoH (`https://1.1.1.1/dns-query`), DoT (`tls://1.1.1.1`), or `"localhost"`.
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expect_ips: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_fallback: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct XrayDnsConfig {
+    pub enabled: bool,
+    #[serde(default)]
+    pub query_strategy: XrayDnsQueryStrategy,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_cache: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_fallback: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_fallback_if_match: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<XrayDnsServer>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hosts: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct XrayRuntimeConfig {
+    #[serde(default)]
+    pub log_level: XrayLogLevel,
+    #[serde(default)]
+    pub domain_strategy: XrayDomainStrategy,
+    #[serde(default)]
+    pub domain_matcher: XrayDomainMatcher,
+    #[serde(default = "default_true_bool")]
+    pub stats_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns: Option<XrayDnsConfig>,
+}
+
+impl Default for XrayRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            log_level: XrayLogLevel::default(),
+            domain_strategy: XrayDomainStrategy::default(),
+            domain_matcher: XrayDomainMatcher::default(),
+            stats_enabled: true,
+            dns: None,
+        }
+    }
+}
+
+pub fn validate_xray_runtime(c: &Config) -> Result<(), DomainError> {
+    let Some(xray) = &c.xray else {
+        return Ok(());
+    };
+    if let Some(dns) = &xray.dns {
+        if dns.servers.len() > 32 {
+            return Err(DomainError::validation("xray.dns.servers exceeds maximum of 32"));
+        }
+        if dns.hosts.len() > 128 {
+            return Err(DomainError::validation("xray.dns.hosts exceeds maximum of 128"));
+        }
+        if let Some(tag) = &dns.tag
+            && (tag.is_empty()
+                || tag.len() > 64
+                || !tag
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)))
+        {
+            return Err(DomainError::validation("invalid xray.dns.tag"));
+        }
+        for srv in &dns.servers {
+            let addr = srv.address.trim();
+            if addr.is_empty()
+                || addr.len() > 256
+                || addr.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(DomainError::validation("invalid xray.dns.server address"));
+            }
+            if srv.port == Some(0) {
+                return Err(DomainError::validation("xray.dns.server port must be nonzero"));
+            }
+        }
+        for (k, v) in &dns.hosts {
+            if k.trim().is_empty()
+                || k.len() > 256
+                || k.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+                || v.trim().is_empty()
+                || v.len() > 256
+                || v.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(DomainError::validation("invalid xray.dns.hosts entry"));
+            }
+        }
+    }
+    Ok(())
+}
 
 model!(AuthPortal {
     root_domain: String,
@@ -860,5 +1059,7 @@ pub fn validate_with_policy(
 
     crate::catalogue::validate_catalogue(c)?;
     crate::egress::validate_egress(c, s)?;
+    crate::edge::validate_edge(c, policy)?;
+    validate_xray_runtime(c)?;
     Ok(())
 }

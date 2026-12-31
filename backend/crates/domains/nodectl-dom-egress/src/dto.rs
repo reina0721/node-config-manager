@@ -39,3 +39,40 @@ pub struct OutboundProbeResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
 }
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum EgressProbeTarget {
+    /// `"direct"` | `"warp"` | `"cn-warp"`
+    Builtin { tag: String },
+    /// Custom upstream UUID in `config.management.upstreams`
+    Upstream { id: Uuid },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EgressProbeRequest {
+    pub target: EgressProbeTarget,
+    /// Optional probe host for built-in targets (allowlisted: `"1.1.1.1"`, `"www.gstatic.com"`, `"cp.cloudflare.com"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_host: Option<String>,
+    /// Optional probe port for built-in targets (`80` or `443`, default `443`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probe_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct EgressProbeResponse {
+    pub target_label: String,
+    pub protocol: String,
+    pub reachable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_latency_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    pub probed_at: u64,
+}

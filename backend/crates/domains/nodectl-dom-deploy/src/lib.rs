@@ -1384,6 +1384,8 @@ mod tests {
                 shared_console: seed.enable_shared_console,
                 preset: Some("test".into()),
                 policy: Some(SafetyPolicy::standard()),
+            edge: None,
+            xray: None,
             }
         }
     }
@@ -1675,6 +1677,8 @@ mod tests {
                 shared_console: seed.enable_shared_console,
                 preset: Some("fullstack".into()),
                 policy: Some(self.default_safety_policy()),
+            edge: None,
+            xray: None,
             }
         }
     }

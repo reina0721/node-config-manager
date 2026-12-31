@@ -301,8 +301,11 @@ impl Assembly {
 
         #[cfg(feature = "dom-web-services")]
         {
-            let dom = nodectl_dom_web_services::WebServicesDomain::new();
-            collector.register(&dom);
+            let dom = Arc::new(nodectl_dom_web_services::WebServicesDomain::new());
+            collector.register(dom.as_ref());
+            http_contributors.push(Arc::new(
+                nodectl_dom_web_services::WebServicesHttpContributor::new(dom),
+            ));
         }
 
         #[cfg(feature = "dom-share")]

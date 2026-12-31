@@ -7,7 +7,8 @@ pub mod dto;
 pub mod http;
 
 pub use dto::{
-    OutboundProbeResult, OutboundTestRequest, RoutingMatchRequest, RoutingMatchResponse,
+    EgressProbeRequest, EgressProbeResponse, EgressProbeTarget, OutboundProbeResult,
+    OutboundTestRequest, RoutingMatchRequest, RoutingMatchResponse,
 };
 pub use http::{EgressApiDoc, EgressHttpContributor};
 
@@ -20,12 +21,26 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EgressDomain;
+#[derive(Clone, Debug)]
+pub struct EgressDomain {
+    probe_semaphore: Arc<tokio::sync::Semaphore>,
+}
+
+impl Default for EgressDomain {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl EgressDomain {
-    pub const fn new() -> Self {
-        Self
+    pub fn new() -> Self {
+        Self {
+            probe_semaphore: Arc::new(tokio::sync::Semaphore::new(8)),
+        }
+    }
+
+    pub fn probe_semaphore(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.probe_semaphore
     }
 
     pub fn needs_ingress(config: &Config) -> bool {
@@ -113,11 +128,11 @@ impl DomainModule for EgressDomain {
     }
 
     fn render(&self) -> Option<Arc<dyn RenderContributor>> {
-        Some(Arc::new(*self))
+        Some(Arc::new(self.clone()))
     }
 
     fn health(&self) -> Option<Arc<dyn HealthContributor>> {
-        Some(Arc::new(*self))
+        Some(Arc::new(self.clone()))
     }
 }
 

@@ -1356,6 +1356,8 @@ mod tests {
             shared_console: true,
             preset: Some("generic".into()),
             policy: None,
+            edge: None,
+            xray: None,
         };
         let secrets = Secrets {
             xhttp_uuid: uuid::Uuid::new_v4().to_string(),

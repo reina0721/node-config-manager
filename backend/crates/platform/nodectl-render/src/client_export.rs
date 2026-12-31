@@ -932,6 +932,8 @@ mod tests {
             shared_console: true,
             preset: Some("dmit".into()),
             policy: None,
+            edge: None,
+            xray: None,
         };
         let pair = |seed: u8| EncryptionPair {
             decryption: format!(

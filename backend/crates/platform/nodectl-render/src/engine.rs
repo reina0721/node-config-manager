@@ -9,18 +9,22 @@ pub use nodectl_sys_store::{
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
-pub const TEMPLATE_VERSION: &str = "7";
+pub const TEMPLATE_VERSION: &str = "8";
 
 pub fn trusted_transport_origin(template_version: &str) -> bool {
-    matches!(template_version, "5" | "6" | "7")
+    matches!(template_version, "5" | "6" | "7" | "8")
 }
 
 pub fn xray_stats_enabled(template_version: &str) -> bool {
-    matches!(template_version, "6" | "7")
+    matches!(template_version, "6" | "7" | "8")
 }
 
 pub fn unified_inbounds_enabled(template_version: &str) -> bool {
-    template_version == "7"
+    matches!(template_version, "7" | "8")
+}
+
+pub fn edge_sites_enabled(template_version: &str) -> bool {
+    template_version == "8"
 }
 
 pub fn render_template(source: &str, vars: &BTreeMap<&str, String>) -> Result<String, DomainError> {
@@ -202,6 +206,86 @@ pub fn render_xray(
     };
     for contributor in contributors {
         contributor.contribute_xray(&ctx, &mut rendered)?;
+    }
+
+    if edge_sites_enabled(template_version)
+        && let Some(xray_cfg) = &c.xray
+    {
+        rendered["log"]["loglevel"] = json!(xray_cfg.log_level.as_str());
+        if !xray_cfg.stats_enabled
+            && let Some(obj) = rendered.as_object_mut()
+        {
+            obj.remove("stats");
+            obj.remove("api");
+            obj.remove("policy");
+        }
+        if rendered["routing"].is_object() {
+            rendered["routing"]["domainStrategy"] = json!(xray_cfg.domain_strategy.as_str());
+            rendered["routing"]["domainMatcher"] = json!(xray_cfg.domain_matcher.as_str());
+        } else if xray_cfg.domain_strategy != Default::default()
+            || xray_cfg.domain_matcher != Default::default()
+        {
+            rendered["routing"] = json!({
+                "domainStrategy": xray_cfg.domain_strategy.as_str(),
+                "domainMatcher": xray_cfg.domain_matcher.as_str(),
+                "rules": []
+            });
+        }
+        if let Some(dns) = &xray_cfg.dns
+            && dns.enabled
+        {
+            let mut dns_obj = serde_json::Map::new();
+            dns_obj.insert(
+                "queryStrategy".into(),
+                json!(dns.query_strategy.as_str()),
+            );
+            if dns.disable_cache {
+                dns_obj.insert("disableCache".into(), json!(true));
+            }
+            if dns.disable_fallback {
+                dns_obj.insert("disableFallback".into(), json!(true));
+            }
+            if dns.disable_fallback_if_match {
+                dns_obj.insert("disableFallbackIfMatch".into(), json!(true));
+            }
+            if let Some(tag) = &dns.tag {
+                dns_obj.insert("tag".into(), json!(tag));
+            }
+            if !dns.hosts.is_empty() {
+                dns_obj.insert("hosts".into(), json!(dns.hosts));
+            }
+            let servers: Vec<Value> = dns
+                .servers
+                .iter()
+                .map(|srv| {
+                    if srv.port.is_none()
+                        && srv.domains.is_empty()
+                        && srv.expect_ips.is_empty()
+                        && !srv.skip_fallback
+                    {
+                        json!(srv.address)
+                    } else {
+                        let mut s_obj = serde_json::Map::new();
+                        s_obj.insert("address".into(), json!(srv.address));
+                        if let Some(port) = srv.port {
+                            s_obj.insert("port".into(), json!(port));
+                        }
+                        if !srv.domains.is_empty() {
+                            s_obj.insert("domains".into(), json!(srv.domains));
+                        }
+                        if !srv.expect_ips.is_empty() {
+                            s_obj.insert("expectIPs".into(), json!(srv.expect_ips));
+                        }
+                        if srv.skip_fallback {
+                            s_obj.insert("skipFallback".into(), json!(true));
+                        }
+                        Value::Object(s_obj)
+                    }
+                })
+                .collect();
+            dns_obj.insert("servers".into(), Value::Array(servers));
+            rendered["dns"] = Value::Object(dns_obj);
+        }
     }
 
     Ok(rendered)
@@ -1056,8 +1140,23 @@ pub fn render_files(
         ),
     ]);
 
+    if edge_sites_enabled(template_version) {
+        let mut edge_fragments = NginxFragments::default();
+        for contributor in contributors {
+            contributor.contribute_nginx(&ctx, &mut edge_fragments)?;
+        }
+        files.insert(
+            "nginx.conf".into(),
+            crate::edge_compile::compile_nginx_from_edge(c, &edge_fragments).into_bytes(),
+        );
+    } else {
+        files.insert(
+            "nginx.conf".into(),
+            render_template(include_str!("../templates/nginx.conf.tpl"), &vars)?.into_bytes(),
+        );
+    }
+
     for (name, tpl) in [
-        ("nginx.conf", include_str!("../templates/nginx.conf.tpl")),
         (
             "systemd/xray.service",
             include_str!("../templates/xray.v4.service.tpl"),
@@ -1164,6 +1263,8 @@ mod tests {
             shared_console: false,
             preset: None,
             policy: None,
+            edge: None,
+            xray: None,
         }
     }
 
@@ -1221,16 +1322,21 @@ mod tests {
 
     #[test]
     fn template_v5_vs_v6_xray_stats_and_sniffing_parity() {
-        assert_eq!(TEMPLATE_VERSION, "7");
+        assert_eq!(TEMPLATE_VERSION, "8");
         assert!(trusted_transport_origin("5"));
         assert!(trusted_transport_origin("6"));
         assert!(trusted_transport_origin("7"));
+        assert!(trusted_transport_origin("8"));
         assert!(!trusted_transport_origin("4"));
         assert!(!xray_stats_enabled("5"));
         assert!(xray_stats_enabled("6"));
         assert!(xray_stats_enabled("7"));
+        assert!(xray_stats_enabled("8"));
         assert!(!unified_inbounds_enabled("6"));
         assert!(unified_inbounds_enabled("7"));
+        assert!(unified_inbounds_enabled("8"));
+        assert!(!edge_sites_enabled("7"));
+        assert!(edge_sites_enabled("8"));
 
         let cfg = sample_generic_config();
         let secrets = Secrets {

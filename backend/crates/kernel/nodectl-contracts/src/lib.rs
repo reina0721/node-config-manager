@@ -9,6 +9,7 @@ pub mod api_dto;
 pub mod auth;
 pub mod catalogue;
 pub mod config;
+pub mod edge;
 pub mod egress;
 pub mod lifecycle;
 pub mod policy;

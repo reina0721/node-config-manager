@@ -2328,6 +2328,8 @@ mod tests {
             management: None,
             preset: None,
             policy: None,
+            edge: None,
+            xray: None,
         }
     }
 
