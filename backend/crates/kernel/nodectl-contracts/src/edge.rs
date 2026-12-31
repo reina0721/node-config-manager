@@ -1,6 +1,7 @@
 use crate::{
     catalogue::{Listener, adapt_legacy_v1_to_catalogue},
     config::{self, Config, WebServices},
+    egress,
     policy::SafetyPolicy,
 };
 use nodectl_kernel::{DomainError, ErrorCode};
@@ -13,6 +14,8 @@ use uuid::Uuid;
 pub const EDGE_MAX_SITES: usize = 32;
 pub const EDGE_MAX_LOCATIONS_PER_SITE: usize = 64;
 pub const EDGE_MAX_HOSTNAMES_PER_SITE: usize = 32;
+pub const EDGE_MAX_CUSTOM_HEADERS_PER_LOCATION: usize = 16;
+pub const EDGE_MAX_IP_RULES_PER_LOCATION: usize = 32;
 pub const ALLOWED_STATIC_ROOT_PREFIX: &str = "/var/www/";
 pub const WEB_SERVICES_PUBLIC_ROOT: &str = "/var/www/nodectl-services";
 
@@ -116,6 +119,28 @@ pub enum LoopbackProxyProfile {
     Openlist,
 }
 
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum LoopbackProxyProtocol {
+    #[default]
+    Http,
+    Https,
+    Grpc,
+}
+
+const fn is_default_proxy_protocol(protocol: &LoopbackProxyProtocol) -> bool {
+    matches!(protocol, LoopbackProxyProtocol::Http)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeResponseHeader {
+    pub name: String,
+    pub value: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, ToSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum EdgeBackend {
@@ -138,9 +163,11 @@ pub enum EdgeBackend {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         disable_gzip: bool,
     },
-    /// Reverse-proxies strictly to `http://127.0.0.1:<upstream_port>` (zero external SSRF hosts).
+    /// Reverse-proxies strictly to `127.0.0.1:<upstream_port>` (zero external SSRF hosts).
     LoopbackProxy {
         upstream_port: u16,
+        #[serde(default, skip_serializing_if = "is_default_proxy_protocol")]
+        protocol: LoopbackProxyProtocol,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         strip_prefix: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -184,6 +211,14 @@ pub struct EdgeLocation {
     /// Normalized absolute URL path starting with `/` (e.g. `/`, `/app/`, `/api/health`).
     pub path: String,
     pub backend: EdgeBackend,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_headers: Vec<EdgeResponseHeader>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ip_allow: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ip_deny: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gzip_override: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -358,6 +393,10 @@ pub fn synthesize_default_edge(c: &Config) -> EdgeConfig {
                 max_ranges: None,
                 disable_gzip: false,
             },
+            custom_headers: vec![],
+            ip_allow: vec![],
+            ip_deny: vec![],
+            gzip_override: None,
         }],
     });
 
@@ -389,6 +428,10 @@ pub fn synthesize_default_edge(c: &Config) -> EdgeConfig {
                 max_ranges: None,
                 disable_gzip: false,
             },
+            custom_headers: vec![],
+            ip_allow: vec![],
+            ip_deny: vec![],
+            gzip_override: None,
         });
         primary_locations.push(EdgeLocation {
             id: seed_edge_location_uuid("netlab-css"),
@@ -405,6 +448,10 @@ pub fn synthesize_default_edge(c: &Config) -> EdgeConfig {
                 max_ranges: None,
                 disable_gzip: false,
             },
+            custom_headers: vec![],
+            ip_allow: vec![],
+            ip_deny: vec![],
+            gzip_override: None,
         });
         primary_locations.push(EdgeLocation {
             id: seed_edge_location_uuid("librespeed-page"),
@@ -421,6 +468,10 @@ pub fn synthesize_default_edge(c: &Config) -> EdgeConfig {
                 max_ranges: None,
                 disable_gzip: false,
             },
+            custom_headers: vec![],
+            ip_allow: vec![],
+            ip_deny: vec![],
+            gzip_override: None,
         });
         primary_locations.push(EdgeLocation {
             id: seed_edge_location_uuid("librespeed-js"),
@@ -437,6 +488,10 @@ pub fn synthesize_default_edge(c: &Config) -> EdgeConfig {
                 max_ranges: None,
                 disable_gzip: false,
             },
+            custom_headers: vec![],
+            ip_allow: vec![],
+            ip_deny: vec![],
+            gzip_override: None,
         });
         primary_locations.push(EdgeLocation {
             id: seed_edge_location_uuid("librespeed-proxy"),
@@ -445,6 +500,7 @@ pub fn synthesize_default_edge(c: &Config) -> EdgeConfig {
             path: "/librespeed/".into(),
             backend: EdgeBackend::LoopbackProxy {
                 upstream_port: web.librespeed_port,
+                protocol: LoopbackProxyProtocol::Http,
                 strip_prefix: false,
                 websocket: false,
                 streaming: true,
@@ -452,6 +508,10 @@ pub fn synthesize_default_edge(c: &Config) -> EdgeConfig {
                 read_timeout_secs: Some(60),
                 profile: LoopbackProxyProfile::Librespeed,
             },
+            custom_headers: vec![],
+            ip_allow: vec![],
+            ip_deny: vec![],
+            gzip_override: None,
         });
         primary_locations.push(EdgeLocation {
             id: seed_edge_location_uuid("netlab-testbin"),
@@ -468,6 +528,10 @@ pub fn synthesize_default_edge(c: &Config) -> EdgeConfig {
                 max_ranges: Some(1),
                 disable_gzip: true,
             },
+            custom_headers: vec![],
+            ip_allow: vec![],
+            ip_deny: vec![],
+            gzip_override: None,
         });
     }
     primary_locations.push(EdgeLocation {
@@ -485,6 +549,10 @@ pub fn synthesize_default_edge(c: &Config) -> EdgeConfig {
             max_ranges: None,
             disable_gzip: false,
         },
+        custom_headers: vec![],
+        ip_allow: vec![],
+        ip_deny: vec![],
+        gzip_override: None,
     });
 
     sites.push(EdgeSite {
@@ -523,6 +591,7 @@ pub fn synthesize_default_edge(c: &Config) -> EdgeConfig {
                 path: "/".into(),
                 backend: EdgeBackend::LoopbackProxy {
                     upstream_port: web.openlist_port,
+                    protocol: LoopbackProxyProtocol::Http,
                     strip_prefix: false,
                     websocket: false,
                     streaming: true,
@@ -530,6 +599,10 @@ pub fn synthesize_default_edge(c: &Config) -> EdgeConfig {
                     read_timeout_secs: Some(3600),
                     profile: LoopbackProxyProfile::Openlist,
                 },
+                custom_headers: vec![],
+                ip_allow: vec![],
+                ip_deny: vec![],
+                gzip_override: None,
             }],
         });
     }
@@ -678,10 +751,15 @@ fn summarize_backend(backend: &EdgeBackend) -> String {
         },
         EdgeBackend::LoopbackProxy {
             upstream_port,
+            protocol,
             profile,
             ..
         } => match profile {
-            LoopbackProxyProfile::Standard => format!("127.0.0.1:{upstream_port}"),
+            LoopbackProxyProfile::Standard => match protocol {
+                LoopbackProxyProtocol::Http => format!("127.0.0.1:{upstream_port}"),
+                LoopbackProxyProtocol::Https => format!("https://127.0.0.1:{upstream_port}"),
+                LoopbackProxyProtocol::Grpc => format!("grpc://127.0.0.1:{upstream_port}"),
+            },
             LoopbackProxyProfile::Librespeed => {
                 format!("127.0.0.1:{upstream_port} (librespeed)")
             }
@@ -1076,6 +1154,24 @@ fn is_safe_status_body(body: &str) -> bool {
         && !body.bytes().any(|b| b"'\";{}$\\".contains(&b))
 }
 
+fn is_safe_response_header_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            "host" | "connection" | "transfer-encoding" | "content-length"
+        )
+}
+
+fn is_safe_response_header_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value
+            .bytes()
+            .all(|b| (0x20..=0x7e).contains(&b) && !b";{}\r\n$'\"\\".contains(&b))
+}
+
 /// Validate `Config.edge` using the active `SafetyPolicy`.
 pub fn validate_edge(c: &Config, policy: &SafetyPolicy) -> Result<(), DomainError> {
     let Some(edge) = &c.edge else {
@@ -1172,6 +1268,49 @@ pub fn validate_edge(c: &Config, policy: &SafetyPolicy) -> Result<(), DomainErro
                     loc.path
                 )));
             }
+            if loc.custom_headers.len() > EDGE_MAX_CUSTOM_HEADERS_PER_LOCATION {
+                return Err(DomainError::validation(format!(
+                    "edge location custom_headers exceed maximum limit ({EDGE_MAX_CUSTOM_HEADERS_PER_LOCATION})"
+                )));
+            }
+            for hdr in &loc.custom_headers {
+                if !is_safe_response_header_name(&hdr.name) {
+                    return Err(DomainError::validation(format!(
+                        "unsafe edge location response header name: {}",
+                        hdr.name
+                    )));
+                }
+                if !is_safe_response_header_value(&hdr.value) {
+                    return Err(DomainError::validation(format!(
+                        "unsafe edge location response header value for {}",
+                        hdr.name
+                    )));
+                }
+            }
+            if loc.ip_allow.len() > EDGE_MAX_IP_RULES_PER_LOCATION {
+                return Err(DomainError::validation(format!(
+                    "edge location ip_allow exceeds maximum limit ({EDGE_MAX_IP_RULES_PER_LOCATION})"
+                )));
+            }
+            for cidr in &loc.ip_allow {
+                if egress::read_cidr(cidr).is_none() {
+                    return Err(DomainError::validation(format!(
+                        "invalid edge location ip_allow CIDR: {cidr}"
+                    )));
+                }
+            }
+            if loc.ip_deny.len() > EDGE_MAX_IP_RULES_PER_LOCATION {
+                return Err(DomainError::validation(format!(
+                    "edge location ip_deny exceeds maximum limit ({EDGE_MAX_IP_RULES_PER_LOCATION})"
+                )));
+            }
+            for entry in &loc.ip_deny {
+                if entry != "all" && egress::read_cidr(entry).is_none() {
+                    return Err(DomainError::validation(format!(
+                        "invalid edge location ip_deny entry: {entry}"
+                    )));
+                }
+            }
 
             match &loc.backend {
                 EdgeBackend::StaticDir {
@@ -1244,10 +1383,18 @@ pub fn validate_edge(c: &Config, policy: &SafetyPolicy) -> Result<(), DomainErro
                 }
                 EdgeBackend::LoopbackProxy {
                     upstream_port,
+                    protocol,
                     read_timeout_secs,
                     profile,
                     ..
                 } => {
+                    if *profile != LoopbackProxyProfile::Standard
+                        && *protocol != LoopbackProxyProtocol::Http
+                    {
+                        return Err(DomainError::validation(
+                            "loopback_proxy protocol override is only supported on standard profile",
+                        ));
+                    }
                     if *profile == LoopbackProxyProfile::Openlist
                         && loc.match_kind == EdgeMatchKind::Exact
                     {
@@ -1479,6 +1626,10 @@ mod tests {
                         max_ranges: None,
                         disable_gzip: false,
                     },
+                    custom_headers: vec![],
+                    ip_allow: vec![],
+                    ip_deny: vec![],
+                    gzip_override: None,
                 },
             }],
         )
@@ -1509,6 +1660,10 @@ mod tests {
                         max_ranges: None,
                         disable_gzip: false,
                     },
+                    custom_headers: vec![],
+                    ip_allow: vec![],
+                    ip_deny: vec![],
+                    gzip_override: None,
                 },
             }],
         )
@@ -1528,6 +1683,7 @@ mod tests {
                     path: "/admin-proxy/".into(),
                     backend: EdgeBackend::LoopbackProxy {
                         upstream_port: 9080,
+                        protocol: LoopbackProxyProtocol::Http,
                         strip_prefix: false,
                         websocket: false,
                         streaming: false,
@@ -1535,6 +1691,10 @@ mod tests {
                         read_timeout_secs: None,
                         profile: LoopbackProxyProfile::Standard,
                     },
+                    custom_headers: vec![],
+                    ip_allow: vec![],
+                    ip_deny: vec![],
+                    gzip_override: None,
                 },
             }],
         )
@@ -1560,6 +1720,10 @@ mod tests {
                         body: None,
                         content_type: None,
                     },
+                    custom_headers: vec![],
+                    ip_allow: vec![],
+                    ip_deny: vec![],
+                    gzip_override: None,
                 },
             }],
         )
@@ -1582,6 +1746,10 @@ mod tests {
                         body: None,
                         content_type: None,
                     },
+                    custom_headers: vec![],
+                    ip_allow: vec![],
+                    ip_deny: vec![],
+                    gzip_override: None,
                 },
             }],
         )
@@ -1610,6 +1778,10 @@ mod tests {
                         body: None,
                         content_type: None,
                     },
+                    custom_headers: vec![],
+                    ip_allow: vec![],
+                    ip_deny: vec![],
+                    gzip_override: None,
                 },
             }],
         )
@@ -1621,5 +1793,229 @@ mod tests {
                 && c.detail_code == "edge.conflict.shared_inbound_collision"
         }));
         assert!(validate_edge_config(&bad_ib).is_err());
+    }
+
+    #[test]
+    fn validates_custom_headers_ip_rules_gzip_and_proxy_protocol_with_negative_controls() {
+        let mut cfg = sample_cfg(false);
+        materialize_legacy_v1_into_edge(&mut cfg);
+        let primary_id = seed_edge_site_uuid("primary");
+
+        // Valid location with all typed controls
+        let mut good = cfg.clone();
+        apply_edge_edits(
+            &mut good,
+            &[EdgeEdit::UpsertLocation {
+                site_id: primary_id,
+                location: EdgeLocation {
+                    id: Uuid::new_v4(),
+                    enabled: true,
+                    match_kind: EdgeMatchKind::PrefixPriority,
+                    path: "/grpc-api/".into(),
+                    backend: EdgeBackend::LoopbackProxy {
+                        upstream_port: 18080,
+                        protocol: LoopbackProxyProtocol::Grpc,
+                        strip_prefix: false,
+                        websocket: false,
+                        streaming: false,
+                        max_body_mib: Some(16),
+                        read_timeout_secs: Some(30),
+                        profile: LoopbackProxyProfile::Standard,
+                    },
+                    custom_headers: vec![
+                        EdgeResponseHeader {
+                            name: "X-Frame-Options".into(),
+                            value: "DENY".into(),
+                        },
+                        EdgeResponseHeader {
+                            name: "X-Robots-Tag".into(),
+                            value: "noindex, nofollow".into(),
+                        },
+                    ],
+                    ip_allow: vec!["10.0.0.0/8".into(), "2001:db8::/32".into()],
+                    ip_deny: vec!["198.51.100.1".into(), "all".into()],
+                    gzip_override: Some(false),
+                },
+            }],
+        )
+        .unwrap();
+        validate_edge_config(&good).expect("valid typed location controls must pass");
+
+        // Negative controls: forbidden header names
+        for bad_name in [
+            "",
+            "Host",
+            "host",
+            "Connection",
+            "Transfer-Encoding",
+            "Content-Length",
+            "X_Underscore",
+            "X;Inject",
+            "X Space",
+        ] {
+            let mut bad = cfg.clone();
+            apply_edge_edits(
+                &mut bad,
+                &[EdgeEdit::UpsertLocation {
+                    site_id: primary_id,
+                    location: EdgeLocation {
+                        id: Uuid::new_v4(),
+                        enabled: true,
+                        match_kind: EdgeMatchKind::Exact,
+                        path: "/hdr-name-test".into(),
+                        backend: EdgeBackend::Status {
+                            code: 204,
+                            body: None,
+                            content_type: None,
+                        },
+                        custom_headers: vec![EdgeResponseHeader {
+                            name: bad_name.into(),
+                            value: "ok".into(),
+                        }],
+                        ip_allow: vec![],
+                        ip_deny: vec![],
+                        gzip_override: None,
+                    },
+                }],
+            )
+            .unwrap();
+            assert!(
+                validate_edge_config(&bad).is_err(),
+                "must reject header name `{bad_name}`"
+            );
+        }
+
+        // Negative controls: header value injection vectors
+        for bad_val in [
+            "",
+            "ok; return 200",
+            "val $remote_addr",
+            "line1\nline2",
+            "line1\rline2",
+            "quoted \"val\"",
+            "single 'val'",
+            "brace { }",
+            "escape \\n",
+        ] {
+            let mut bad = cfg.clone();
+            apply_edge_edits(
+                &mut bad,
+                &[EdgeEdit::UpsertLocation {
+                    site_id: primary_id,
+                    location: EdgeLocation {
+                        id: Uuid::new_v4(),
+                        enabled: true,
+                        match_kind: EdgeMatchKind::Exact,
+                        path: "/hdr-val-test".into(),
+                        backend: EdgeBackend::Status {
+                            code: 204,
+                            body: None,
+                            content_type: None,
+                        },
+                        custom_headers: vec![EdgeResponseHeader {
+                            name: "X-Custom".into(),
+                            value: bad_val.into(),
+                        }],
+                        ip_allow: vec![],
+                        ip_deny: vec![],
+                        gzip_override: None,
+                    },
+                }],
+            )
+            .unwrap();
+            assert!(
+                validate_edge_config(&bad).is_err(),
+                "must reject header value `{bad_val:?}`"
+            );
+        }
+
+        // Negative controls: invalid CIDRs in ip_allow and ip_deny
+        for bad_allow in ["all", "999.0.0.1/24", "10.0.0.0/33", "10.0.0.1; deny all"] {
+            let mut bad = cfg.clone();
+            apply_edge_edits(
+                &mut bad,
+                &[EdgeEdit::UpsertLocation {
+                    site_id: primary_id,
+                    location: EdgeLocation {
+                        id: Uuid::new_v4(),
+                        enabled: true,
+                        match_kind: EdgeMatchKind::Exact,
+                        path: "/allow-test".into(),
+                        backend: EdgeBackend::Status {
+                            code: 204,
+                            body: None,
+                            content_type: None,
+                        },
+                        custom_headers: vec![],
+                        ip_allow: vec![bad_allow.into()],
+                        ip_deny: vec![],
+                        gzip_override: None,
+                    },
+                }],
+            )
+            .unwrap();
+            assert!(
+                validate_edge_config(&bad).is_err(),
+                "must reject ip_allow `{bad_allow}`"
+            );
+        }
+
+        for bad_deny in ["ALL", "not-an-ip", "2001:db8::/129", "all; return 200"] {
+            let mut bad = cfg.clone();
+            apply_edge_edits(
+                &mut bad,
+                &[EdgeEdit::UpsertLocation {
+                    site_id: primary_id,
+                    location: EdgeLocation {
+                        id: Uuid::new_v4(),
+                        enabled: true,
+                        match_kind: EdgeMatchKind::Exact,
+                        path: "/deny-test".into(),
+                        backend: EdgeBackend::Status {
+                            code: 204,
+                            body: None,
+                            content_type: None,
+                        },
+                        custom_headers: vec![],
+                        ip_allow: vec![],
+                        ip_deny: vec![bad_deny.into()],
+                        gzip_override: None,
+                    },
+                }],
+            )
+            .unwrap();
+            assert!(
+                validate_edge_config(&bad).is_err(),
+                "must reject ip_deny `{bad_deny}`"
+            );
+        }
+
+        // Backward compatibility: default fields are omitted on serialization
+        let loc_json = serde_json::to_value(EdgeLocation {
+            id: Uuid::new_v4(),
+            enabled: true,
+            match_kind: EdgeMatchKind::PrefixPriority,
+            path: "/app/".into(),
+            backend: EdgeBackend::LoopbackProxy {
+                upstream_port: 18080,
+                protocol: LoopbackProxyProtocol::Http,
+                strip_prefix: false,
+                websocket: false,
+                streaming: false,
+                max_body_mib: None,
+                read_timeout_secs: None,
+                profile: LoopbackProxyProfile::Standard,
+            },
+            custom_headers: vec![],
+            ip_allow: vec![],
+            ip_deny: vec![],
+            gzip_override: None,
+        })
+        .unwrap();
+        assert!(loc_json.get("custom_headers").is_none());
+        assert!(loc_json.get("ip_allow").is_none());
+        assert!(loc_json.get("ip_deny").is_none());
+        assert!(loc_json.get("gzip_override").is_none());
+        assert!(loc_json["backend"].get("protocol").is_none());
     }
 }

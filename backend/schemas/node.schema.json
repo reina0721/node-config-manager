@@ -357,7 +357,7 @@
           "additionalProperties": false
         },
         {
-          "description": "Reverse-proxies strictly to `http://127.0.0.1:<upstream_port>` (zero external SSRF hosts).",
+          "description": "Reverse-proxies strictly to `127.0.0.1:<upstream_port>` (zero external SSRF hosts).",
           "type": "object",
           "required": [
             "kind",
@@ -386,6 +386,9 @@
                   "$ref": "#/definitions/LoopbackProxyProfile"
                 }
               ]
+            },
+            "protocol": {
+              "$ref": "#/definitions/LoopbackProxyProtocol"
             },
             "read_timeout_secs": {
               "description": "Clamped to `5..=3600` seconds.",
@@ -533,11 +536,35 @@
         "backend": {
           "$ref": "#/definitions/EdgeBackend"
         },
+        "custom_headers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/EdgeResponseHeader"
+          }
+        },
         "enabled": {
           "type": "boolean"
         },
+        "gzip_override": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
+        },
+        "ip_allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ip_deny": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "match_kind": {
           "$ref": "#/definitions/EdgeMatchKind"
@@ -598,6 +625,22 @@
           ]
         }
       ]
+    },
+    "EdgeResponseHeader": {
+      "type": "object",
+      "required": [
+        "name",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
     },
     "EdgeSite": {
       "type": "object",
@@ -1198,6 +1241,14 @@
             "openlist"
           ]
         }
+      ]
+    },
+    "LoopbackProxyProtocol": {
+      "type": "string",
+      "enum": [
+        "http",
+        "https",
+        "grpc"
       ]
     },
     "Network": {

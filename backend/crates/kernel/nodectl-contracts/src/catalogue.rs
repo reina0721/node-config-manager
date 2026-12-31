@@ -1332,10 +1332,10 @@ impl CatalogueEdit {
             id: Option<Uuid>,
             value: Option<T>,
         ) -> Result<(Uuid, bool), DomainError> {
-            if let Some(id) = id
-                && !rows.contains_key(&id)
+            if let Some(uid) = id
+                && uid.is_nil()
             {
-                return Err(DomainError::new(ErrorCode::NotFound, "resource not found"));
+                return Err(DomainError::validation("nil resource id is not permitted"));
             }
             if let Some(value) = value {
                 let id = id.unwrap_or_else(Uuid::new_v4);
@@ -1343,7 +1343,9 @@ impl CatalogueEdit {
                 Ok((id, false))
             } else {
                 let id = id.ok_or_else(|| DomainError::new(ErrorCode::NotFound, "missing id"))?;
-                rows.remove(&id);
+                if rows.remove(&id).is_none() {
+                    return Err(DomainError::new(ErrorCode::NotFound, "resource not found"));
+                }
                 Ok((id, true))
             }
         }
@@ -3534,5 +3536,130 @@ mod tests {
         // Non-base64 password rejected for SS-2022
         wrong_len.password = Some("not-valid-base64!!!".into());
         assert!(wrong_len.validate().is_err());
+    }
+
+    #[test]
+    fn atomic_single_batch_upserts_inbound_and_host_with_client_uuid() {
+        let mut cfg = sample_cfg();
+        let mut secrets = sample_secrets();
+        let new_inbound_id = Uuid::new_v4();
+
+        let new_inbound = Inbound {
+            remark: "custom-vless-grpc".into(),
+            protocol: Protocol::Vless,
+            path: String::new(),
+            port: 10443,
+            enabled: true,
+            transport: Some(Transport::Grpc),
+            security: Some(Security::Tls),
+            listener: Some(Listener::Dedicated),
+            xhttp_mode: None,
+            flow: None,
+            vless_encryption: None,
+            fallback_parent: None,
+            expires: None,
+            tunnel: None,
+            tun: None,
+            sniffing: None,
+            tag: None,
+            uds_socket: None,
+            reality_server_names: None,
+            reality_target: None,
+            xver: None,
+            listen: None,
+            sniffing_override: None,
+            route_only: None,
+            stream_extra: None,
+        };
+        let new_host = Host {
+            remark: "custom-vless-grpc-host".into(),
+            description: String::new(),
+            node: LOCAL_NODE_ID.into(),
+            inbound: new_inbound_id.to_string(),
+            addresses: vec!["speedtest.example.com".into()],
+            port: 10443,
+            tags: vec![],
+            enabled: true,
+            sni: "speedtest.example.com".into(),
+            alpn: vec!["h2".into()],
+            host_header: String::new(),
+            path: "grpc-service".into(),
+            fingerprint: "chrome".into(),
+            order: 50,
+            mihomo_ip_version: IpVersion::Dual,
+            mihomo_udp: true,
+            formats: default_host_formats(),
+            security: HostSecurity::Same,
+            weight: 1,
+            xhttp_mode: None,
+            reality_spider_x: None,
+            reality_public_key: None,
+            reality_short_id: None,
+            pinned_peer_cert_sha256: None,
+            mux_enabled: None,
+            hidden: false,
+            remark_template: None,
+            xhttp_extra: None,
+            ech_config_list: None,
+        };
+
+        let batch = vec![
+            CatalogueEdit::Inbound {
+                id: Some(new_inbound_id),
+                value: Some(new_inbound.clone()),
+                secrets: None,
+            },
+            CatalogueEdit::Host {
+                id: None,
+                value: Some(new_host),
+            },
+        ];
+
+        let mut applied_ids = Vec::new();
+        for edit in batch {
+            let (kind, uid, deleted, _) = edit
+                .apply_returning_id(&mut cfg, &mut secrets)
+                .expect("atomic upsert batch must apply cleanly");
+            assert!(!deleted);
+            applied_ids.push((kind, uid));
+        }
+
+        assert_eq!(applied_ids[0], ("inbound".to_owned(), new_inbound_id));
+        assert_eq!(applied_ids[1].0, "host");
+        let host_id = applied_ids[1].1;
+        assert!(!host_id.is_nil());
+        assert_eq!(
+            cfg.management.as_ref().unwrap().hosts[&host_id].inbound,
+            new_inbound_id.to_string()
+        );
+        validate_catalogue(&cfg).expect("atomic inbound + host batch must validate");
+
+        // Negative control 1: deleting a non-existent UUID still returns 404 NotFound.
+        let del_err = CatalogueEdit::Inbound {
+            id: Some(Uuid::new_v4()),
+            value: None,
+            secrets: None,
+        }
+        .apply_returning_id(&mut cfg, &mut secrets)
+        .unwrap_err();
+        assert_eq!(del_err.code, ErrorCode::NotFound);
+
+        // Negative control 2: nil UUID is still rejected on upsert and delete.
+        let nil_upsert_err = CatalogueEdit::Inbound {
+            id: Some(Uuid::nil()),
+            value: Some(new_inbound),
+            secrets: None,
+        }
+        .apply_returning_id(&mut cfg, &mut secrets)
+        .unwrap_err();
+        assert_eq!(nil_upsert_err.code, ErrorCode::ValidationFailed);
+
+        let nil_del_err = CatalogueEdit::Host {
+            id: Some(Uuid::nil()),
+            value: None,
+        }
+        .apply_returning_id(&mut cfg, &mut secrets)
+        .unwrap_err();
+        assert_eq!(nil_del_err.code, ErrorCode::ValidationFailed);
     }
 }
