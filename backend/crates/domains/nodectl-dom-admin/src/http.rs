@@ -35,6 +35,7 @@ use nodectl_contracts::{
     ports::{
         DiagnosticBundleReport, DiagnosticLogEvent, DiagnosticLogReport, DiagnosticProbeKind,
         DiagnosticProbeResult, DiagnosticSuiteReport, SafeAdminAction, SafeAdminActionResult,
+        TrafficLedgerView,
     },
     spi::HealthCheck,
 };
@@ -42,10 +43,9 @@ use nodectl_http::{
     AuthedRead, AuthedWrite, DEFAULT_ADMIN_STATIC_ROOT, DomainHttpContributor, DomainState,
     HttpRuntime, StepUpWrite,
     auth::{
-        HostProcessRunner, SESSION_IDLE_TIMEOUT, account_username, begin_totp_setup, disable_totp,
-        enable_totp, generation, has_admin_account, now_secs, set_admin_account, totp_status,
+        SESSION_IDLE_TIMEOUT, account_username, begin_totp_setup, disable_totp, enable_totp,
+        generation, has_admin_account, now_secs, set_admin_account, totp_status,
         verify_admin_password_only, verify_login_credentials_with_totp, verify_step_up_credentials,
-        xray_stats,
     },
     build_clear_session_cookie, build_session_cookie_with_max_age, error_response,
     extractors::{attach_cookie, extract_session_id, verify_origin},
@@ -534,10 +534,7 @@ async fn handle_overview_telemetry(
     })
 }
 
-fn build_traffic_stats_response(
-    ledger: &xray_stats::TrafficLedger,
-    now: u64,
-) -> TrafficStatsResponse {
+fn build_traffic_stats_response(ledger: &TrafficLedgerView) -> TrafficStatsResponse {
     let mut total_up_bytes = 0u64;
     let mut total_down_bytes = 0u64;
     let inbounds = ledger
@@ -575,8 +572,7 @@ fn build_traffic_stats_response(
         .devices
         .iter()
         .map(|(k, v)| {
-            let online = xray_stats::is_device_online(v.last_active_at, now);
-            if online && !k.starts_with("node-default:") {
+            if v.online && !k.starts_with("node-default:") {
                 online_devices = online_devices.saturating_add(1);
             }
             (
@@ -584,7 +580,7 @@ fn build_traffic_stats_response(
                 DeviceTrafficCounterDto {
                     up_bytes: v.up_bytes,
                     down_bytes: v.down_bytes,
-                    online,
+                    online: v.online,
                     last_active_at: v.last_active_at,
                 },
             )
@@ -597,7 +593,7 @@ fn build_traffic_stats_response(
         online_devices,
         total_up_bytes,
         total_down_bytes,
-        reset_period: ledger.reset_period.as_str().to_owned(),
+        reset_period: ledger.reset_period.clone(),
         last_reset_at: ledger.last_reset_at,
     }
 }
@@ -613,13 +609,16 @@ async fn handle_traffic_stats_get(
     _auth: AuthedRead,
     State(state): State<DomainState<AdminShellDomain>>,
 ) -> Response {
-    let state_dir = state.http.store.state_dir.clone();
+    let meter = state.http.traffic_meter.clone();
     let res = state
         .http
         .blocking
         .run(move || {
-            let ledger = xray_stats::load_traffic_ledger(&state_dir);
-            Ok(build_traffic_stats_response(&ledger, now_secs()))
+            let ledger = meter
+                .as_ref()
+                .map(|m| m.snapshot(now_secs()))
+                .unwrap_or_default();
+            Ok(build_traffic_stats_response(&ledger))
         })
         .await;
     match res {
@@ -650,15 +649,17 @@ async fn handle_traffic_stats_reset(
         .http
         .blocking
         .run(move || {
-            let period = match req.reset_period.as_deref() {
-                Some(raw) => Some(xray_stats::TrafficResetPeriod::parse_str(raw)?),
-                None => None,
+            let Some(meter) = http.traffic_meter.as_ref() else {
+                return Err(DomainError::new(
+                    ErrorCode::DependencyMissing,
+                    "traffic metering port is not configured",
+                ));
             };
-            let ledger = xray_stats::reset_traffic_stats(
-                &http.store.state_dir,
+            let ledger = meter.reset_stats(
                 req.scope.as_deref(),
-                period,
+                req.reset_period.as_deref(),
                 req.account_devices.as_deref(),
+                now_secs(),
             )?;
             let actor = actor_name(&http);
             // best-effort: record traffic stats reset in audit log.
@@ -668,10 +669,10 @@ async fn handle_traffic_stats_reset(
                 true,
                 Some(json!({
                     "scope": req.scope,
-                    "reset_period": ledger.reset_period.as_str(),
+                    "reset_period": ledger.reset_period,
                 })),
             );
-            Ok(build_traffic_stats_response(&ledger, now_secs()))
+            Ok(build_traffic_stats_response(&ledger))
         })
         .await;
     match res {
@@ -2532,19 +2533,14 @@ impl DomainHttpContributor for AdminShellHttpContributor {
                     if http_live.shutdown.is_quiescing() {
                         break;
                     }
-                    let state_dir = http_live.store.state_dir.clone();
+                    let Some(meter) = http_live.traffic_meter.clone() else {
+                        continue;
+                    };
                     let _ = http_live
                         .blocking
                         .run(move || {
-                            let runner = HostProcessRunner;
-                            let xray_bin = xray_stats::default_xray_binary();
                             // best-effort: background Xray stats poll skips cleanly when Xray API is absent.
-                            let _ = xray_stats::collect_and_accumulate_xray_stats(
-                                &state_dir,
-                                &runner,
-                                &xray_bin,
-                                xray_stats::DEFAULT_XRAY_API_SERVER,
-                            );
+                            let _ = meter.collect_once();
                             Ok(())
                         })
                         .await;

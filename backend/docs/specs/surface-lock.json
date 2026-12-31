@@ -355,6 +355,8 @@
     "invalid_input",
     "validation_failed",
     "unauthorized",
+    "totp_required",
+    "totp_invalid",
     "csrf_denied",
     "origin_denied",
     "forbidden",

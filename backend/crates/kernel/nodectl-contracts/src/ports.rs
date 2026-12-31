@@ -1,7 +1,7 @@
 use crate::config::{Config, EncryptionSecrets};
 use nodectl_kernel::DomainError;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 
 #[derive(Clone, Debug)]
 pub struct CommandSpec {
@@ -146,7 +146,7 @@ pub trait UpgradeStatusPort: Send + Sync {
     fn upgrade_pending(&self) -> bool;
 }
 
-/// Read-only view of an enrolled proxy-access device for share-link synthesis.
+/// Read-only view of an enrolled proxy-access device for share-link synthesis and subscription export.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct EnrolledClientView {
     pub device_id: uuid::Uuid,
@@ -156,12 +156,72 @@ pub struct EnrolledClientView {
     pub transit_uuid: uuid::Uuid,
     pub active: bool,
     pub groups: Vec<uuid::Uuid>,
+    #[serde(default)]
+    pub used_up_bytes: u64,
+    #[serde(default)]
+    pub used_down_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
-/// Narrow read-only port decoupling `dom-catalogue` from `dom-proxy-access` storage internals.
+/// Narrow read-only port decoupling `dom-catalogue` and `dom-share` from `dom-proxy-access` storage internals.
 pub trait ProxyClientLookupPort: Send + Sync {
     fn list_active_clients(&self) -> Result<Vec<EnrolledClientView>, DomainError>;
     fn get_client(&self, device_id: uuid::Uuid) -> Result<Option<EnrolledClientView>, DomainError>;
+}
+
+/// Per-inbound or per-outbound cumulative traffic counters exposed through `TrafficMeterPort`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficCounterEntry {
+    pub up_bytes: u64,
+    pub down_bytes: u64,
+    pub updated_at: u64,
+}
+
+/// Per-device cumulative traffic and online presence exposed through `TrafficMeterPort`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceTrafficEntry {
+    pub up_bytes: u64,
+    pub down_bytes: u64,
+    pub last_active_at: Option<u64>,
+    pub online: bool,
+}
+
+/// Read-only snapshot of the persisted traffic ledger returned by `TrafficMeterPort`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficLedgerView {
+    pub inbounds: BTreeMap<String, TrafficCounterEntry>,
+    pub outbounds: BTreeMap<String, TrafficCounterEntry>,
+    pub devices: BTreeMap<String, DeviceTrafficEntry>,
+    pub reset_period: String,
+    pub last_reset_at: u64,
+}
+
+/// Narrow cross-leaf port decoupling `dom-proxy-access` and `dom-admin` from `nodectl-sys-host::xray_stats`
+/// and `admin/traffic-stats.json` storage internals.
+pub trait TrafficMeterPort: Send + Sync {
+    fn snapshot(&self, now_unix: u64) -> TrafficLedgerView;
+
+    fn device_traffic(&self, device_id: &str, now_unix: u64) -> DeviceTrafficEntry {
+        self.snapshot(now_unix)
+            .devices
+            .remove(device_id)
+            .unwrap_or_default()
+    }
+
+    fn reset_devices(&self, device_ids: &[String]) -> Result<(), DomainError>;
+
+    fn reset_stats(
+        &self,
+        scope: Option<&str>,
+        reset_period: Option<&str>,
+        device_ids: Option<&[String]>,
+        now_unix: u64,
+    ) -> Result<TrafficLedgerView, DomainError>;
+
+    fn collect_once(&self) -> Result<TrafficLedgerView, DomainError>;
 }
 
 /// Authorization scope granted to a paired fleet peer.

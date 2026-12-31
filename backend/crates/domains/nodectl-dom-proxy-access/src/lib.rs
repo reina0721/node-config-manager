@@ -19,10 +19,12 @@ use crate::dto::{
 use nodectl_contracts::{
     Config, DomainDescriptor, DomainModule, DowngradeFloorContributor, HealthCheck,
     HealthContributor, LifecycleContributor, RenderContributor,
-    ports::{EnrolledClientView, EnrollmentPort, ProxyClientLookupPort, UpgradeStatusPort},
+    ports::{
+        EnrolledClientView, EnrollmentPort, ProxyClientLookupPort, TrafficLedgerView,
+        TrafficMeterPort, UpgradeStatusPort,
+    },
     spi::RenderContext,
 };
-use nodectl_http::auth::xray_stats::{is_device_online, load_traffic_ledger, reset_traffic_stats};
 use nodectl_kernel::{
     DomainError, ErrorCode, digest_bytes,
     fs_atomic::{atomic_write, check_private, private_dir},
@@ -125,9 +127,46 @@ pub struct ProxyAccessDb {
     pub claims: BTreeMap<Uuid, PendingClaim>,
 }
 
+/// Single pure eligibility predicate shared by Xray rendering, enrollment authentication,
+/// session status checks, and client lookup.
+///
+/// An account is eligible iff it is not disabled, has not expired (`expires_at <= now_unix`),
+/// and has not reached or exceeded a positive `quota_bytes` limit (`used_bytes >= quota_bytes`).
+pub fn is_account_eligible(acct: &ProxyAccount, used_bytes: u64, now_unix: u64) -> bool {
+    if acct.disabled {
+        return false;
+    }
+    if acct.expires_at.is_some_and(|exp| exp <= now_unix) {
+        return false;
+    }
+    if acct
+        .quota_bytes
+        .is_some_and(|quota| quota > 0 && used_bytes >= quota)
+    {
+        return false;
+    }
+    true
+}
+
+fn aggregate_account_usage(
+    db: &ProxyAccessDb,
+    ledger: &TrafficLedgerView,
+) -> BTreeMap<Uuid, (u64, u64)> {
+    let mut usage: BTreeMap<Uuid, (u64, u64)> = BTreeMap::new();
+    for dev in db.devices.values() {
+        if let Some(counter) = ledger.devices.get(&dev.id.to_string()) {
+            let entry = usage.entry(dev.account_id).or_default();
+            entry.0 = entry.0.saturating_add(counter.up_bytes);
+            entry.1 = entry.1.saturating_add(counter.down_bytes);
+        }
+    }
+    usage
+}
+
 pub struct ProxyAccessDomain {
     store: ReleaseStore,
     upgrade_status: Option<Arc<dyn UpgradeStatusPort>>,
+    traffic_meter: Option<Arc<dyn TrafficMeterPort>>,
 }
 
 impl ProxyAccessDomain {
@@ -135,7 +174,20 @@ impl ProxyAccessDomain {
         Self {
             store,
             upgrade_status,
+            traffic_meter: None,
         }
+    }
+
+    pub fn with_traffic_meter(mut self, meter: Option<Arc<dyn TrafficMeterPort>>) -> Self {
+        self.traffic_meter = meter;
+        self
+    }
+
+    fn traffic_snapshot(&self, now: u64) -> TrafficLedgerView {
+        self.traffic_meter
+            .as_ref()
+            .map(|m| m.snapshot(now))
+            .unwrap_or_default()
     }
 
     fn db_path(&self) -> PathBuf {
@@ -294,7 +346,7 @@ impl ProxyAccessDomain {
     pub fn snapshot(&self) -> Result<ProxyAccessData, DomainError> {
         let db = self.load()?;
         let now = now_secs();
-        let ledger = load_traffic_ledger(&self.store.state_dir);
+        let ledger = self.traffic_snapshot(now);
         let active_sessions: BTreeMap<Uuid, &DeviceSession> = db
             .sessions
             .iter()
@@ -317,7 +369,7 @@ impl ProxyAccessDomain {
                     if let Some(counter) = ledger.devices.get(&d.id.to_string()) {
                         used_up_bytes = used_up_bytes.saturating_add(counter.up_bytes);
                         used_down_bytes = used_down_bytes.saturating_add(counter.down_bytes);
-                        if is_device_online(counter.last_active_at, now) {
+                        if counter.online {
                             online_devices = online_devices.saturating_add(1);
                         }
                     }
@@ -329,7 +381,7 @@ impl ProxyAccessDomain {
                 let used_total = used_up_bytes.saturating_add(used_down_bytes);
                 let effective_status = if a.disabled {
                     "disabled"
-                } else if a.expires_at.is_some_and(|exp| now >= exp) {
+                } else if a.expires_at.is_some_and(|exp| exp <= now) {
                     "expired"
                 } else if a.quota_bytes.is_some_and(|q| q > 0 && used_total >= q) {
                     "quota_exceeded"
@@ -363,7 +415,7 @@ impl ProxyAccessDomain {
                 let used_up_bytes = counter.map_or(0, |c| c.up_bytes);
                 let used_down_bytes = counter.map_or(0, |c| c.down_bytes);
                 let last_active_at = counter.and_then(|c| c.last_active_at);
-                let online = is_device_online(last_active_at, now);
+                let online = counter.is_some_and(|c| c.online);
                 ProxyDeviceSummary {
                     id: d.id,
                     account_id: d.account_id,
@@ -589,7 +641,9 @@ impl ProxyAccessDomain {
                     .filter(|d| d.account_id == id)
                     .map(|d| d.id.to_string())
                     .collect();
-                reset_traffic_stats(&self.store.state_dir, None, None, Some(&device_ids))?;
+                if let Some(meter) = self.traffic_meter.as_ref() {
+                    meter.reset_devices(&device_ids)?;
+                }
             }
             other => {
                 return Err(DomainError::validation(format!(
@@ -628,6 +682,7 @@ impl DomainModule for ProxyAccessDomain {
     fn render(&self) -> Option<Arc<dyn RenderContributor>> {
         Some(Arc::new(ProxyAccessRenderer {
             store: self.store.clone(),
+            traffic_meter: self.traffic_meter.clone(),
         }))
     }
 
@@ -648,6 +703,7 @@ impl DomainModule for ProxyAccessDomain {
 
 struct ProxyAccessRenderer {
     store: ReleaseStore,
+    traffic_meter: Option<Arc<dyn TrafficMeterPort>>,
 }
 
 impl ProxyAccessRenderer {
@@ -656,7 +712,8 @@ impl ProxyAccessRenderer {
         template_version: &str,
         xray_json: &mut Value,
     ) -> Result<(), DomainError> {
-        let dom = ProxyAccessDomain::new(self.store.clone(), None);
+        let dom = ProxyAccessDomain::new(self.store.clone(), None)
+            .with_traffic_meter(self.traffic_meter.clone());
         let Ok(db) = dom.load() else {
             return Ok(());
         };
@@ -664,15 +721,8 @@ impl ProxyAccessRenderer {
             return Ok(());
         }
         let now = now_secs();
-        let ledger = load_traffic_ledger(&self.store.state_dir);
-        let mut account_used_bytes: BTreeMap<Uuid, u64> = BTreeMap::new();
-        for dev in db.devices.values() {
-            if let Some(counter) = ledger.devices.get(&dev.id.to_string()) {
-                let total = counter.up_bytes.saturating_add(counter.down_bytes);
-                let acc = account_used_bytes.entry(dev.account_id).or_default();
-                *acc = acc.saturating_add(total);
-            }
-        }
+        let ledger = dom.traffic_snapshot(now);
+        let account_usage = aggregate_account_usage(&db, &ledger);
         let active_devices: Vec<(&ProxyDevice, &ProxyAccount)> = db
             .devices
             .values()
@@ -681,19 +731,8 @@ impl ProxyAccessRenderer {
                 db.accounts
                     .get(&d.account_id)
                     .filter(|a| {
-                        if a.disabled {
-                            return false;
-                        }
-                        if a.expires_at.is_some_and(|exp| now >= exp) {
-                            return false;
-                        }
-                        if let Some(q) = a.quota_bytes
-                            && q > 0
-                            && account_used_bytes.get(&a.id).copied().unwrap_or(0) >= q
-                        {
-                            return false;
-                        }
-                        true
+                        let (up, down) = account_usage.get(&a.id).copied().unwrap_or((0, 0));
+                        is_account_eligible(a, up.saturating_add(down), now)
                     })
                     .map(|a| (d, a))
             })
@@ -855,6 +894,15 @@ impl EnrollmentPort for ProxyAccessDomain {
                 "invalid or disabled account credentials",
             ));
         }
+        let ledger = self.traffic_snapshot(now);
+        let account_usage = aggregate_account_usage(&db, &ledger);
+        let (used_up, used_down) = account_usage.get(&acct.id).copied().unwrap_or((0, 0));
+        if !is_account_eligible(&acct, used_up.saturating_add(used_down), now) {
+            return Err(DomainError::new(
+                ErrorCode::Forbidden,
+                "proxy-access account expired or quota exceeded",
+            ));
+        }
         let active_count = db
             .sessions
             .values()
@@ -959,12 +1007,17 @@ impl EnrollmentPort for ProxyAccessDomain {
         }
         let db = self.load()?;
         let now = now_secs();
+        let ledger = self.traffic_snapshot(now);
+        let account_usage = aggregate_account_usage(&db, &ledger);
         let candidate = digest_bytes(bearer_token.as_bytes());
         let found = db.sessions.values().find(|s| {
             s.expires_at > now
                 && bool::from(s.token_digest.as_bytes().ct_eq(candidate.as_bytes()))
                 && db.devices.get(&s.device_id).is_some_and(|d| d.active)
-                && db.accounts.get(&s.account_id).is_some_and(|a| !a.disabled)
+                && db.accounts.get(&s.account_id).is_some_and(|a| {
+                    let (up, down) = account_usage.get(&a.id).copied().unwrap_or((0, 0));
+                    is_account_eligible(a, up.saturating_add(down), now)
+                })
         });
         match found {
             Some(sess) => Ok(json!({
@@ -1003,6 +1056,9 @@ impl DowngradeFloorContributor for ProxyAccessDomain {
 impl ProxyClientLookupPort for ProxyAccessDomain {
     fn list_active_clients(&self) -> Result<Vec<EnrolledClientView>, DomainError> {
         let db = self.load()?;
+        let now = now_secs();
+        let ledger = self.traffic_snapshot(now);
+        let account_usage = aggregate_account_usage(&db, &ledger);
         let mut out = Vec::new();
         for dev in db.devices.values() {
             if !dev.active {
@@ -1011,7 +1067,9 @@ impl ProxyClientLookupPort for ProxyAccessDomain {
             let Some(acct) = db.accounts.get(&dev.account_id) else {
                 continue;
             };
-            if acct.disabled {
+            let (used_up_bytes, used_down_bytes) =
+                account_usage.get(&acct.id).copied().unwrap_or((0, 0));
+            if !is_account_eligible(acct, used_up_bytes.saturating_add(used_down_bytes), now) {
                 continue;
             }
             out.push(EnrolledClientView {
@@ -1022,6 +1080,10 @@ impl ProxyClientLookupPort for ProxyAccessDomain {
                 transit_uuid: dev.transit_uuid,
                 active: true,
                 groups: acct.groups.clone(),
+                used_up_bytes,
+                used_down_bytes,
+                quota_bytes: acct.quota_bytes,
+                expires_at: acct.expires_at,
             });
         }
         Ok(out)
@@ -1032,10 +1094,26 @@ impl ProxyClientLookupPort for ProxyAccessDomain {
         let Some(dev) = db.devices.get(&device_id) else {
             return Ok(None);
         };
-        let (username, groups, acct_active) = match db.accounts.get(&dev.account_id) {
-            Some(acct) => (acct.username.clone(), acct.groups.clone(), !acct.disabled),
-            None => (String::new(), Vec::new(), false),
-        };
+        let now = now_secs();
+        let ledger = self.traffic_snapshot(now);
+        let account_usage = aggregate_account_usage(&db, &ledger);
+        let (username, groups, acct_active, used_up_bytes, used_down_bytes, quota_bytes, expires_at) =
+            match db.accounts.get(&dev.account_id) {
+                Some(acct) => {
+                    let (up, down) = account_usage.get(&acct.id).copied().unwrap_or((0, 0));
+                    let eligible = is_account_eligible(acct, up.saturating_add(down), now);
+                    (
+                        acct.username.clone(),
+                        acct.groups.clone(),
+                        eligible,
+                        up,
+                        down,
+                        acct.quota_bytes,
+                        acct.expires_at,
+                    )
+                }
+                None => (String::new(), Vec::new(), false, 0, 0, None, None),
+            };
         Ok(Some(EnrolledClientView {
             device_id: dev.id,
             account_id: dev.account_id,
@@ -1044,6 +1122,10 @@ impl ProxyClientLookupPort for ProxyAccessDomain {
             transit_uuid: dev.transit_uuid,
             active: dev.active && acct_active,
             groups,
+            used_up_bytes,
+            used_down_bytes,
+            quota_bytes,
+            expires_at,
         }))
     }
 }
@@ -1098,12 +1180,74 @@ mod tests {
     }
 
     #[test]
-    fn quota_and_expiry_exclude_xray_clients_and_v6_attaches_device_email_and_level() {
-        use nodectl_http::auth::xray_stats::{XrayStatsDelta, accumulate_traffic_delta_at};
+    fn quota_and_expiry_enforced_across_xray_enrollment_and_client_lookup() {
+        use nodectl_contracts::ports::DeviceTrafficEntry;
+        use std::sync::Mutex;
+
+        struct FakeTrafficMeter {
+            devices: Mutex<BTreeMap<String, DeviceTrafficEntry>>,
+        }
+
+        impl FakeTrafficMeter {
+            fn new() -> Self {
+                Self {
+                    devices: Mutex::new(BTreeMap::new()),
+                }
+            }
+
+            fn set(&self, dev_id: Uuid, up: u64, down: u64, online: bool) {
+                self.devices.lock().unwrap().insert(
+                    dev_id.to_string(),
+                    DeviceTrafficEntry {
+                        up_bytes: up,
+                        down_bytes: down,
+                        last_active_at: online.then(now_secs),
+                        online,
+                    },
+                );
+            }
+        }
+
+        impl TrafficMeterPort for FakeTrafficMeter {
+            fn snapshot(&self, _now_unix: u64) -> TrafficLedgerView {
+                TrafficLedgerView {
+                    devices: self.devices.lock().unwrap().clone(),
+                    reset_period: "none".to_owned(),
+                    ..Default::default()
+                }
+            }
+
+            fn reset_devices(&self, device_ids: &[String]) -> Result<(), DomainError> {
+                let mut guard = self.devices.lock().unwrap();
+                for id in device_ids {
+                    guard.remove(id);
+                }
+                Ok(())
+            }
+
+            fn reset_stats(
+                &self,
+                _scope: Option<&str>,
+                _reset_period: Option<&str>,
+                device_ids: Option<&[String]>,
+                now_unix: u64,
+            ) -> Result<TrafficLedgerView, DomainError> {
+                if let Some(ids) = device_ids {
+                    self.reset_devices(ids)?;
+                }
+                Ok(self.snapshot(now_unix))
+            }
+
+            fn collect_once(&self) -> Result<TrafficLedgerView, DomainError> {
+                Ok(self.snapshot(now_secs()))
+            }
+        }
 
         let tmp = tempfile::tempdir().unwrap();
         let store = ReleaseStore::new(tmp.path().join("cfg"), tmp.path().join("state")).unwrap();
-        let dom = ProxyAccessDomain::new(store.clone(), None);
+        let meter = Arc::new(FakeTrafficMeter::new());
+        let dom = ProxyAccessDomain::new(store.clone(), None)
+            .with_traffic_meter(Some(Arc::clone(&meter) as Arc<dyn TrafficMeterPort>));
         dom.execute_action("enable", &json!({})).unwrap();
 
         let active_id = dom
@@ -1124,7 +1268,7 @@ mod tests {
             .unwrap()
             .id
             .unwrap();
-        let _expired_dev = dom.register_device(expired_id, "laptop").unwrap();
+        let expired_dev = dom.register_device(expired_id, "laptop").unwrap();
 
         let over_id = dom
             .execute_action(
@@ -1134,15 +1278,21 @@ mod tests {
             .unwrap()
             .id
             .unwrap();
-        let over_dev = dom.register_device(over_id, "tablet").unwrap();
+        // Enroll a session for over_u BEFORE it exceeds quota so we can verify claim_status rejects it after!
+        let req_over_ok = Uuid::new_v4();
+        dom.claim_browser("ck-over", req_over_ok, None).unwrap();
+        let auth_over = dom
+            .claim_authenticate(req_over_ok, "over_u", "password123")
+            .unwrap();
+        let over_dev = Uuid::parse_str(auth_over["device_id"].as_str().unwrap()).unwrap();
+        let over_bearer = auth_over["bearer_token"].as_str().unwrap().to_owned();
+        assert!(dom.claim_status(&over_bearer).is_ok());
 
-        // Seed traffic ledger: active_dev uses 100B (under 1000B), over_dev uses 600B (over 500B)
-        let mut delta = XrayStatsDelta::default();
-        delta.devices.insert(active_dev.to_string(), (40, 60, true));
-        delta.devices.insert(over_dev.to_string(), (300, 300, true));
-        accumulate_traffic_delta_at(&store.state_dir, &delta, now_secs()).unwrap();
+        // Seed traffic meter: active_dev uses 100B (under 1000B), over_dev uses 600B (over 500B)
+        meter.set(active_dev, 40, 60, true);
+        meter.set(over_dev, 300, 300, true);
 
-        // Snapshot reflects effective_status and online_devices
+        // 1. Snapshot reflects effective_status and online_devices
         let snap = dom.snapshot().unwrap();
         let find_acct = |u: &str| snap.accounts.iter().find(|a| a.username == u).unwrap();
         assert_eq!(find_acct("active_u").effective_status, "active");
@@ -1152,9 +1302,43 @@ mod tests {
         assert_eq!(find_acct("expired_u").effective_status, "expired");
         assert_eq!(find_acct("over_u").effective_status, "quota_exceeded");
 
-        // Render v6 Xray clients: ONLY active_dev is injected, with email="device:<uuid>" and level=0
+        // 2. EnrollmentPort::claim_authenticate rejects expired and over-quota accounts
+        let req_exp = Uuid::new_v4();
+        dom.claim_browser("ck-exp", req_exp, None).unwrap();
+        assert!(
+            dom.claim_authenticate(req_exp, "expired_u", "password123")
+                .is_err(),
+            "expired account must be rejected by claim_authenticate"
+        );
+        let req_over2 = Uuid::new_v4();
+        dom.claim_browser("ck-over2", req_over2, None).unwrap();
+        assert!(
+            dom.claim_authenticate(req_over2, "over_u", "password123")
+                .is_err(),
+            "over-quota account must be rejected by claim_authenticate"
+        );
+
+        // 3. EnrollmentPort::claim_status rejects previously-issued session once quota is exceeded
+        assert!(
+            dom.claim_status(&over_bearer).is_err(),
+            "over-quota account session must be rejected by claim_status"
+        );
+
+        // 4. ProxyClientLookupPort excludes expired and over-quota accounts
+        let listed = dom.list_active_clients().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].device_id, active_dev);
+        assert_eq!(listed[0].used_up_bytes, 40);
+        assert_eq!(listed[0].used_down_bytes, 60);
+        assert_eq!(listed[0].quota_bytes, Some(1000));
+        assert!(!dom.get_client(expired_dev).unwrap().unwrap().active);
+        assert!(!dom.get_client(over_dev).unwrap().unwrap().active);
+        assert!(dom.get_client(active_dev).unwrap().unwrap().active);
+
+        // 5. Render v6 Xray clients: ONLY active_dev is injected, with email="device:<uuid>" and level=0
         let renderer = ProxyAccessRenderer {
             store: store.clone(),
+            traffic_meter: Some(Arc::clone(&meter) as Arc<dyn TrafficMeterPort>),
         };
         let mut xray = json!({
             "inbounds": [
@@ -1171,7 +1355,7 @@ mod tests {
         assert_eq!(clients[0]["email"], format!("device:{active_dev}"));
         assert_eq!(clients[0]["level"], 0);
 
-        // Reset account traffic clears quota_exceeded back to active
+        // 6. Reset account traffic clears quota_exceeded back to active across all surfaces
         dom.execute_action("reset_account_traffic", &json!({ "id": over_id }))
             .unwrap();
         let snap2 = dom.snapshot().unwrap();
@@ -1184,5 +1368,7 @@ mod tests {
                 .effective_status,
             "active"
         );
+        assert!(dom.claim_status(&over_bearer).is_ok());
+        assert!(dom.get_client(over_dev).unwrap().unwrap().active);
     }
 }

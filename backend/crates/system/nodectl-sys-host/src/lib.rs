@@ -28,3 +28,4 @@ pub use provision::HostProvisioner;
 pub use self_update::HostSelfUpdater;
 pub use systemd::HostSystemd;
 pub use telemetry::HostMeter;
+pub use xray_stats::HostTrafficMeter;

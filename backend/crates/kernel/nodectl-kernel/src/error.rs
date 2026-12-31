@@ -40,6 +40,8 @@ pub enum ErrorCode {
     InvalidInput,
     ValidationFailed,
     Unauthorized,
+    TotpRequired,
+    TotpInvalid,
     CsrfDenied,
     OriginDenied,
     Forbidden,
@@ -73,6 +75,8 @@ impl ErrorCode {
         Self::InvalidInput,
         Self::ValidationFailed,
         Self::Unauthorized,
+        Self::TotpRequired,
+        Self::TotpInvalid,
         Self::CsrfDenied,
         Self::OriginDenied,
         Self::Forbidden,
@@ -104,6 +108,8 @@ impl ErrorCode {
             Self::InvalidInput => "invalid_input",
             Self::ValidationFailed => "validation_failed",
             Self::Unauthorized => "unauthorized",
+            Self::TotpRequired => "totp_required",
+            Self::TotpInvalid => "totp_invalid",
             Self::CsrfDenied => "csrf_denied",
             Self::OriginDenied => "origin_denied",
             Self::Forbidden => "forbidden",
@@ -135,7 +141,7 @@ impl ErrorCode {
             Self::BadRequest | Self::InvalidInput | Self::ValidationFailed => {
                 StatusHint::BadRequest
             }
-            Self::Unauthorized => StatusHint::Unauthorized,
+            Self::Unauthorized | Self::TotpRequired | Self::TotpInvalid => StatusHint::Unauthorized,
             Self::CsrfDenied
             | Self::OriginDenied
             | Self::Forbidden
@@ -242,6 +248,8 @@ mod tests {
     #[test]
     fn error_codes_map_to_expected_http_statuses() {
         assert_eq!(ErrorCode::Unauthorized.default_status().http_status(), 401);
+        assert_eq!(ErrorCode::TotpRequired.default_status().http_status(), 401);
+        assert_eq!(ErrorCode::TotpInvalid.default_status().http_status(), 401);
         assert_eq!(
             ErrorCode::StepUpRequired.default_status().http_status(),
             403
@@ -275,29 +283,31 @@ mod tests {
                 ErrorCode::InvalidInput => 1,
                 ErrorCode::ValidationFailed => 2,
                 ErrorCode::Unauthorized => 3,
-                ErrorCode::CsrfDenied => 4,
-                ErrorCode::OriginDenied => 5,
-                ErrorCode::Forbidden => 6,
-                ErrorCode::StepUpRequired => 7,
-                ErrorCode::PolicyViolation => 8,
-                ErrorCode::ProtectedField => 9,
-                ErrorCode::ImmutableBoundary => 10,
-                ErrorCode::ReservedPort => 11,
-                ErrorCode::NotFound => 12,
-                ErrorCode::NotDeployed => 13,
-                ErrorCode::Conflict => 14,
-                ErrorCode::StaleRevision => 15,
-                ErrorCode::Busy => 16,
-                ErrorCode::InterruptedTransaction => 17,
-                ErrorCode::RateLimited => 18,
-                ErrorCode::PeerUnreachable => 19,
-                ErrorCode::PeerDenied => 20,
-                ErrorCode::DependencyMissing => 21,
-                ErrorCode::RuntimeFailed => 22,
-                ErrorCode::RollbackIncomplete => 23,
-                ErrorCode::DowngradeBlocked => 24,
-                ErrorCode::IoError => 25,
-                ErrorCode::Internal => 26,
+                ErrorCode::TotpRequired => 4,
+                ErrorCode::TotpInvalid => 5,
+                ErrorCode::CsrfDenied => 6,
+                ErrorCode::OriginDenied => 7,
+                ErrorCode::Forbidden => 8,
+                ErrorCode::StepUpRequired => 9,
+                ErrorCode::PolicyViolation => 10,
+                ErrorCode::ProtectedField => 11,
+                ErrorCode::ImmutableBoundary => 12,
+                ErrorCode::ReservedPort => 13,
+                ErrorCode::NotFound => 14,
+                ErrorCode::NotDeployed => 15,
+                ErrorCode::Conflict => 16,
+                ErrorCode::StaleRevision => 17,
+                ErrorCode::Busy => 18,
+                ErrorCode::InterruptedTransaction => 19,
+                ErrorCode::RateLimited => 20,
+                ErrorCode::PeerUnreachable => 21,
+                ErrorCode::PeerDenied => 22,
+                ErrorCode::DependencyMissing => 23,
+                ErrorCode::RuntimeFailed => 24,
+                ErrorCode::RollbackIncomplete => 25,
+                ErrorCode::DowngradeBlocked => 26,
+                ErrorCode::IoError => 27,
+                ErrorCode::Internal => 28,
             };
             assert_eq!(ErrorCode::ALL[idx], code);
         }

@@ -9,6 +9,7 @@ description = "Quadrant 3 autonomous domain: secure node distribution credential
 
 [dependencies]
 axum.workspace = true
+base64.workspace = true
 hex.workspace = true
 nodectl-contracts.workspace = true
 nodectl-http.workspace = true
