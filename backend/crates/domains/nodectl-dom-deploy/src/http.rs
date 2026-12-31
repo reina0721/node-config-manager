@@ -3,6 +3,7 @@ use crate::{
     dto::{
         BackupCreateRequest, BackupCreateResponse, BackupRestoreRequest, BackupSnapshotItem,
         BackupsListResponse, ConfigPresetDefaultsRequest, ConfigPresetDefaultsResponse,
+        CredentialsRotateResponse,
     },
 };
 use axum::{
@@ -13,7 +14,7 @@ use axum::{
     routing::{get, post},
 };
 use nodectl_contracts::{
-    JobStepStatus, ValidatedConfig,
+    Config, FieldDiff, JobStepStatus, Secrets, ValidatedConfig,
     api_dto::{
         ApiErrorResponse, BackupPreviewRequest, ConfigApplyRequest, ConfigCheckRequest,
         ConfigPreviewRequest, ConfigPreviewResponse, ConfigResponse, ConfigRevisionItem,
@@ -25,7 +26,11 @@ use nodectl_contracts::{
         SetupInitResponse, SetupStatusResponse, TaskResponse, XraySnapshotResponse,
     },
     build_config_catalog,
-    catalogue::inbound_capabilities,
+    catalogue::{
+        BuiltinInboundKind, Listener, Protocol, adapt_legacy_v1_to_catalogue,
+        builtin_slot_for_uuid, inbound_capabilities, seed_inbound_uuid,
+    },
+    edge::{EdgeCertRef, adapt_legacy_v1_to_edge},
     evaluate_mutation,
 };
 use nodectl_http::{
@@ -1116,6 +1121,349 @@ async fn handle_backups_create(
     }
 }
 
+fn protocol_slug(protocol: Protocol) -> String {
+    serde_json::to_value(protocol)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{protocol:?}").to_ascii_lowercase())
+}
+
+fn rotate_credentials_in_secrets(secrets: &mut Secrets, fields: &[String]) -> Vec<String> {
+    let mut rotated = Vec::new();
+    for field in fields {
+        if rotated.iter().any(|r| r == field) {
+            continue;
+        }
+        match field.as_str() {
+            "xhttp_uuid" => {
+                let v = Uuid::new_v4().to_string();
+                secrets.xhttp_uuid = v.clone();
+                secrets
+                    .inbounds
+                    .entry(seed_inbound_uuid("xhttp"))
+                    .or_default()
+                    .client_uuid = Some(v);
+                rotated.push("xhttp_uuid".to_owned());
+            }
+            "ws_uuid" => {
+                let v = Uuid::new_v4().to_string();
+                secrets.ws_uuid = v.clone();
+                secrets
+                    .inbounds
+                    .entry(seed_inbound_uuid("ws"))
+                    .or_default()
+                    .client_uuid = Some(v);
+                rotated.push("ws_uuid".to_owned());
+            }
+            "reality_uuid" => {
+                let v = Uuid::new_v4().to_string();
+                secrets.reality_uuid = v.clone();
+                secrets
+                    .inbounds
+                    .entry(seed_inbound_uuid("reality"))
+                    .or_default()
+                    .client_uuid = Some(v);
+                rotated.push("reality_uuid".to_owned());
+            }
+            "reality_short_id" => {
+                let v = Uuid::new_v4().simple().to_string()[..16].to_owned();
+                secrets.reality_short_id = v.clone();
+                secrets
+                    .inbounds
+                    .entry(seed_inbound_uuid("reality"))
+                    .or_default()
+                    .reality_short_id = Some(v);
+                rotated.push("reality_short_id".to_owned());
+            }
+            _ => {}
+        }
+    }
+    rotated
+}
+
+fn build_nodes_inbounds(c: &Config) -> Vec<NodeInboundSummary> {
+    let catalogue = adapt_legacy_v1_to_catalogue(c);
+    catalogue
+        .inbounds
+        .iter()
+        .filter(|(_, ib)| ib.enabled)
+        .map(|(id, ib)| {
+            let tag = ib
+                .tag
+                .clone()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| {
+                    if !ib.remark.trim().is_empty() {
+                        ib.remark.clone()
+                    } else {
+                        id.to_string()
+                    }
+                });
+            let shared_https = ib.listener == Some(Listener::SharedHttps)
+                || ib
+                    .checked_stack()
+                    .is_some_and(|s| s.listener == Listener::SharedHttps);
+            let port = if ib.port == 0 && shared_https {
+                c.ports.https
+            } else {
+                ib.port
+            };
+            let weight = match builtin_slot_for_uuid(*id) {
+                Some(BuiltinInboundKind::Xhttp) => c.clients.xhttp_weight,
+                Some(BuiltinInboundKind::Ws) => c.clients.ws_weight,
+                Some(BuiltinInboundKind::Reality) => c.clients.reality_weight,
+                None => 1,
+            };
+            NodeInboundSummary {
+                tag,
+                protocol: protocol_slug(ib.protocol),
+                port,
+                weight,
+            }
+        })
+        .collect()
+}
+
+fn collect_dns_san_domains(
+    cfg: Option<&Config>,
+    primary_override: Option<&str>,
+    reality_override: Option<&str>,
+) -> Vec<String> {
+    let mut domains = Vec::new();
+    let mut push_host = |raw: &str| {
+        let host = raw.trim().to_ascii_lowercase();
+        if !host.is_empty() && host != "_" && !domains.iter().any(|existing| existing == &host) {
+            domains.push(host);
+        }
+    };
+
+    if let Some(d) = primary_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| cfg.map(|c| c.node.domain.as_str()))
+    {
+        push_host(d);
+    }
+    if let Some(r) = reality_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| cfg.map(|c| c.node.reality_domain.as_str()))
+    {
+        push_host(r);
+    }
+
+    if let Some(c) = cfg {
+        for alias in &c.node.aliases {
+            push_host(alias);
+        }
+        let edge = adapt_legacy_v1_to_edge(c);
+        for site in &edge.sites {
+            if site.enabled && site.certificate_ref == EdgeCertRef::Domain {
+                for host in &site.hostnames {
+                    push_host(host);
+                }
+            }
+        }
+    }
+
+    domains
+}
+
+fn collect_fallback_value_diffs(
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+    prefix: &str,
+    out: &mut Vec<FieldDiff>,
+) {
+    if before == after {
+        return;
+    }
+    if let (Some(a), Some(b)) = (before.as_object(), after.as_object()) {
+        let mut keys: Vec<&String> = a.keys().chain(b.keys()).collect();
+        keys.sort();
+        keys.dedup();
+        for key in keys {
+            let path = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{prefix}.{key}")
+            };
+            let va = a.get(key).unwrap_or(&serde_json::Value::Null);
+            let vb = b.get(key).unwrap_or(&serde_json::Value::Null);
+            collect_fallback_value_diffs(va, vb, &path, out);
+        }
+        return;
+    }
+    out.push(FieldDiff {
+        field: prefix.to_owned(),
+        before: before.clone(),
+        after: after.clone(),
+        protected: true,
+    });
+}
+
+fn render_unified_diff(old_label: &str, new_label: &str, old_text: &str, new_text: &str) -> String {
+    let old_lines: Vec<&str> = old_text.lines().collect();
+    let new_lines: Vec<&str> = new_text.lines().collect();
+    let n = old_lines.len();
+    let m = new_lines.len();
+
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if old_lines[i] == new_lines[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Edit<'a> {
+        Equal(&'a str),
+        Remove(&'a str),
+        Add(&'a str),
+    }
+
+    let mut ops = Vec::with_capacity(n + m);
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n && j < m {
+        if old_lines[i] == new_lines[j] {
+            ops.push(Edit::Equal(old_lines[i]));
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            ops.push(Edit::Remove(old_lines[i]));
+            i += 1;
+        } else {
+            ops.push(Edit::Add(new_lines[j]));
+            j += 1;
+        }
+    }
+    while i < n {
+        ops.push(Edit::Remove(old_lines[i]));
+        i += 1;
+    }
+    while j < m {
+        ops.push(Edit::Add(new_lines[j]));
+        j += 1;
+    }
+
+    let changed_indices: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, op)| (!matches!(op, Edit::Equal(_))).then_some(idx))
+        .collect();
+    if changed_indices.is_empty() {
+        return String::new();
+    }
+
+    const CONTEXT: usize = 3;
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for idx in changed_indices {
+        let start = idx.saturating_sub(CONTEXT);
+        let end = (idx + CONTEXT + 1).min(ops.len());
+        if let Some(last) = ranges.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+        } else {
+            ranges.push((start, end));
+        }
+    }
+
+    let mut out = format!("--- {old_label}\n+++ {new_label}\n");
+    for (start, end) in ranges {
+        let mut old_start = 1usize;
+        let mut new_start = 1usize;
+        for op in &ops[..start] {
+            match op {
+                Edit::Equal(_) => {
+                    old_start += 1;
+                    new_start += 1;
+                }
+                Edit::Remove(_) => old_start += 1,
+                Edit::Add(_) => new_start += 1,
+            }
+        }
+        let mut old_count = 0usize;
+        let mut new_count = 0usize;
+        for op in &ops[start..end] {
+            match op {
+                Edit::Equal(_) => {
+                    old_count += 1;
+                    new_count += 1;
+                }
+                Edit::Remove(_) => old_count += 1,
+                Edit::Add(_) => new_count += 1,
+            }
+        }
+        out.push_str(&format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+        ));
+        for op in &ops[start..end] {
+            match op {
+                Edit::Equal(line) => {
+                    out.push(' ');
+                    out.push_str(line);
+                    out.push('\n');
+                }
+                Edit::Remove(line) => {
+                    out.push('-');
+                    out.push_str(line);
+                    out.push('\n');
+                }
+                Edit::Add(line) => {
+                    out.push('+');
+                    out.push_str(line);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+fn compute_backup_preview_diff(
+    snapshot_id: &str,
+    current_cfg: &Config,
+    target_toml: &str,
+) -> Result<(Vec<FieldDiff>, String), DomainError> {
+    let target_cfg: Config = toml::from_str(target_toml)
+        .map_err(|e| DomainError::validation("corrupt backup node.toml").with_source(e))?;
+    let policy = current_cfg.effective_policy();
+    let changes = match evaluate_mutation(current_cfg, &target_cfg, &policy, true) {
+        Ok(diffs) => diffs,
+        Err(_) => {
+            let before = serde_json::to_value(current_cfg).map_err(|e| {
+                DomainError::new(ErrorCode::Internal, "serialize current config").with_source(e)
+            })?;
+            let after = serde_json::to_value(&target_cfg).map_err(|e| {
+                DomainError::new(ErrorCode::Internal, "serialize snapshot config").with_source(e)
+            })?;
+            let mut diffs = Vec::new();
+            collect_fallback_value_diffs(&before, &after, "", &mut diffs);
+            diffs
+        }
+    };
+
+    let current_pretty = toml::to_string_pretty(current_cfg).unwrap_or_default();
+    let target_pretty =
+        toml::to_string_pretty(&target_cfg).unwrap_or_else(|_| target_toml.to_owned());
+    let diff = if changes.is_empty() && current_pretty == target_pretty {
+        String::new()
+    } else {
+        render_unified_diff(
+            "current/node.toml",
+            &format!("snapshot/{snapshot_id}/node.toml"),
+            &current_pretty,
+            &target_pretty,
+        )
+    };
+    Ok((changes, diff))
+}
+
 #[utoipa::path(
     post,
     path = "/backups/preview",
@@ -1146,26 +1494,14 @@ async fn handle_backups_preview(
                     format!("snapshot `{}` not found", req.snapshot),
                 ));
             };
-            let current_toml = store
-                .load_raw_inputs()
-                .ok()
-                .and_then(|(c, _)| toml::to_string_pretty(&c).ok())
-                .unwrap_or_default();
-            let diff = if target_toml == current_toml {
-                "no configuration differences".to_owned()
-            } else {
-                format!(
-                    "snapshot {} differs from active node.toml ({} bytes vs {} bytes)",
-                    req.snapshot,
-                    target_toml.len(),
-                    current_toml.len()
-                )
-            };
+            let (current_cfg, _) = store.load_raw_inputs()?;
+            let (changes, diff) =
+                compute_backup_preview_diff(&req.snapshot, &current_cfg, &target_toml)?;
             let revision = store.fingerprint().unwrap_or_default();
             Ok(ConfigPreviewResponse {
                 plan: req.snapshot,
                 revision,
-                changes: Vec::new(),
+                changes,
                 diff,
             })
         })
@@ -1311,46 +1647,61 @@ async fn handle_credentials_get(
         .http
         .blocking
         .run(move || {
-            let secrets = store.load_raw_inputs().ok().map(|(_, s)| s);
+            let raw = store.load_raw_inputs().ok();
+            let cfg = raw.as_ref().map(|(c, _)| c);
+            let secrets = raw.as_ref().map(|(_, s)| s);
             let cred_dir = store.config_dir.join("credentials");
-            let items = vec![
+
+            let resolve_slot_uuid = |slot: &str, legacy: &str| -> String {
+                secrets
+                    .and_then(|s| s.inbounds.get(&seed_inbound_uuid(slot)))
+                    .and_then(|ib| ib.client_uuid.as_deref())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(legacy)
+                    .to_owned()
+            };
+            let resolve_reality_short_id = |legacy: &str| -> String {
+                secrets
+                    .and_then(|s| s.inbounds.get(&seed_inbound_uuid("reality")))
+                    .and_then(|ib| ib.reality_short_id.as_deref())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(legacy)
+                    .to_owned()
+            };
+
+            let xhttp_val = secrets.map(|s| resolve_slot_uuid("xhttp", &s.xhttp_uuid));
+            let ws_val = secrets.map(|s| resolve_slot_uuid("ws", &s.ws_uuid));
+            let reality_val = secrets.map(|s| resolve_slot_uuid("reality", &s.reality_uuid));
+            let short_id_val = secrets.map(|s| resolve_reality_short_id(&s.reality_short_id));
+
+            let mut items = vec![
                 CredentialsInventoryItem {
                     key: "xhttp_uuid".into(),
                     kind: "vless_uuid".into(),
-                    configured: secrets.as_ref().is_some_and(|s| !s.xhttp_uuid.is_empty()),
+                    configured: xhttp_val.as_deref().is_some_and(|v| !v.is_empty()),
                     rotatable: true,
-                    value: unlocked
-                        .then(|| secrets.as_ref().map(|s| s.xhttp_uuid.clone()))
-                        .flatten(),
+                    value: unlocked.then_some(xhttp_val).flatten(),
                 },
                 CredentialsInventoryItem {
                     key: "ws_uuid".into(),
                     kind: "vless_uuid".into(),
-                    configured: secrets.as_ref().is_some_and(|s| !s.ws_uuid.is_empty()),
+                    configured: ws_val.as_deref().is_some_and(|v| !v.is_empty()),
                     rotatable: true,
-                    value: unlocked
-                        .then(|| secrets.as_ref().map(|s| s.ws_uuid.clone()))
-                        .flatten(),
+                    value: unlocked.then_some(ws_val).flatten(),
                 },
                 CredentialsInventoryItem {
                     key: "reality_uuid".into(),
                     kind: "vless_uuid".into(),
-                    configured: secrets.as_ref().is_some_and(|s| !s.reality_uuid.is_empty()),
+                    configured: reality_val.as_deref().is_some_and(|v| !v.is_empty()),
                     rotatable: true,
-                    value: unlocked
-                        .then(|| secrets.as_ref().map(|s| s.reality_uuid.clone()))
-                        .flatten(),
+                    value: unlocked.then_some(reality_val).flatten(),
                 },
                 CredentialsInventoryItem {
                     key: "reality_short_id".into(),
                     kind: "reality_short_id".into(),
-                    configured: secrets
-                        .as_ref()
-                        .is_some_and(|s| !s.reality_short_id.is_empty()),
+                    configured: short_id_val.as_deref().is_some_and(|v| !v.is_empty()),
                     rotatable: true,
-                    value: unlocked
-                        .then(|| secrets.as_ref().map(|s| s.reality_short_id.clone()))
-                        .flatten(),
+                    value: unlocked.then_some(short_id_val).flatten(),
                 },
                 CredentialsInventoryItem {
                     key: "cloudflare_token".into(),
@@ -1360,6 +1711,46 @@ async fn handle_credentials_get(
                     value: None,
                 },
             ];
+
+            // Expose redacted presence metadata for custom/materialized non-builtin inbounds.
+            // Never return plaintext private keys or UUIDs for custom inbound entries.
+            if let (Some(c), Some(s)) = (cfg, secrets) {
+                let catalogue = adapt_legacy_v1_to_catalogue(c);
+                for (id, ib) in &catalogue.inbounds {
+                    if builtin_slot_for_uuid(*id).is_some() {
+                        continue;
+                    }
+                    let has_explicit_secret = s.inbounds.get(id).is_some_and(|ib_s| {
+                        ib_s.client_uuid.as_deref().is_some_and(|v| !v.is_empty())
+                            || ib_s.password.as_deref().is_some_and(|v| !v.is_empty())
+                            || ib_s
+                                .reality_private_key
+                                .as_deref()
+                                .is_some_and(|v| !v.is_empty())
+                            || ib_s
+                                .reality_short_id
+                                .as_deref()
+                                .is_some_and(|v| !v.is_empty())
+                            || ib_s
+                                .wg_private_key
+                                .as_deref()
+                                .is_some_and(|v| !v.is_empty())
+                    });
+                    let key = if ib.remark.trim().is_empty() {
+                        format!("inbound:{id}")
+                    } else {
+                        format!("inbound:{id} ({})", ib.remark.trim())
+                    };
+                    items.push(CredentialsInventoryItem {
+                        key,
+                        kind: format!("inbound_{}", protocol_slug(ib.protocol)),
+                        configured: has_explicit_secret,
+                        rotatable: false,
+                        value: None,
+                    });
+                }
+            }
+
             Ok(CredentialsInventoryResponse { items })
         })
         .await;
@@ -1373,9 +1764,9 @@ async fn handle_credentials_get(
     post,
     path = "/credentials",
     tag = "system",
-    security(("session" = []), ("csrf" = [])),
+    security(("session" = []), ("csrf" = []), ("step_up" = [])),
     request_body = CredentialsRequest,
-    responses((status = 200, body = GenericPayloadResponse), (status = 403, body = ApiErrorResponse))
+    responses((status = 200, body = CredentialsRotateResponse), (status = 400, body = ApiErrorResponse), (status = 403, body = ApiErrorResponse), (status = 409, body = ApiErrorResponse))
 )]
 async fn handle_credentials_post(
     _auth: StepUpWrite,
@@ -1389,55 +1780,55 @@ async fn handle_credentials_post(
         )));
     }
     let store = state.http.store.clone();
-    let audit = state.http.audit.clone();
-    let res = state
+    let fields = req.fields.clone();
+    let staged_res = state
         .http
         .blocking
         .run(move || {
             let (cfg, mut secrets) = store.load_raw_inputs()?;
-            let mut rotated = Vec::new();
-            for field in &req.fields {
-                match field.as_str() {
-                    "xhttp_uuid" => {
-                        secrets.xhttp_uuid = Uuid::new_v4().to_string();
-                        rotated.push("xhttp_uuid");
-                    }
-                    "ws_uuid" => {
-                        secrets.ws_uuid = Uuid::new_v4().to_string();
-                        rotated.push("ws_uuid");
-                    }
-                    "reality_uuid" => {
-                        secrets.reality_uuid = Uuid::new_v4().to_string();
-                        rotated.push("reality_uuid");
-                    }
-                    "reality_short_id" => {
-                        secrets.reality_short_id =
-                            Uuid::new_v4().simple().to_string()[..16].to_owned();
-                        rotated.push("reality_short_id");
-                    }
-                    _ => {}
-                }
+            let revision = store.fingerprint()?;
+            let rotated = rotate_credentials_in_secrets(&mut secrets, &fields);
+            if rotated.is_empty() {
+                return Ok((rotated, None));
             }
-            if !rotated.is_empty() {
-                let validated = ValidatedConfig::try_new(cfg, secrets)?;
-                store.save_inputs(&validated)?;
-            }
-            // best-effort: rotated secrets already atomically saved.
-            let _ = audit.append(
-                "admin",
-                "credentials_rotate",
-                true,
-                Some(json!({ "fields": rotated })),
-            );
-            Ok(GenericPayloadResponse {
-                data: json!({ "rotated": rotated }),
-            })
+            // Validate upfront so invalid state fails synchronously before spawning a job.
+            let _validated = ValidatedConfig::try_new(cfg.clone(), secrets.clone())?;
+            let plan = StagedPlan {
+                id: Uuid::new_v4().simple().to_string(),
+                created: 0,
+                revision,
+                config: cfg,
+                secrets,
+                changes: Vec::new(),
+                checked_release: None,
+            };
+            Ok((rotated, Some(plan)))
         })
         .await;
-    match res {
-        Ok(payload) => json_ok(payload),
-        Err(err) => error_response(err),
-    }
+
+    let (rotated, plan) = match staged_res {
+        Ok(v) => v,
+        Err(err) => return error_response(err),
+    };
+
+    let job = if let Some(staged) = plan {
+        match spawn_config_apply_job(Arc::clone(&state.http), Arc::clone(&state.domain), staged) {
+            Ok(job_id) => Some(job_id),
+            Err(err) => return error_response(err),
+        }
+    } else {
+        None
+    };
+
+    // best-effort: record credential rotation request and spawned apply job id.
+    let _ = state.http.audit.append(
+        "admin",
+        "credentials_rotate",
+        true,
+        Some(json!({ "fields": rotated, "job": job })),
+    );
+
+    json_ok(CredentialsRotateResponse { rotated, job })
 }
 
 const REDACTED_PLACEHOLDER: &str = "***REDACTED***";
@@ -1552,26 +1943,7 @@ async fn handle_nodes_get(
                     reality_domain: c.node.reality_domain.clone(),
                     ipv4: c.node.ipv4.clone(),
                     ipv6: c.node.ipv6.clone(),
-                    inbounds: vec![
-                        NodeInboundSummary {
-                            tag: "xhttp".into(),
-                            protocol: "vless".into(),
-                            port: c.ports.https,
-                            weight: c.clients.xhttp_weight,
-                        },
-                        NodeInboundSummary {
-                            tag: "ws".into(),
-                            protocol: "vless".into(),
-                            port: c.ports.https,
-                            weight: c.clients.ws_weight,
-                        },
-                        NodeInboundSummary {
-                            tag: "reality".into(),
-                            protocol: "vless".into(),
-                            port: c.ports.reality,
-                            weight: c.clients.reality_weight,
-                        },
-                    ],
+                    inbounds: build_nodes_inbounds(c),
                     export_formats: vec!["mihomo-weighted".into(), "mihomo".into(), "xray".into()],
                 },
             })
@@ -1822,27 +2194,11 @@ async fn handle_dns_verify(
                 })?;
 
             let cfg = http.store.load_raw_inputs().ok().map(|(c, _)| c);
-            let mut domains = Vec::new();
-            let primary = req
-                .domain
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .or_else(|| cfg.as_ref().map(|c| c.node.domain.clone()));
-            let reality = req
-                .reality_domain
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .or_else(|| cfg.as_ref().map(|c| c.node.reality_domain.clone()));
-            if let Some(d) = primary.filter(|s| !s.is_empty()) {
-                domains.push(d);
-            }
-            if let Some(r) = reality.filter(|s| !s.is_empty()) {
-                domains.push(r);
-            }
+            let domains = collect_dns_san_domains(
+                cfg.as_ref(),
+                req.domain.as_deref(),
+                req.reality_domain.as_deref(),
+            );
             dns_tls.verify_cloudflare_token(&token, &domains)
         })
         .await;
@@ -1954,17 +2310,52 @@ async fn handle_dns_provision(
                 let _ = jobs.update_step(&bg_job_id, step, status, detail.map(str::to_owned));
             }
         };
+        let san_domains = collect_dns_san_domains(Some(cfg), None, None);
         let provision_res = if let Some(token) = cf_token {
-            dns_tls.provision_cloudflare_stepwise(
-                &cfg.node.domain,
-                &cfg.node.reality_domain,
-                &cfg.node.ipv4,
-                (!cfg.node.ipv6.is_empty()).then_some(cfg.node.ipv6.as_str()),
-                cert_dir,
-                &token,
-                acme_email.as_deref(),
-                &observer,
-            )
+            // Verify all SAN hostnames (including cfg.node.aliases and custom EdgeSite domains)
+            // against the Cloudflare token before invoking stepwise provisioning.
+            let extra_san_check = if san_domains.len() > 2 {
+                observer("verify_token", JobStepStatus::Running, None);
+                match dns_tls.verify_cloudflare_token(&token, &san_domains) {
+                    Ok(check) if check.valid => Ok(()),
+                    Ok(check) => {
+                        let reason = check
+                            .domains
+                            .iter()
+                            .find(|d| !d.accessible)
+                            .and_then(|d| d.detail.clone())
+                            .or(check.detail)
+                            .unwrap_or_else(|| {
+                                format!("Cloudflare token status: {}", check.token_status)
+                            });
+                        let code = if check.token_status == "invalid" {
+                            ErrorCode::Unauthorized
+                        } else {
+                            ErrorCode::Forbidden
+                        };
+                        observer("verify_token", JobStepStatus::Failed, Some(&reason));
+                        Err(DomainError::new(code, reason))
+                    }
+                    Err(err) => {
+                        observer("verify_token", JobStepStatus::Failed, Some(&err.detail));
+                        Err(err)
+                    }
+                }
+            } else {
+                Ok(())
+            };
+            extra_san_check.and_then(|()| {
+                dns_tls.provision_cloudflare_stepwise(
+                    &cfg.node.domain,
+                    &cfg.node.reality_domain,
+                    &cfg.node.ipv4,
+                    (!cfg.node.ipv6.is_empty()).then_some(cfg.node.ipv6.as_str()),
+                    cert_dir,
+                    &token,
+                    acme_email.as_deref(),
+                    &observer,
+                )
+            })
         } else {
             dns_tls.provision_http01_stepwise(
                 &cfg.node.domain,
@@ -2013,6 +2404,7 @@ async fn handle_dns_provision(
             }
             Ok(json!({
                 "message": msg,
+                "san_domains": san_domains,
                 "cutover_scheduled": cutover_scheduled,
                 "console_url": format!("https://{}/nc/", cfg.node.domain),
             }))
@@ -2098,6 +2490,7 @@ async fn handle_recovery(
         CredentialsInventoryItem,
         CredentialsInventoryResponse,
         CredentialsRequest,
+        CredentialsRotateResponse,
         XraySnapshotResponse,
         NodeInboundSummary,
         NodesData,
@@ -2453,5 +2846,351 @@ mod tests {
             stale_json.get("error").and_then(|v| v.as_str()),
             Some("stale_revision")
         );
+    }
+
+    fn sample_test_config(domain: &str) -> Config {
+        use nodectl_contracts::{
+            SafetyPolicy,
+            config::{
+                Clients, Node, Ports, Reality, Runtime, Tls, Transport, Warp, Website, Ws, Xhttp,
+            },
+        };
+        use std::collections::BTreeMap;
+
+        let mut fingerprint_weights = BTreeMap::new();
+        fingerprint_weights.insert("chrome".into(), 5);
+        fingerprint_weights.insert("firefox".into(), 3);
+        Config {
+            schema_version: 1,
+            node: Node {
+                domain: domain.into(),
+                aliases: vec!["alt.example.com".into()],
+                reality_domain: format!("files.{domain}"),
+                ipv4: "203.0.113.10".into(),
+                ipv6: String::new(),
+            },
+            ports: Ports {
+                http: 80,
+                https: 443,
+                reality: 8443,
+            },
+            transport: Transport {
+                xhttp: Xhttp {
+                    path: "/assets/modules/01/stream/".into(),
+                    mode: "stream-one".into(),
+                    socket: "/tmp/xhttp.sock".into(),
+                },
+                ws: Ws {
+                    path: "/api/events/02/channel".into(),
+                    socket: "/tmp/ws.sock".into(),
+                },
+                reality: Reality {
+                    path: "/assets/modules/03/stream/".into(),
+                    mode: "stream-one".into(),
+                },
+            },
+            tls: Tls {
+                protocols: vec!["TLSv1.3".into()],
+                http2: true,
+                http3: true,
+                alt_svc_max_age: 86400,
+                domain_cert_dir: "/etc/ssl/nodectl/domain".into(),
+                ip_cert_dir: "/etc/ssl/nodectl/ip".into(),
+            },
+            website: Website {
+                root: "/var/www/html".into(),
+                reserved_paths: vec!["/.well-known/".into()],
+            },
+            runtime: Runtime {
+                xray_binary: "/usr/local/bin/xray".into(),
+                nginx_binary: "/usr/sbin/nginx".into(),
+                usque_binary: "/usr/local/bin/usque".into(),
+                xray_user: "xray".into(),
+                nginx_user: "www-data".into(),
+                log_root: "/var/log".into(),
+            },
+            clients: Clients {
+                xhttp_weight: 80,
+                ws_weight: 15,
+                reality_weight: 5,
+                fingerprint_weights,
+            },
+            warp: Warp {
+                enabled: false,
+                config_file: "/etc/usque/config.json".into(),
+                take_over_default_route: false,
+            },
+            vless: None,
+            distribution: None,
+            cn_warp: None,
+            web_services: None,
+            management: None,
+            auth_portal: None,
+            shared_console: true,
+            preset: Some("generic".into()),
+            policy: Some(SafetyPolicy::standard()),
+            edge: None,
+            xray: None,
+        }
+    }
+
+    #[test]
+    fn credentials_rotation_syncs_materialized_inbounds_map() {
+        use nodectl_contracts::config::InboundSecret;
+        use std::collections::BTreeMap;
+
+        let old_xhttp = Uuid::new_v4().to_string();
+        let old_ws = Uuid::new_v4().to_string();
+        let old_reality = Uuid::new_v4().to_string();
+        let old_short = "0123456789abcdef".to_owned();
+
+        let mut inbounds = BTreeMap::new();
+        inbounds.insert(
+            seed_inbound_uuid("xhttp"),
+            InboundSecret {
+                client_uuid: Some(old_xhttp.clone()),
+                ..Default::default()
+            },
+        );
+        inbounds.insert(
+            seed_inbound_uuid("ws"),
+            InboundSecret {
+                client_uuid: Some(old_ws.clone()),
+                ..Default::default()
+            },
+        );
+        inbounds.insert(
+            seed_inbound_uuid("reality"),
+            InboundSecret {
+                client_uuid: Some(old_reality.clone()),
+                reality_short_id: Some(old_short.clone()),
+                ..Default::default()
+            },
+        );
+
+        let mut secrets = Secrets {
+            xhttp_uuid: old_xhttp.clone(),
+            ws_uuid: old_ws.clone(),
+            reality_uuid: old_reality.clone(),
+            reality_private_key: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".into(),
+            reality_short_id: old_short.clone(),
+            master_seed: None,
+            vless: None,
+            upstreams: BTreeMap::new(),
+            inbounds,
+        };
+
+        let rotated = rotate_credentials_in_secrets(
+            &mut secrets,
+            &[
+                "xhttp_uuid".into(),
+                "ws_uuid".into(),
+                "reality_uuid".into(),
+                "reality_short_id".into(),
+                "xhttp_uuid".into(), // duplicate should be ignored
+            ],
+        );
+        assert_eq!(
+            rotated,
+            vec!["xhttp_uuid", "ws_uuid", "reality_uuid", "reality_short_id"]
+        );
+
+        assert_ne!(secrets.xhttp_uuid, old_xhttp);
+        assert_eq!(
+            secrets
+                .inbounds
+                .get(&seed_inbound_uuid("xhttp"))
+                .and_then(|s| s.client_uuid.as_deref()),
+            Some(secrets.xhttp_uuid.as_str())
+        );
+
+        assert_ne!(secrets.ws_uuid, old_ws);
+        assert_eq!(
+            secrets
+                .inbounds
+                .get(&seed_inbound_uuid("ws"))
+                .and_then(|s| s.client_uuid.as_deref()),
+            Some(secrets.ws_uuid.as_str())
+        );
+
+        assert_ne!(secrets.reality_uuid, old_reality);
+        assert_eq!(
+            secrets
+                .inbounds
+                .get(&seed_inbound_uuid("reality"))
+                .and_then(|s| s.client_uuid.as_deref()),
+            Some(secrets.reality_uuid.as_str())
+        );
+
+        assert_ne!(secrets.reality_short_id, old_short);
+        assert_eq!(
+            secrets
+                .inbounds
+                .get(&seed_inbound_uuid("reality"))
+                .and_then(|s| s.reality_short_id.as_deref()),
+            Some(secrets.reality_short_id.as_str())
+        );
+    }
+
+    #[test]
+    fn dns_san_collection_includes_aliases_and_enabled_domain_edge_sites_only() {
+        use nodectl_contracts::edge::{EdgeConfig, EdgeLogPolicy, EdgeSite, EdgeSiteKind};
+
+        let mut cfg = sample_test_config("node.example.com");
+        cfg.edge = Some(EdgeConfig {
+            materialized_edge: true,
+            sites: vec![
+                EdgeSite {
+                    id: Uuid::new_v4(),
+                    enabled: true,
+                    name: "IP Default".into(),
+                    hostnames: vec!["_".into(), "ignored-ip.example.com".into()],
+                    certificate_ref: EdgeCertRef::Ip,
+                    site_kind: EdgeSiteKind::IpDefault,
+                    attach_shared_inbounds: false,
+                    http3_alt_svc: false,
+                    log_policy: EdgeLogPolicy::Standard,
+                    locations: Vec::new(),
+                },
+                EdgeSite {
+                    id: Uuid::new_v4(),
+                    enabled: true,
+                    name: "Custom Blog".into(),
+                    hostnames: vec![
+                        "blog.example.com".into(),
+                        "SHOP.EXAMPLE.COM".into(),
+                        "_".into(),
+                        "node.example.com".into(), // duplicate of primary
+                    ],
+                    certificate_ref: EdgeCertRef::Domain,
+                    site_kind: EdgeSiteKind::Custom,
+                    attach_shared_inbounds: false,
+                    http3_alt_svc: true,
+                    log_policy: EdgeLogPolicy::Standard,
+                    locations: Vec::new(),
+                },
+                EdgeSite {
+                    id: Uuid::new_v4(),
+                    enabled: false,
+                    name: "Disabled Site".into(),
+                    hostnames: vec!["disabled.example.com".into()],
+                    certificate_ref: EdgeCertRef::Domain,
+                    site_kind: EdgeSiteKind::Custom,
+                    attach_shared_inbounds: false,
+                    http3_alt_svc: false,
+                    log_policy: EdgeLogPolicy::Standard,
+                    locations: Vec::new(),
+                },
+            ],
+        });
+
+        let domains = collect_dns_san_domains(Some(&cfg), None, None);
+        assert_eq!(
+            domains,
+            vec![
+                "node.example.com",
+                "files.node.example.com",
+                "alt.example.com",
+                "blog.example.com",
+                "shop.example.com",
+            ]
+        );
+    }
+
+    #[test]
+    fn backup_preview_computes_structured_changes_and_unified_diff() {
+        let current = sample_test_config("node.example.com");
+        let same_toml = toml::to_string_pretty(&current).unwrap();
+        let (no_changes, no_diff) =
+            compute_backup_preview_diff("snap-same", &current, &same_toml).unwrap();
+        assert!(no_changes.is_empty());
+        assert!(no_diff.is_empty());
+
+        let mut target = current.clone();
+        target.node.domain = "restored.example.com".into();
+        target.clients.xhttp_weight = 50;
+        let target_toml = toml::to_string_pretty(&target).unwrap();
+
+        let (changes, diff) =
+            compute_backup_preview_diff("snap-diff", &current, &target_toml).unwrap();
+        assert!(
+            changes.iter().any(|c| c.field == "node.domain"),
+            "expected node.domain in structured changes: {changes:?}"
+        );
+        assert!(
+            changes.iter().any(|c| c.field == "clients.xhttp_weight"),
+            "expected clients.xhttp_weight in structured changes: {changes:?}"
+        );
+        assert!(diff.contains("--- current/node.toml"));
+        assert!(diff.contains("+++ snapshot/snap-diff/node.toml"));
+        assert!(diff.contains("@@ "));
+        assert!(diff.contains("-domain = \"node.example.com\""));
+        assert!(diff.contains("+domain = \"restored.example.com\""));
+    }
+
+    #[test]
+    fn nodes_inbounds_reads_materialized_catalogue() {
+        use nodectl_contracts::catalogue::{Inbound, Security, Transport};
+
+        let mut cfg = sample_test_config("node.example.com");
+        let mut cat = adapt_legacy_v1_to_catalogue(&cfg);
+        cat.materialized_builtins = true;
+
+        // Disable legacy ws inbound and add a custom Shadowsocks-2022 inbound.
+        if let Some(ws) = cat.inbounds.get_mut(&seed_inbound_uuid("ws")) {
+            ws.enabled = false;
+        }
+        let custom_id = Uuid::new_v4();
+        cat.inbounds.insert(
+            custom_id,
+            Inbound {
+                remark: "SS-2022 Custom".into(),
+                protocol: Protocol::Shadowsocks2022,
+                path: String::new(),
+                port: 10443,
+                enabled: true,
+                transport: Some(Transport::Raw),
+                security: Some(Security::None),
+                listener: Some(Listener::Dedicated),
+                xhttp_mode: None,
+                flow: None,
+                vless_encryption: None,
+                fallback_parent: None,
+                expires: None,
+                tunnel: None,
+                tun: None,
+                sniffing: None,
+                tag: Some("ss2022-custom".into()),
+                uds_socket: None,
+                reality_server_names: None,
+                reality_target: None,
+                xver: None,
+                listen: None,
+                sniffing_override: None,
+                route_only: None,
+                stream_extra: None,
+            },
+        );
+        cfg.management = Some(cat);
+
+        let summaries = build_nodes_inbounds(&cfg);
+        assert!(
+            !summaries.iter().any(|s| s.tag == "vless-ws"),
+            "disabled ws inbound must not appear in NodesData.inbounds"
+        );
+        let xhttp = summaries
+            .iter()
+            .find(|s| s.tag == "vless-xhttp")
+            .expect("xhttp inbound missing");
+        assert_eq!(xhttp.port, 443);
+        assert_eq!(xhttp.weight, 80);
+
+        let custom = summaries
+            .iter()
+            .find(|s| s.tag == "ss2022-custom")
+            .expect("custom ss2022 inbound missing");
+        assert_eq!(custom.protocol, "shadowsocks-2022");
+        assert_eq!(custom.port, 10443);
+        assert_eq!(custom.weight, 1);
     }
 }
