@@ -56,7 +56,7 @@ const narrow = ref(false)
 const phone = ref(false)
 const topbarScrolled = ref(false)
 const isMac = ref(false)
-const sidebarCollapsed = computed(() => (phone.value ? false : narrow.value ? !shellUi.mobileSidebarOpen : shellUi.sidebarCollapsed))
+const sidebarCollapsed = computed(() => (phone.value ? false : shellUi.sidebarCollapsed))
 const mobileDrawerOpen = computed(() => phone.value && shellUi.mobileSidebarOpen)
 
 function syncTopbarScroll() {
@@ -76,7 +76,9 @@ function onMediaChange() {
   const isDesktop = Boolean(desktopMql?.matches)
   narrow.value = nextNarrow
   phone.value = nextPhone
-  if (!nextNarrow && (wasNarrow || isDesktop)) {
+  if (nextNarrow && !nextPhone) {
+    shellUi.autoCollapseForNarrow()
+  } else if (!nextNarrow && (wasNarrow || isDesktop)) {
     shellUi.autoExpandForDesktop()
   }
   wasNarrow = nextNarrow
@@ -89,6 +91,7 @@ function onGlobalKeydown(ev: KeyboardEvent) {
 }
 
 onMounted(() => {
+  shellUi.syncFromStorage()
   isMac.value = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent)
   narrowMql = window.matchMedia('(max-width: 1024px)')
   phoneMql = window.matchMedia('(max-width: 700px)')
@@ -394,7 +397,7 @@ const availableUpdateTag = computed(() =>
           <DkIconButton
             icon="panel-left"
             :label="t('shell.toggleSidebar')"
-            @click="shellUi.toggleSidebar(narrow)"
+            @click="shellUi.toggleSidebar(phone)"
           />
           <DkBreadcrumbs
             v-if="topbarCrumbs.length"

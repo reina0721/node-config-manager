@@ -134,16 +134,16 @@ async function runCommitEdits(edits: EdgeEdit[]): Promise<boolean> {
   }
 }
 
-// Tab 1: Sites table & editor drawer (1280px/1440px-safe budget <= 828px -> zero horizontal overflow)
+// Tab 1: Sites table & editor drawer (1280px/1440px-safe budget <= 748px; sticky right actions)
 const siteColumns = computed<DkTableColumn<EdgeSite>[]>(() => [
-  { key: 'name', label: t('config.nginx.sites.colName'), minWidth: '124px' },
-  { key: 'hostnames', label: t('config.nginx.sites.colHostnames'), minWidth: '140px' },
-  { key: 'kind', label: t('config.nginx.sites.colKind'), width: '88px' },
-  { key: 'cert', label: t('config.nginx.sites.colCert'), width: '84px' },
-  { key: 'locations', label: t('config.nginx.sites.colLocations'), width: '84px' },
-  { key: 'shared', label: t('config.nginx.sites.colShared'), width: '84px' },
-  { key: 'enabled', label: t('config.nginx.sites.colEnabled'), width: '64px' },
-  { key: 'actions', label: t('config.nginx.sites.colActions'), width: '136px', align: 'right' },
+  { key: 'name', label: t('config.nginx.sites.colName'), minWidth: '110px' },
+  { key: 'hostnames', label: t('config.nginx.sites.colHostnames'), minWidth: '126px' },
+  { key: 'kind', label: t('config.nginx.sites.colKind'), width: '76px' },
+  { key: 'cert', label: t('config.nginx.sites.colCert'), width: '74px' },
+  { key: 'locations', label: t('config.nginx.sites.colLocations'), width: '74px' },
+  { key: 'shared', label: t('config.nginx.sites.colShared'), width: '76px' },
+  { key: 'enabled', label: t('config.nginx.sites.colEnabled'), width: '56px' },
+  { key: 'actions', label: t('config.nginx.sites.colActions'), width: '132px', align: 'right' },
 ])
 
 const drawerOpen = ref(false)

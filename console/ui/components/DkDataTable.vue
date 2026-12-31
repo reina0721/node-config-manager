@@ -38,9 +38,16 @@ export interface DkTableColumn<TRow = Record<string, unknown>> {
   width?: string
   minWidth?: string
   align?: 'left' | 'right' | 'center'
+  sticky?: 'left' | 'right'
   sortable?: boolean
   skeleton?: DkColumnSkeletonKind
   accessor?: (row: TRow) => unknown
+}
+
+function resolveColumnSticky<TRow>(col: DkTableColumn<TRow>): 'left' | 'right' | undefined {
+  if (col.sticky) return col.sticky
+  if (col.key === 'actions') return 'right'
+  return undefined
 }
 
 function inferColumnSkeleton<TRow>(col: DkTableColumn<TRow>): DkColumnSkeletonKind {
@@ -465,7 +472,10 @@ function formatCellValue(val: unknown): string {
           v-for="col in columns"
           :key="col.key"
           class="dk-table__th"
-          :class="`dk-table__align-${col.align ?? 'left'}`"
+          :class="[
+            `dk-table__align-${col.align ?? 'left'}`,
+            resolveColumnSticky(col) ? `dk-table__th--sticky-${resolveColumnSticky(col)}` : undefined,
+          ]"
           :style="{
             width: col.width,
             minWidth: col.minWidth ?? col.width ?? '110px',
@@ -517,7 +527,10 @@ function formatCellValue(val: unknown): string {
               v-for="(col, colIdx) in columns"
               :key="col.key"
               class="dk-table__td"
-              :class="`dk-table__align-${col.align ?? 'left'}`"
+              :class="[
+                `dk-table__align-${col.align ?? 'left'}`,
+                resolveColumnSticky(col) ? `dk-table__td--sticky-${resolveColumnSticky(col)}` : undefined,
+              ]"
               :style="{
                 width: col.width,
                 minWidth: col.minWidth ?? col.width ?? '110px',
@@ -612,7 +625,10 @@ function formatCellValue(val: unknown): string {
               :key="col.key"
               class="dk-table__td"
               role="cell"
-              :class="`dk-table__align-${col.align ?? 'left'}`"
+              :class="[
+                `dk-table__align-${col.align ?? 'left'}`,
+                resolveColumnSticky(col) ? `dk-table__td--sticky-${resolveColumnSticky(col)}` : undefined,
+              ]"
               :style="{
                 width: col.width,
                 minWidth: col.minWidth ?? col.width ?? '110px',
@@ -695,8 +711,8 @@ function formatCellValue(val: unknown): string {
 .dk-table__header {
   position: sticky;
   top: 0;
-  z-index: 2;
-  overflow: hidden;
+  z-index: 3;
+  overflow: visible;
   display: flex;
   align-items: center;
   min-width: var(--dk-table-min);
@@ -716,6 +732,24 @@ function formatCellValue(val: unknown): string {
   padding: 0 8px;
   user-select: none;
   white-space: nowrap;
+}
+
+.dk-table__th--sticky-right {
+  position: sticky;
+  right: 0;
+  z-index: 4;
+  align-self: stretch;
+  background: var(--dk-surface-inset);
+  box-shadow: -6px 0 10px -6px color-mix(in srgb, var(--md-sys-color-shadow, #000) 18%, transparent);
+}
+
+.dk-table__th--sticky-left {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  align-self: stretch;
+  background: var(--dk-surface-inset);
+  box-shadow: 6px 0 10px -6px color-mix(in srgb, var(--md-sys-color-shadow, #000) 18%, transparent);
 }
 
 .dk-table__action-cell,
@@ -790,6 +824,36 @@ function formatCellValue(val: unknown): string {
 
 .dk-table__header span { overflow-wrap: anywhere; white-space: normal; line-height: 1.15; }
 .dk-table__row:hover { background-color: var(--dk-surface-subtle); }
+.dk-table__td--sticky-right,
+.dk-table__td--sticky-left {
+  position: sticky;
+  z-index: 2;
+  align-self: stretch;
+  margin-block: calc(var(--dk-table-cell-py, 6px) * -1);
+  padding-block: var(--dk-table-cell-py, 6px);
+  background: var(--dk-surface-card, var(--dk-surface-1, #fff));
+  transition: background-color var(--dk-duration-fast) var(--dk-ease-out-smooth);
+}
+.dk-table__td--sticky-right {
+  right: 0;
+  box-shadow: -6px 0 10px -6px color-mix(in srgb, var(--md-sys-color-shadow, #000) 18%, transparent);
+}
+.dk-table__td--sticky-left {
+  left: 0;
+  box-shadow: 6px 0 10px -6px color-mix(in srgb, var(--md-sys-color-shadow, #000) 18%, transparent);
+}
+.dk-table__row--selected .dk-table__td--sticky-right,
+.dk-table__row--selected .dk-table__td--sticky-left {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 8%, var(--dk-surface-card, #fff));
+}
+.dk-table__row--active .dk-table__td--sticky-right,
+.dk-table__row--active .dk-table__td--sticky-left {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 13%, var(--dk-surface-card, #fff));
+}
+.dk-table__row:hover .dk-table__td--sticky-right,
+.dk-table__row:hover .dk-table__td--sticky-left {
+  background: var(--dk-surface-subtle);
+}
 .dk-table__td { font-variant-numeric: tabular-nums; }
 .dk-table__cell-text {
   overflow: hidden;

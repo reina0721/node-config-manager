@@ -82,3 +82,29 @@ it('scopes selection and row checkboxes with rowSelectable', async () => {
     height.mockRestore()
   }
 })
+
+it('applies sticky-right classes to actions columns by default and respects explicit sticky overrides', async () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(240)
+  const table = mount(DkDataTable, {
+    attachTo: document.body,
+    props: {
+      rows: [{ id: 'row-1', name: 'Alpha' }],
+      columns: [
+        { key: 'name', label: 'Name', sticky: 'left' },
+        { key: 'actions', label: 'Actions', width: '120px', align: 'right' },
+      ],
+    },
+  })
+  try {
+    await vi.waitFor(() => expect(table.findAll('.dk-table__row')).toHaveLength(1))
+    const headers = table.findAll('.dk-table__th')
+    expect(headers[0]?.classes()).toContain('dk-table__th--sticky-left')
+    expect(headers[1]?.classes()).toContain('dk-table__th--sticky-right')
+    const cells = table.findAll('.dk-table__row .dk-table__td')
+    expect(cells[0]?.classes()).toContain('dk-table__td--sticky-left')
+    expect(cells[1]?.classes()).toContain('dk-table__td--sticky-right')
+  } finally {
+    table.unmount()
+    height.mockRestore()
+  }
+})

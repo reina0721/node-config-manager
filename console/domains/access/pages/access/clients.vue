@@ -18,6 +18,7 @@ import {
   DkSelect,
   DkSettingRow,
   DkSpinner,
+  DkSwitch,
   DkTrafficPill,
   DkWorkPage,
   useToast,
@@ -217,31 +218,30 @@ const tableRows = computed<ClientTableRow[]>(() => {
   return out
 })
 
-// Compact 1280px/1440px-safe column budget (total min <= 832px -> zero horizontal overflow with expanded sidebar)
+// Compact 1280px/1440px-safe column budget (total min <= 764px; sticky right actions never clip)
 const columns = computed<DkTableColumn<ClientTableRow>[]>(() => [
-  { key: 'account', label: t('access.clients.colAccount'), minWidth: '160px' },
-  { key: 'status', label: t('access.clients.colStatus'), width: '100px' },
-  { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '164px' },
-  { key: 'expiry', label: t('access.clients.colExpiry'), width: '96px' },
-  { key: 'devices', label: t('access.clients.colDevices'), width: '112px' },
-  { key: 'actions', label: t('access.clients.colActions'), width: '176px', align: 'right' },
+  { key: 'enabled', label: t('access.clients.colEnabled'), width: '52px', align: 'center' },
+  { key: 'account', label: t('access.clients.colAccount'), minWidth: '132px' },
+  { key: 'status', label: t('access.clients.colStatus'), width: '84px' },
+  { key: 'traffic', label: t('access.clients.colTrafficQuota'), width: '148px' },
+  { key: 'expiry', label: t('access.clients.colExpiry'), width: '80px' },
+  { key: 'devices', label: t('access.clients.colDevices'), width: '96px' },
+  { key: 'actions', label: t('access.clients.colActions'), width: '148px', align: 'right' },
 ])
 
 const hasActiveClients = computed(() =>
   accounts.value.length > 0 || devices.value.some(d => d.active),
 )
 
-const gatewayBadgeTone = computed<'success' | 'info' | 'neutral'>(() => {
-  if (payload.value?.enabled) return 'success'
-  if (hasActiveClients.value) return 'info'
-  return 'neutral'
-})
+const portalBadgeTone = computed<'success' | 'neutral'>(() =>
+  payload.value?.enabled ? 'success' : 'neutral',
+)
 
-const gatewayBadgeLabel = computed(() => {
-  if (payload.value?.enabled) return t('access.clients.gatewayRunning')
-  if (hasActiveClients.value) return t('access.clients.directModePortalOffBadge')
-  return t('access.clients.directModeBadge')
-})
+const portalBadgeLabel = computed(() =>
+  payload.value?.enabled
+    ? t('access.clients.portalRunningBadge')
+    : t('access.clients.portalOptionalOffBadge'),
+)
 
 function formatHumanTtl(seconds?: number | null): string {
   const s = seconds ?? 604800
@@ -258,6 +258,7 @@ function formatHumanTtl(seconds?: number | null): string {
 }
 
 const busy = ref(false)
+const togglingAccountId = ref<string | null>(null)
 const exportingAccounts = ref(false)
 
 // Account create/edit drawer state
@@ -453,6 +454,30 @@ async function onSaveAccount(form: ClientEditorSubmitPayload) {
   }
 }
 
+async function onToggleAccountEnabled(acct: ProxyAccountSummary, nextEnabled: boolean) {
+  if (togglingAccountId.value || busy.value) return
+  togglingAccountId.value = acct.id
+  try {
+    await runProxyAccessAction({
+      action: 'update_account',
+      payload: {
+        id: acct.id,
+        disabled: !nextEnabled,
+      },
+    })
+    toast.success(
+      nextEnabled
+        ? t('access.clients.accountEnabledToast', { username: acct.username })
+        : t('access.clients.accountDisabledToast', { username: acct.username }),
+    )
+    await refresh()
+  } catch (err) {
+    reportApiErrorToast(err)
+  } finally {
+    togglingAccountId.value = null
+  }
+}
+
 async function onResetAccountTraffic(acct: ProxyAccountSummary) {
   const acctDevs = devicesByAccount.value.get(acct.id) ?? []
   const resetKeys = [...acctDevs.map(d => d.id), ...(acct.uuid ? [`client:${acct.uuid}`] : [])]
@@ -640,8 +665,11 @@ async function onConfirmRevokeDevice() {
             :class="payload?.enabled || hasActiveClients ? 'nc-online-dot--on' : 'nc-online-dot--off'"
           />
           <strong class="nc-gateway-strip__title">{{ t('access.clients.gatewayStripLabel') }}</strong>
-          <DkBadge :tone="gatewayBadgeTone" size="sm">
-            {{ gatewayBadgeLabel }}
+          <DkBadge :tone="hasActiveClients ? 'success' : 'info'" size="sm">
+            {{ t('access.clients.directReadyBadge') }}
+          </DkBadge>
+          <DkBadge :tone="portalBadgeTone" size="sm">
+            {{ portalBadgeLabel }}
           </DkBadge>
           <span class="nc-gateway-strip__sep" aria-hidden="true">·</span>
           <span class="nc-gateway-strip__metric">
@@ -712,6 +740,17 @@ async function onConfirmRevokeDevice() {
         :empty-description="t('access.clients.emptyDesc')"
         @clear-filters="clearFilters"
       >
+        <template #cell-enabled="{ row }">
+          <DkSwitch
+            v-if="row.rowType === 'account'"
+            :model-value="!row.account.disabled"
+            :disabled="busy || togglingAccountId === row.account.id"
+            :aria-label="row.account.username"
+            @update:model-value="val => onToggleAccountEnabled(row.account, val)"
+          />
+          <span v-else class="nc-muted">—</span>
+        </template>
+
         <template #cell-account="{ row }">
           <div v-if="row.rowType === 'account'" class="nc-account-cell">
             <DkIconButton
