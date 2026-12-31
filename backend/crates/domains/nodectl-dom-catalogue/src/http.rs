@@ -801,7 +801,7 @@ pub(crate) fn generate_keygen(
             let secret = x25519_dalek::StaticSecret::from(raw);
             let public = x25519_dalek::PublicKey::from(&secret);
             Ok(KeygenResponse {
-                private_key: Some(URL_SAFE_NO_PAD.encode(raw)),
+                private_key: Some(URL_SAFE_NO_PAD.encode(secret.to_bytes())),
                 public_key: Some(URL_SAFE_NO_PAD.encode(public.as_bytes())),
                 ..Default::default()
             })

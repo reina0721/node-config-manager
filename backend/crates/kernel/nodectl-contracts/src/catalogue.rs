@@ -1340,6 +1340,9 @@ impl CatalogueEdit {
                             "rotate_reality_keys is only valid on reality built-in inbound",
                         ));
                     }
+                    if secrets.master_seed.as_deref().is_none_or(str::is_empty) {
+                        secrets.master_seed = Some(secrets.reality_private_key.clone());
+                    }
                     let (new_priv, new_sid) = generate_reality_key_and_short_id();
                     secrets.reality_private_key = new_priv.clone();
                     secrets.reality_short_id = new_sid.clone();
