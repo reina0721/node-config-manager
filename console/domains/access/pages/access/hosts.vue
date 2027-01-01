@@ -244,12 +244,12 @@ function clearFilters() {
 
 // Crisp 3x-ui aligned columns sized so Enabled & Actions never clip or overlap at 1015px–1440px
 const columns = computed<DkTableColumn<HostRow>[]>(() => [
-  { key: 'order', label: t('access.hosts.colOrder'), width: '68px' },
-  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '92px' },
-  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '120px' },
-  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '124px' },
+  { key: 'order', label: t('access.hosts.colOrder'), width: '64px' },
+  { key: 'remark', label: t('access.hosts.colRemark'), minWidth: '88px' },
+  { key: 'endpoint', label: t('access.hosts.colEndpointSni'), minWidth: '112px' },
+  { key: 'stack', label: t('access.hosts.colStackWeight'), minWidth: '110px' },
   { key: 'enabled', label: t('access.hosts.colEnabled'), width: '52px', align: 'center' },
-  { key: 'actions', label: t('access.hosts.colActions'), width: '118px', align: 'right', sticky: 'right' },
+  { key: 'actions', label: t('access.hosts.colActions'), width: '148px', align: 'right', sticky: 'right' },
 ])
 
 function openCreate() {
